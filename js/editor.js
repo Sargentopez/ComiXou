@@ -30837,6 +30837,40 @@ const _ED_RULE_LINE_HIT_TOUCH = 22; // tolerancia línea en táctil (px workspac
 // dedo — MENOS que un extremo libre (22 px con el dedo, dibujado con 10): el punto de fuga era el tirador más difícil de acertar en el móvil.
 const _ED_RULE_NODE_HIT_TOUCH = 26;
 
+// ═══ v42.77 — GUÍAS VISIBLES SOBRE CUALQUIER FONDO ═══════════════════════════════════════════════════════════════════════════════════════
+// Alberto: «sobre algunos fondos no pueden verse las guías; hazlas más similares a las líneas discontinuas del degradado: azul-blanco las
+// que no están bloqueadas, naranja-blanco las bloqueadas».
+// CAUSA: la guía era UN solo color semitransparente (azul al 70 %, naranja al 80 %) con huecos transparentes entre guiones: sobre un fondo
+// azul, naranja o simplemente parecido, el trazo se confundía con él y los huecos dejaban pasar el fondo.
+// SOLUCIÓN (la técnica estándar de «hormigas marchantes» de dos colores —Canvas 2D: setLineDash—, la misma de la línea de extensión del
+// degradado, ver _edDrawGradPreview): el trazo alterna color y blanco SIN ningún hueco transparente. Se pinta la línea entera en blanco
+// y, encima, los guiones de color: queda igual que dos trazos con el mismo guion desplazados uno respecto al otro, pero sin la costura
+// de antialiasing que dejan en las diagonales. Contra cualquier fondo siempre hay tramos que contrastan: el color sobre los claros, el
+// blanco sobre los oscuros o del mismo tono. Colores opacos (con transparencia el fondo se mezclaba y justo ahí se perdía el contraste).
+// Medidas en píxeles de pantalla (÷ zoom al pintar, como todo lo de las guías). Lo usan el editor (_edRulesDraw) y el de animaciones
+// (_gcpRulesDraw).
+// v42.78: el GROSOR no se toca: sigue siendo el de siempre, 1,5 px, esté la guía activa o no (en v42.77 lo subí a 3/4 px sin que se pidiera;
+// Alberto: «el grosor de la guía debe ser el que había»). Solo cambian los colores y el guion.
+const _ED_RULE_BLUE   = '#1a8cff';   // guía sin bloquear (el azul de la app)
+const _ED_RULE_ORANGE = '#ff8c00';   // guía bloqueada (el mismo naranja que los puntos de fuga)
+const _ED_RULE_BLUE_SOFT = '#4da6ff'; // punto de una guía sin bloquear que no está activa (el azul de siempre al 75 % sobre blanco, pero opaco)
+const _ED_RULE_DASH   = 6;           // largo de cada tramo de color / de blanco (igual que la línea del degradado)
+const _ED_RULE_LW     = 1.5;         // grosor: el de siempre (Alberto: «el grosor de la guía debe ser el que había»)
+function _edRuleStrokeTwoTone(ctx, x1, y1, x2, y2, color, z) {
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.lineCap = 'butt';
+  ctx.lineWidth = _ED_RULE_LW / z;
+  ctx.setLineDash([]);
+  ctx.strokeStyle = '#fff';
+  ctx.stroke();
+  ctx.setLineDash([_ED_RULE_DASH / z, _ED_RULE_DASH / z]);
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
 function _edRuleAdd() {
   // Centrada con la CÁMARA (zona visible actual), no con el lienzo entero —
   // y con longitud 2/3 del ancho visible, no del lienzo completo. Antes, la
@@ -31058,16 +31092,9 @@ function _edRulesDraw(ctx) {
   for(const r of edRules) {
     if(r.hidden) continue; // guía individualmente oculta
     const isActive = (_edRulePanelId === r.id) || (_edRuleDrag?.ruleId === r.id);
-    const lineColor = r.locked ? 'rgba(255,160,30,0.8)' : (isActive ? '#1a8cff' : 'rgba(30,140,255,0.7)');
-    const dotColor  = r.locked ? 'rgba(255,160,30,0.9)' : (isActive ? '#1a8cff' : 'rgba(30,140,255,0.75)');
-    ctx.beginPath();
-    ctx.moveTo(r.x1, r.y1);
-    ctx.lineTo(r.x2, r.y2);
-    ctx.strokeStyle = lineColor;
-    ctx.lineWidth = 1.5 / z;
-    ctx.setLineDash([8/z, 5/z]);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    const dotColor  = r.locked ? _ED_RULE_ORANGE : (isActive ? _ED_RULE_BLUE : _ED_RULE_BLUE_SOFT); // opacos: con transparencia se ve la línea de debajo
+    // v42.77: azul-blanco (libre) / naranja-blanco (bloqueada), sin huecos transparentes — ver _edRuleStrokeTwoTone
+    _edRuleStrokeTwoTone(ctx, r.x1, r.y1, r.x2, r.y2, r.locked ? _ED_RULE_ORANGE : _ED_RULE_BLUE, z);
     for(const [ex, ey, key] of [[r.x1,r.y1,r.id+'_a'],[r.x2,r.y2,r.id+'_b']]) {
       if(_sharedEnds.has(key)) continue; // dibujado por el nodo compartido
       ctx.beginPath();
@@ -31082,7 +31109,7 @@ function _edRulesDraw(ctx) {
   // Nodos compartidos: círculo naranja más grande
   for(const n of edRuleNodes) {
     const isActiveN = (_edRuleDrag?.nodeId === n.id);
-    const nodeColor = n.locked ? 'rgba(255,160,30,0.95)' : (isActiveN ? '#ff9900' : 'rgba(255,140,0,0.9)');
+    const nodeColor = n.locked ? '#ffa01e' : (isActiveN ? '#ff9900' : '#ff8c00'); // v42.77: opacos (las guías que llegan al punto no se transparentan)
     const nr = (_ED_RULE_R * 1.5) / z;
     ctx.beginPath();
     ctx.arc(n.x, n.y, nr, 0, Math.PI*2);
@@ -54625,12 +54652,9 @@ function _gcpRulesDraw(ctx) {
   for (const r of _gcpRules) {
     if (r.hidden) continue;
     const isActive = (_gcpRulePanelId === r.id) || (_gcpRuleDrag?.ruleId === r.id);
-    const lineColor = r.locked ? 'rgba(255,160,30,0.8)' : (isActive ? '#1a8cff' : 'rgba(30,140,255,0.7)');
-    const dotColor  = r.locked ? 'rgba(255,160,30,0.9)' : (isActive ? '#1a8cff' : 'rgba(30,140,255,0.75)');
-    ctx.beginPath();
-    ctx.moveTo(r.x1, r.y1); ctx.lineTo(r.x2, r.y2);
-    ctx.strokeStyle = lineColor; ctx.lineWidth = 1.5/z;
-    ctx.setLineDash([8/z, 5/z]); ctx.stroke(); ctx.setLineDash([]);
+    const dotColor  = r.locked ? _ED_RULE_ORANGE : (isActive ? _ED_RULE_BLUE : _ED_RULE_BLUE_SOFT); // opacos: con transparencia se ve la línea de debajo
+    // v42.77: azul-blanco (libre) / naranja-blanco (bloqueada), sin huecos transparentes — ver _edRuleStrokeTwoTone
+    _edRuleStrokeTwoTone(ctx, r.x1, r.y1, r.x2, r.y2, r.locked ? _ED_RULE_ORANGE : _ED_RULE_BLUE, z);
     for (const [ex, ey, key] of [[r.x1,r.y1,r.id+'_a'],[r.x2,r.y2,r.id+'_b']]) {
       if (_sharedEnds.has(key)) continue;
       ctx.beginPath(); ctx.arc(ex, ey, _ED_RULE_R/z, 0, Math.PI*2);
@@ -54640,7 +54664,7 @@ function _gcpRulesDraw(ctx) {
   }
   for (const n of _gcpRuleNodes) {
     const isActiveN = (_gcpRuleDrag?.nodeId === n.id);
-    const nodeColor = n.locked ? 'rgba(255,160,30,0.95)' : (isActiveN ? '#ff9900' : 'rgba(255,140,0,0.9)');
+    const nodeColor = n.locked ? '#ffa01e' : (isActiveN ? '#ff9900' : '#ff8c00'); // v42.77: opacos (las guías que llegan al punto no se transparentan)
     const nr = (_ED_RULE_R*1.5)/z;
     ctx.beginPath(); ctx.arc(n.x, n.y, nr, 0, Math.PI*2);
     ctx.fillStyle = nodeColor; ctx.fill();
