@@ -395,12 +395,14 @@ function buildAdminRow(comic, mode) {
   const row = document.createElement('div');
   row.className = 'admin-row';
 
+  // La obra es de OTRA persona: miniatura, título y autor van escapados. Sin ello, un valor con comillas guardado en la nube
+  // ejecutaba código dentro de la sesión del administrador.
   const thumb = comic.panels?.[0]?.dataUrl
-    ? `<img src="${comic.panels[0].dataUrl}" class="admin-thumb" alt="">`
+    ? `<img src="${escHtml(comic.panels[0].dataUrl)}" class="admin-thumb" alt="">`
     : `<div class="admin-thumb admin-thumb-empty">🖼️</div>`;
 
   const sbBadge = comic.supabaseId
-    ? `<span class="admin-badge-sb" title="${I18n.t('admin_titleSbId', { id: comic.supabaseId })}">${I18n.t('admin_badgeDb')}</span>`
+    ? `<span class="admin-badge-sb" title="${escHtml(I18n.t('admin_titleSbId', { id: comic.supabaseId }))}">${I18n.t('admin_badgeDb')}</span>`
     : `<span class="admin-badge-sb admin-badge-nosb" title="${I18n.t('admin_titleNoSbId')}">${I18n.t('admin_badgeNoDb')}</span>`;
 
   row.innerHTML = `

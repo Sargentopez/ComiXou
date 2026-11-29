@@ -202,7 +202,8 @@ function _mcThumbView(comic) {
 }
 
 function _mcThumbHtml(v, comic) {
-  if (v.src) return `<img src="${v.src.startsWith('data:') ? v.src : escHtml(v.src)}" alt="${escHtml(comic.title || '')}" loading="lazy">`;
+  // Portada y título pueden venir de la nube: siempre escapados (también las data:, que antes se insertaban tal cual).
+  if (v.src) return `<img src="${escHtml(v.src)}" alt="${escHtml(comic.title || '')}" loading="lazy">`;
   return v.loading
     ? `<span style="font-size:1.4rem;color:var(--gray-300)">⏳</span>`
     : `<span style="font-size:1.8rem">📄</span>`;
@@ -1300,10 +1301,10 @@ function _mcRenderList() {
         ${_mcThumbHtml(_tv, comic)}
       </div>
       <div class="work-row-info">
-        <div class="work-row-title">${comic.title || I18n.t('noWork')}</div>
+        <div class="work-row-title">${escHtml(comic.title || I18n.t('noWork'))}</div>
         <div class="work-row-author" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span>${comic.author || comic.username || ''}</span>
-          ${comic.genre ? `<span style="color:var(--gray-400)">·</span><span style="color:var(--blue);font-size:.75rem;font-weight:700">${comic.genre}</span>` : ''}
+          <span>${escHtml(comic.author || comic.username || '')}</span>
+          ${comic.genre ? `<span style="color:var(--gray-400)">·</span><span style="color:var(--blue);font-size:.75rem;font-weight:700">${escHtml(comic.genre)}</span>` : ''}
           <span style="color:var(--gray-400)">·</span>
           <span style="font-size:.75rem;font-weight:700">${I18n.t('mc_pagesCount', { n: Math.max(1, pages) })}</span>
 
@@ -2221,14 +2222,16 @@ async function _mcCloudLoad() {
   if (btn) { btn.textContent = '⏳ ' + I18n.t('admin_loading'); btn.disabled = true; }
 
   try {
-    // Buscar en Supabase todas las obras donde author_name coincide con este usuario
+    // Obras de ESTA cuenta con su nombre de autor (las antiguas sin author_id se siguen reconociendo solo por el nombre).
+    // Antes bastaba con que otra persona pusiera tu nombre como autor para que su obra entrara en tu lista y en tu editor.
     const username = encodeURIComponent(user.username || '');
+    const _own = `&or=(author_id.eq.${encodeURIComponent(user.id)},author_id.is.null)`;
     // Usar JWT del usuario para que RLS permita leer sus borradores (published=false)
     // v42.11: el token se RENUEVA antes si ha caducado (con el JWT viejo la nube respondía 401, que aquí se leía como «no
     // hay obras en la nube»), y una respuesta que no es correcta se trata como error de conexión.
     const _authHdrs = await _mcAuthHdrs({ 'Range': '0-999' });
     // Range: 0-999 garantiza hasta 1000 resultados (límite PostgREST por defecto)
-    const _wr = await fetch(`${_MC_BASE}/works?author_name=eq.${username}&order=updated_at.desc&select=*,panel_count`,
+    const _wr = await fetch(`${_MC_BASE}/works?author_name=eq.${username}${_own}&order=updated_at.desc&select=*,panel_count`,
       { headers: _authHdrs, cache: 'no-store' });
     if (!_wr.ok) throw new Error('works: ' + _wr.status);
     const _wrTxt = await _wr.text();

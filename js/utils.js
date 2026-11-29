@@ -75,10 +75,10 @@ function edStopCanvasLeak(el) {
   });
 }
 
+// Escapa un texto antes de insertarlo en HTML, como contenido o como valor de un atributo entre comillas (guía de OWASP contra XSS).
+// Todo dato que no escriba la propia app —títulos, nombres, imágenes que vienen de la nube— pasa por aquí antes de ir a innerHTML.
 function escHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
 
 function showToast(msg, duration = 2500) {

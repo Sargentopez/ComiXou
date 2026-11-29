@@ -121,10 +121,11 @@ let _tdDocFontFamily = null;
 // fuerza nada en esos casos, se respeta el comportamiento nativo de Trix.
 function _tdDetectUniformFont(html){
   if(!html) return { fontSize: null, fontFamily: null };
-  const tmp = document.createElement('div');
-  tmp.innerHTML = html;
+  // DOMParser crea un documento inerte: no ejecuta ni carga nada de lo que traiga el HTML guardado (con innerHTML, aun sin
+  // montar el elemento en la página, una <img onerror> llega a ejecutarse).
+  const tmp = new DOMParser().parseFromString(html, 'text/html').body;
   let fs, ff, mixedFs = false, mixedFf = false, any = false;
-  const walker = document.createTreeWalker(tmp, NodeFilter.SHOW_TEXT);
+  const walker = tmp.ownerDocument.createTreeWalker(tmp, NodeFilter.SHOW_TEXT);
   let node;
   while((node = walker.nextNode())){
     if(!node.textContent || !node.textContent.trim()) continue;
@@ -1593,10 +1594,9 @@ async function _tdRunDiag(){
       L('_tdDocFontFamily (variable en memoria ahora mismo): ' + _tdDocFontFamily);
       const _detectedNowDiag = _tdDetectUniformFont(htmlDiag);
       L('_tdDetectUniformFont(htmlDiag) → fontSize: ' + _detectedNowDiag.fontSize + '  fontFamily: ' + _detectedNowDiag.fontFamily);
-      const _tmpDiagFs = document.createElement('div');
-      _tmpDiagFs.innerHTML = htmlDiag;
+      const _tmpDiagFs = new DOMParser().parseFromString(htmlDiag, 'text/html').body; // documento inerte (ver _tdDetectUniformFont)
       const _sizesFoundDiag = {}, _familiesFoundDiag = {};
-      const _walkerDiagFs = document.createTreeWalker(_tmpDiagFs, NodeFilter.SHOW_TEXT);
+      const _walkerDiagFs = _tmpDiagFs.ownerDocument.createTreeWalker(_tmpDiagFs, NodeFilter.SHOW_TEXT);
       let _nodeDiagFs;
       while((_nodeDiagFs = _walkerDiagFs.nextNode())){
         if(!_nodeDiagFs.textContent || !_nodeDiagFs.textContent.trim()) continue;

@@ -15067,7 +15067,7 @@ function _edRdpSimplify(pts, eps) {
 function _edRotOpacityRowHtml(la) {
   return `
       <div class="op-prop-row"><span class="op-prop-label">Rotación</span>
-        <input type="number" inputmode="numeric" enterkeyhint="done" id="pp-rot" value="${la.rotation}" min="-180" max="180"> °
+        <input type="number" inputmode="numeric" enterkeyhint="done" id="pp-rot" value="${escHtml(la.rotation)}" min="-180" max="180"> °
         <span class="op-prop-label" style="min-width:auto;margin-left:8px">Opacidad</span>
         <span id="pp-opacity-val" style="font-size:.75rem;font-weight:900;min-width:32px;text-align:left">${Math.round((la.opacity??1)*100)}%</span>
         <input type="range" id="pp-opacity" min="0" max="100" value="${Math.round((la.opacity??1)*100)}" style="flex:1;accent-color:var(--black)">
@@ -15086,10 +15086,10 @@ function _edPathRowHtml(la, withBtnAction) {
       ${la._motionPath ? `<div class="op-prop-row">
         <span class="op-prop-label">${I18n.t('op_cycleLabel')}</span>
         ${_edIsAnimLayer(la)
-          ? `<div class="ed-slider-wrap" style="flex:1"><input type="range" id="pp-path-speed" min="1" max="20" step="1" value="${la._motionCycles||1}" data-suffix="×" style="flex:1;accent-color:var(--black)"><span class="ed-slider-bubble"></span></div>
-             <span id="pp-path-speed-val" style="font-size:.75rem;font-weight:900;min-width:32px;text-align:right">${(la._motionCycles||1)}×</span>`
-          : `<div class="ed-slider-wrap" style="flex:1"><input type="range" id="pp-path-speed" min="10" max="1000" step="10" value="${la._motionSpeed||100}" data-suffix="px/s" style="flex:1;accent-color:var(--black)"><span class="ed-slider-bubble"></span></div>
-             <span id="pp-path-speed-val" style="font-size:.75rem;font-weight:900;min-width:52px;text-align:right">${la._motionSpeed||100}px/s</span>`
+          ? `<div class="ed-slider-wrap" style="flex:1"><input type="range" id="pp-path-speed" min="1" max="20" step="1" value="${escHtml(la._motionCycles||1)}" data-suffix="×" style="flex:1;accent-color:var(--black)"><span class="ed-slider-bubble"></span></div>
+             <span id="pp-path-speed-val" style="font-size:.75rem;font-weight:900;min-width:32px;text-align:right">${escHtml(la._motionCycles||1)}×</span>`
+          : `<div class="ed-slider-wrap" style="flex:1"><input type="range" id="pp-path-speed" min="10" max="1000" step="10" value="${escHtml(la._motionSpeed||100)}" data-suffix="px/s" style="flex:1;accent-color:var(--black)"><span class="ed-slider-bubble"></span></div>
+             <span id="pp-path-speed-val" style="font-size:.75rem;font-weight:900;min-width:52px;text-align:right">${escHtml(la._motionSpeed||100)}px/s</span>`
         }
       </div>` : ''}`;
 }
@@ -15102,10 +15102,10 @@ function _edGrpPathRowHtml(la) {
         ${la._motionPath ? `<div class="op-prop-row">
           <span class="op-prop-label">${I18n.t('op_cycleLabel')}</span>
           ${_edIsAnimLayer(la)
-            ? `<div class="ed-slider-wrap" style="flex:1"><input type="range" id="pp-grp-path-speed" min="1" max="20" step="1" value="${la._motionCycles||1}" data-suffix="×" style="flex:1;accent-color:var(--black)"><span class="ed-slider-bubble"></span></div>
-               <span id="pp-grp-path-speed-val" style="font-size:.75rem;font-weight:900;min-width:32px;text-align:right">${(la._motionCycles||1)}×</span>`
-            : `<div class="ed-slider-wrap" style="flex:1"><input type="range" id="pp-grp-path-speed" min="10" max="1000" step="10" value="${la._motionSpeed||100}" data-suffix="px/s" style="flex:1;accent-color:var(--black)"><span class="ed-slider-bubble"></span></div>
-               <span id="pp-grp-path-speed-val" style="font-size:.75rem;font-weight:900;min-width:52px;text-align:right">${la._motionSpeed||100}px/s</span>`
+            ? `<div class="ed-slider-wrap" style="flex:1"><input type="range" id="pp-grp-path-speed" min="1" max="20" step="1" value="${escHtml(la._motionCycles||1)}" data-suffix="×" style="flex:1;accent-color:var(--black)"><span class="ed-slider-bubble"></span></div>
+               <span id="pp-grp-path-speed-val" style="font-size:.75rem;font-weight:900;min-width:32px;text-align:right">${escHtml(la._motionCycles||1)}×</span>`
+            : `<div class="ed-slider-wrap" style="flex:1"><input type="range" id="pp-grp-path-speed" min="10" max="1000" step="10" value="${escHtml(la._motionSpeed||100)}" data-suffix="px/s" style="flex:1;accent-color:var(--black)"><span class="ed-slider-bubble"></span></div>
+               <span id="pp-grp-path-speed-val" style="font-size:.75rem;font-weight:900;min-width:52px;text-align:right">${escHtml(la._motionSpeed||100)}px/s</span>`
           }
         </div>` : ''}`;
 }
@@ -22716,13 +22716,13 @@ function _edShowGradientDialog(opts) {
   overlay.innerHTML = `
     <div style="background:#fff;border-radius:14px;padding:18px 16px;width:min(360px,95vw);box-shadow:0 8px 32px rgba(0,0,0,.3);font-family:inherit;max-height:90vh;overflow-y:auto">
       <div style="font-weight:900;font-size:1rem;margin-bottom:12px;text-align:center">${I18n.t('ed_gradientTitle')}</div>
-      <div id="egd-preview-bar" style="width:100%;height:32px;border-radius:8px;margin-bottom:14px;border:1px solid #ddd;${_edGradType==='radial'?_radG():_linG()}"></div>
+      <div id="egd-preview-bar" style="width:100%;height:32px;border-radius:8px;margin-bottom:14px;border:1px solid #ddd;${escHtml(_edGradType==='radial'?_radG():_linG())}"></div>
       <!-- Color 1 -->
       <div style="margin-bottom:12px">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
           <div style="font-size:.7rem;font-weight:900;color:#666;text-transform:uppercase;letter-spacing:.05em;flex-shrink:0">Color 1</div>
-          <div id="egd-c1-swatch" style="width:32px;height:32px;border-radius:8px;background:${_edGradC1};border:2px solid #ddd;flex-shrink:0"></div>
-          <div id="egd-c1-hex" style="font-size:.72rem;color:#888;flex:1">${_edGradC1}</div>
+          <div id="egd-c1-swatch" style="width:32px;height:32px;border-radius:8px;background:${escHtml(_edGradC1)};border:2px solid #ddd;flex-shrink:0"></div>
+          <div id="egd-c1-hex" style="font-size:.72rem;color:#888;flex:1">${escHtml(_edGradC1)}</div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:0;align-items:center">${_palHtml(1)}</div>
       </div>
@@ -22730,17 +22730,17 @@ function _edShowGradientDialog(opts) {
       <div style="margin-bottom:14px">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
           <div style="font-size:.7rem;font-weight:900;color:#666;text-transform:uppercase;letter-spacing:.05em;flex-shrink:0">Color 2</div>
-          <div id="egd-c2-swatch" style="width:32px;height:32px;border-radius:8px;background:${_edGradC2};border:2px solid #ddd;flex-shrink:0"></div>
-          <div id="egd-c2-hex" style="font-size:.72rem;color:#888;flex:1">${_edGradC2}</div>
+          <div id="egd-c2-swatch" style="width:32px;height:32px;border-radius:8px;background:${escHtml(_edGradC2)};border:2px solid #ddd;flex-shrink:0"></div>
+          <div id="egd-c2-hex" style="font-size:.72rem;color:#888;flex:1">${escHtml(_edGradC2)}</div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:0;align-items:center">${_palHtml(2)}</div>
       </div>
       <!-- Tipo -->
       <div style="display:flex;flex-direction:row;gap:8px;margin-bottom:14px">
         <button id="egd-linear" style="flex:1;padding:8px 4px;border:2px solid ${_edGradType==='linear'?'#111':'#ddd'};border-radius:8px;font-weight:900;font-size:.8rem;cursor:pointer;background:${_edGradType==='linear'?'#111':'#fff'};color:${_edGradType==='linear'?'#fff':'#333'};font-family:inherit">
-          <div style="width:100%;height:14px;border-radius:3px;margin-bottom:4px;${_linG()}"></div>${I18n.t('ed_linear')}</button>
+          <div style="width:100%;height:14px;border-radius:3px;margin-bottom:4px;${escHtml(_linG())}"></div>${I18n.t('ed_linear')}</button>
         <button id="egd-radial" style="flex:1;padding:8px 4px;border:2px solid ${_edGradType==='radial'?'#111':'#ddd'};border-radius:8px;font-weight:900;font-size:.8rem;cursor:pointer;background:${_edGradType==='radial'?'#111':'#fff'};color:${_edGradType==='radial'?'#fff':'#333'};font-family:inherit">
-          <div style="width:100%;height:14px;border-radius:3px;margin-bottom:4px;${_radG()}"></div>Circular</button>
+          <div style="width:100%;height:14px;border-radius:3px;margin-bottom:4px;${escHtml(_radG())}"></div>Circular</button>
       </div>
       <div style="background:#f5f5f5;border-radius:8px;padding:8px 12px;margin-bottom:14px;font-size:.76rem;color:#555;text-align:center;line-height:1.4">
         ${_V ? I18n.t('ed_vecGradientHelp') : I18n.t('ed_gradientHelp')}
@@ -23661,7 +23661,7 @@ function _cofDraw() {
     '<div style="position:absolute;' +
     'left:' + (-dotSize/2) + 'px;top:' + (-dotSize/2) + 'px;' +
     'width:' + dotSize + 'px;height:' + dotSize + 'px;' +
-    'background:' + dotColor + ';border-radius:2px;' +
+    'background:' + escHtml(dotColor) + ';border-radius:2px;' +
     'box-shadow:0 0 0 1.5px rgba(255,255,255,0.7);"></div>' +
     // Línea vertical desde el borde superior del cuadrado hacia arriba
     '<div style="position:absolute;' +
@@ -23674,7 +23674,7 @@ function _cofDraw() {
     'width:' + sz + 'px;height:' + sz + 'px;border-radius:50%;' +
     'transform:translateX(-50%);' +
     'border:1.5px solid ' + (isEr ? 'rgba(150,150,150,0.6)' : _isDbC ? 'rgba(0,0,0,0.75)' : lineColor) + ';' +
-    'background:' + (isEr ? 'rgba(255,255,255,0.5)' : _isDbC ? 'transparent' : dotColor + '33') + ';"></div>';
+    'background:' + (isEr ? 'rgba(255,255,255,0.5)' : _isDbC ? 'transparent' : escHtml(dotColor) + '33') + ';"></div>';
 
   const cur = document.getElementById('edBrushCursor');
   if (cur) cur.style.display = 'none';
@@ -25168,13 +25168,13 @@ function _edActivateShapeTool(isNew, isCreating) {
     <button id="op-shape-ellipse" style="flex-shrink:0;border:2px solid ${_edShapeType==='ellipse'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 8px;font-size:.82rem;font-weight:900;cursor:pointer;background:${_edShapeType==='ellipse'?'rgba(0,0,0,.08)':'transparent'}">◯</button>
     <button id="op-shape-select" style="flex-shrink:0;border:2px solid ${_edShapeType==='select'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 8px;font-size:.82rem;font-weight:900;cursor:pointer;background:${_edShapeType==='select'?'rgba(0,0,0,.08)':'transparent'}"><svg width='16' height='16' viewBox='0 0 18 18' fill='none' xmlns='http://www.w3.org/2000/svg'><path d='M3 3 L3 14 L6.5 10.5 L9 15.5 L11 14.5 L8.5 9.5 L13 9.5 Z' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' stroke-linecap='round' fill='none'/></svg></button>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>
-    <button id="op-shape-color-btn" style="width:26px;height:26px;border-radius:50%;background:${col};border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0" title="${I18n.t('ed_borderColor')}"></button>
+    <button id="op-shape-color-btn" style="width:26px;height:26px;border-radius:50%;background:${escHtml(col)};border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0" title="${I18n.t('ed_borderColor')}"></button>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>
     </div>
     <button id="op-size-btn" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)">${I18n.t('ed_thickness')}</button>
     <div id="op-size-slider" style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
       <div class="ed-slider-wrap" style="flex:1;min-width:40px">
-        <input type="range" id="op-dsize" min="0" max="20" data-suffix="px" value="${lw}" style="width:100%;accent-color:var(--black)">
+        <input type="range" id="op-dsize" min="0" max="20" data-suffix="px" value="${escHtml(lw)}" style="width:100%;accent-color:var(--black)">
         <span class="ed-slider-bubble"></span>
       </div>
     </div>
@@ -25201,7 +25201,7 @@ function _edActivateShapeTool(isNew, isCreating) {
     <span style="font-size:.72rem;font-weight:700;color:var(--gray-600);flex-shrink:0">${I18n.t('ed_fillTool')}</span>
     <input type="checkbox" id="op-shape-fill-on" ${hasFill?'checked':''} style="cursor:pointer;flex-shrink:0">
     <div style="position:relative;display:flex;align-items:center;flex-shrink:0">
-      <button id="op-shape-fill-btn" style="width:26px;height:26px;border-radius:50%;background:${_edFillSwatchBg(_fillSrcS)};border:${_edVecColorTarget==='fill'?'3px solid var(--black)':'2px solid var(--gray-300)'};cursor:pointer;flex-shrink:0;padding:0;opacity:${hasFill?1:0.4}"></button>
+      <button id="op-shape-fill-btn" style="width:26px;height:26px;border-radius:50%;background:${escHtml(_edFillSwatchBg(_fillSrcS))};border:${_edVecColorTarget==='fill'?'3px solid var(--black)':'2px solid var(--gray-300)'};cursor:pointer;flex-shrink:0;padding:0;opacity:${hasFill?1:0.4}"></button>
     </div>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div>${_edVecPalHtml('shape')}
     <button id="op-shape-grad-btn" style="width:26px;height:26px;border-radius:6px;background:linear-gradient(135deg,#fff,#000);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;opacity:${_sel?1:0.4}" title="${I18n.t('ed_gradientTitle')}" aria-label="${I18n.t('ed_gradientTitle')}"></button>
@@ -25211,8 +25211,8 @@ function _edActivateShapeTool(isNew, isCreating) {
   <div style="display:flex;flex-direction:row;align-items:center;gap:4px;padding:4px 0 2px 0;min-height:32px;width:100%">
     <button id="op-shape-curve-btn" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.78rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)" title="${I18n.t('ed_convertToCurve')}">${I18n.t('ed_nodesLabel')}</button>
     <div id="op-shape-curve-slider" style="display:none;flex:1;align-items:center;gap:4px;min-width:0"><span style="font-size:.72rem;font-weight:700;color:var(--gray-600);flex-shrink:0">${I18n.t('op_curveLabel')}</span>
-      <input type="number" inputmode="numeric" enterkeyhint="done" id="op-shape-curve-rnum" min="0" max="80" value="${_sel?(_sel.cornerRadius||0):0}" style="width:38px;text-align:right;font-size:.8rem;font-weight:700;border:1px solid var(--gray-300);border-radius:6px;padding:2px 4px;background:transparent;-moz-appearance:textfield;flex-shrink:0">
-      <input type="range" id="op-shape-curve-r" min="0" max="80" value="${_sel?(_sel.cornerRadius||0):0}" style="flex:1;min-width:40px;accent-color:var(--black)">
+      <input type="number" inputmode="numeric" enterkeyhint="done" id="op-shape-curve-rnum" min="0" max="80" value="${escHtml(_sel?(_sel.cornerRadius||0):0)}" style="width:38px;text-align:right;font-size:.8rem;font-weight:700;border:1px solid var(--gray-300);border-radius:6px;padding:2px 4px;background:transparent;-moz-appearance:textfield;flex-shrink:0">
+      <input type="range" id="op-shape-curve-r" min="0" max="80" value="${escHtml(_sel?(_sel.cornerRadius||0):0)}" style="flex:1;min-width:40px;accent-color:var(--black)">
     </div>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>
     <button id="op-shape-del" style="flex-shrink:0;border:1px solid #fcc;border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.72rem,2.2vw,.82rem);font-weight:900;background:transparent;cursor:pointer;color:#c00">✕</button>
@@ -25220,7 +25220,7 @@ function _edActivateShapeTool(isNew, isCreating) {
     <button id="op-shape-redo" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.72rem,2.2vw,.82rem);font-weight:900;background:transparent;cursor:pointer" disabled>${ICON_REDO_SVG}</button>
     <button id="op-shape-help" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.72rem,2.2vw,.82rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)" title="${I18n.t('ed_helpTitle')}">?</button>
 
-    <span id="op-shape-info" style="flex-shrink:1;text-align:right;font-size:clamp(.65rem,1.8vw,.75rem);font-weight:700;color:var(--gray-500);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px">${_sel?_edShapeType+' · '+lw+'px · '+opacity+'%':I18n.t('op_noObject')}</span>
+    <span id="op-shape-info" style="flex-shrink:1;text-align:right;font-size:clamp(.65rem,1.8vw,.75rem);font-weight:700;color:var(--gray-500);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px">${_sel?escHtml(_edShapeType+' · '+lw+'px · '+opacity+'%'):I18n.t('op_noObject')}</span>
     <button id="op-panel-collapse" title="${I18n.t('op_minimizePanelTitle')}">▲</button>
   </div>
 </div>`;
@@ -25559,12 +25559,12 @@ function _edActivateLineTool(isNew, isCreating) {
   <!-- FILA 2: color + grosor + opacidad -->
   <div style="display:flex;flex-direction:row;align-items:center;gap:4px;padding:4px 0;min-height:32px;width:100%">
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>
-    <button id="op-line-color-btn" style="width:26px;height:26px;border-radius:50%;background:${col};border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0" title="${I18n.t('op_lineColorTitle')}"></button>
+    <button id="op-line-color-btn" style="width:26px;height:26px;border-radius:50%;background:${escHtml(col)};border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0" title="${I18n.t('op_lineColorTitle')}"></button>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>
     <button id="op-size-btn" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)">${I18n.t('ed_thickness')}</button>
     <div id="op-size-slider" style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
       <div class="ed-slider-wrap" style="flex:1;min-width:40px">
-        <input type="range" id="op-dsize" min="0" max="20" data-suffix="px" value="${lw}" style="width:100%;accent-color:var(--black)">
+        <input type="range" id="op-dsize" min="0" max="20" data-suffix="px" value="${escHtml(lw)}" style="width:100%;accent-color:var(--black)">
         <span class="ed-slider-bubble"></span>
       </div>
     </div>
@@ -25603,7 +25603,7 @@ function _edActivateLineTool(isNew, isCreating) {
     <span style="font-size:.72rem;font-weight:700;color:var(--gray-600);flex-shrink:0">${I18n.t('ed_fillTool')}</span>
     <input type="checkbox" id="op-line-fill-on" ${hasFill?'checked':''} style="cursor:pointer;flex-shrink:0">
     <div style="position:relative;display:flex;align-items:center;flex-shrink:0">
-      <button id="op-line-fill-btn" style="width:26px;height:26px;border-radius:50%;background:${_edFillSwatchBg(_fillSrc)};border:${_edVecColorTarget==='fill'?'3px solid var(--black)':'2px solid var(--gray-300)'};cursor:pointer;flex-shrink:0;padding:0;opacity:${hasFill?1:0.4}"></button>
+      <button id="op-line-fill-btn" style="width:26px;height:26px;border-radius:50%;background:${escHtml(_edFillSwatchBg(_fillSrc))};border:${_edVecColorTarget==='fill'?'3px solid var(--black)':'2px solid var(--gray-300)'};cursor:pointer;flex-shrink:0;padding:0;opacity:${hasFill?1:0.4}"></button>
     </div>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div>${_edVecPalHtml('line')}
     <button id="op-line-grad-btn" style="width:26px;height:26px;border-radius:6px;background:linear-gradient(135deg,#fff,#000);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;opacity:${_cur?1:0.4}" title="${I18n.t('ed_gradientTitle')}" aria-label="${I18n.t('ed_gradientTitle')}"></button>
@@ -25616,7 +25616,7 @@ function _edActivateLineTool(isNew, isCreating) {
     <button id="op-line-redo" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.72rem,2.2vw,.82rem);font-weight:900;background:transparent;cursor:pointer" disabled>${ICON_REDO_SVG}</button>
     <button id="op-line-help" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.72rem,2.2vw,.82rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)" title="${I18n.t('ed_helpTitle')}">?</button>
 
-    <span id="op-line-status" style="flex-shrink:1;text-align:right;font-size:clamp(.65rem,1.8vw,.75rem);font-weight:700;color:var(--gray-500);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px">${lw}px · ${opacity}%</span>
+    <span id="op-line-status" style="flex-shrink:1;text-align:right;font-size:clamp(.65rem,1.8vw,.75rem);font-weight:700;color:var(--gray-500);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px">${escHtml(lw)}px · ${opacity}%</span>
     <button id="op-panel-collapse" title="${I18n.t('op_minimizePanelTitle')}">▲</button>
   </div>
 </div>`;
@@ -28743,7 +28743,7 @@ function edRenderOptionsPanel(mode){
     <div id="op-size-slider"
       style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
       <div class="ed-slider-wrap">
-        <input type="range" id="op-dsize" min="1" max="${isEr?80:48}" value="${isEr?edEraserSize:edDrawSize}"
+        <input type="range" id="op-dsize" min="1" max="${isEr?80:48}" value="${escHtml(isEr?edEraserSize:edDrawSize)}"
           style="width:100%;accent-color:var(--black)">
         <span class="ed-slider-bubble"></span>
       </div>
@@ -28754,14 +28754,14 @@ function edRenderOptionsPanel(mode){
     <div id="op-opacity-slider"
       style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
       <div class="ed-slider-wrap">
-        <input type="range" id="op-dopacity" min="1" max="100" value="${edDrawOpacity}"
+        <input type="range" id="op-dopacity" min="1" max="100" value="${escHtml(edDrawOpacity)}"
           style="width:100%;accent-color:var(--black)">
         <span class="ed-slider-bubble"></span>
       </div>
     </div>
 
   </div>
-  <!-- SEP H -->\n  <div style="height:1px;background:var(--gray-300);width:100%"></div>\n  <!-- FILA PALETA -->\n  ${!isEr ? `<div id="op-color-palette" style="display:flex;flex-direction:row;align-items:center;gap:4px;padding:4px 0;flex-wrap:wrap">\n    <div style="position:relative;display:flex;align-items:center;flex-shrink:0"><button id="op-custom-color-btn" style="width:26px;height:26px;border-radius:50%;background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;position:relative" title="${I18n.t('ed_customColorTitle')}">🎨<input type="color" id="op-dcolor" value="${edDrawColor}" style="width:0;height:0;opacity:0;position:absolute;pointer-events:none"></button></div>\n    <button id="op-eyedrop-btn" style="width:26px;height:26px;border-radius:50%;background:var(--gray-100);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;font-size:0.85rem" title="${I18n.t('ed_eyedropTool')}">💧</button>\n    <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div>\n    ${edColorPalette.map((c,i) => '<button class="op-pal-dot" data-colidx="'+i+'" style="width:22px;height:22px;border-radius:50%;background:'+c+';border:'+(c===edDrawColor?'3px solid var(--black)':'2px solid var(--gray-300)')+';cursor:pointer;flex-shrink:0;padding:0" title="'+c+'"></button>'+(i===0&&_edTmp.active==='pencil'?'<button id="op-pencil-sanguina" style="width:22px;height:22px;border-radius:50%;background:#7A2E20;border:'+(edDrawColor==='#7A2E20'?'3px solid var(--black)':'2px solid var(--gray-300)')+';cursor:pointer;flex-shrink:0;padding:0" title="'+I18n.t('op_darkSanguineTitle')+'"></button>':'')).join('')}\n    ${window._edIsTouch && (!_actIsBucket || _edDodgeBurnActive) ? `<div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div><button id="op-offset-btn" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;cursor:pointer;white-space:nowrap;background:${_edCursorOffset?'var(--black)':'transparent'};color:${_edCursorOffset?'var(--white)':'var(--gray-700)'}"><img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIgdmlld0JveD0iMCAwIDkwIDM0Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFGb0FBQUFpQ0FZQUFBRGYyYzZ1QUFBUDBVbEVRVlI0QWV5YUNYaE8xN3JIMzcyL1JDWkR6U2ROcFpXMjVxS1VLcHFXVzl4YlhPWDB0Tm9ldDZhVGxCcVBLY1FVQkEyQ2tsSVVOVk96b0VKRmhncmF0SlRUUXgyVUkyaU1TU1F5ZmQrK3YvY3ozRVM1RWlYNm5PZmtlZi9mR3ZZYS8rdGQ2MzMzMmpIbDMzK0ZZc0FTc1lIUzRDWFFCdnducUFMY2dlMXVqVDFNb2wzbzFBT1VBbVZCT1ZDMlZLbFNwZm5UdkJLa3ZZQ1djU04wQlRyUWh6a211cmcvZ1VSWFVJWGFFZUJINHJ2dElwdkFWdUtIeWRzUFJoS3ZCblF1SlA5UEh1U2tsTmpIeXBZdDYxT3NXTEZxSGg0ZWJSOS8vUEdSMWF0WGovVHo4enZtNit1YlZMVnExWjhxVmFyMHpSTlBQTEc5WnMyYXl5dFhyaHp1NCtNVFhMRml4UjdVNjFpeVpNbFdycTZ1RFJpZW43dTdlMlhnUzc1UDhlTEZ5NU5YRXJpREJ6bG1tcnUzUUZ3eFNuVUFVYmtpZ1JkRi92QVBFcnRCTFBoUnhQaEZwR3FXeUVnUldRcmVvSTZPbCtoMSthMkRWbkxMbFNoUm9wck5abXNKZ1NHUSttWHQyclcvZitXVlY1WjM3ZHExLy9qeDQ1c3VYNzY4MUpvMWE0b3RXYktrelB6NTg1K2VQbjE2Z3pGanhyUU9EZzRPNk4yNzkrQk9uVHFGdG0zYk5vSTZLeHMxYXJTcmJ0MjYvNmhWcTlhaE9uWHE3SG4yMldlM1ZLbFNaVGFMTklqRmVxdDgrZkpOMlJIUGVYdDdWK2VaWDQwYU5mN0Fnbm95SFFNOExHbEl3ek96Ulo3OGxzaGZEVVA4YmFhOENsNERUVUVYOGpid0xGbWtIbG8raGVnZklWdDNMRkdSK3lGYXlhM2c1ZVZWQjNKYlAvbmtrME1oWkV2ejVzMDNCQVlHZHA4MGFWS3R6WnMzdTIvZHV0VnQ3Tml4Ym0rODhZWTBiTmhRWG5qaEJTY2FOR2dnelpvMWt3NGRPa2kzYnQxa3lKQWhydFR4WExCZ1FZbU5HemNXajQyTmRVOU1URFMyYmR2bXljSjRUNTA2dGZidzRjUGI5K3paTStqTk45Lzg1TFhYWHR2aTcrLy9kZVBHamJmVnIxOS9FWXM2Z1lWNEJ6UjQ1cGxuOUFoeVR1eEIvVUNXYW5NSW1sd3VrVVo3bUlZc0FSQks2cnFrRW13anJ5ZUVUekJFVG9oVWNvZ01KcnN1OWZVNExCVFJwYW40UEdpSE52V3ZWNi9lNHRkZmYzMWw5KzdkZTB5Y09QR3BxS2dvRndqeFJDdWxRb1VLRkx0L01VMVR5cFFwSXhBbmFMaTBiOS9lNk5Pbmo4dVVLVk84bGkxYjVyVjY5ZW9TczJmUHJqUnMyTEFtN0pyTzdkcTErNWlGWE13eDAwWkVsQmlDL01LRURlQUMzSUFIS0E1S0FUVnM1UWdyQUcvd0JQQUZsY0hUdFBJS2FINlZuekRJL0FITkpYcEh1VXp1SE1hK0VyS3ZpRlFqK1JkUUN0eVRhTlg0aWhSc2hoRUxSQnNubzZFTG1Gd2Z0bjBOTk02TjBLTkpreVkwVGFraUVoY1hGeWxYcnB3ODk5eHowcUpGQytuWHI1OG5xT0ppbXBQMnVycDJoYUIzYjBDMzc5c2FaMmlkUUdmUURRU0FIcUFYNkF2K0NnYUJJQkFNOUt3TklSd0hRcWd2U3ZUTy80ZGt5amtsazkrbGxOTXpISzMrTDVMbHdGMkp0cm03dS90aTFOcFhxRkJoQU50MUd1UUdCd1VGdmZqcHA1OTZjcjU2dG1yVnlvYnhFc01vVW81MXpIY0VTaUM1MmRtVnkrVG16b0lZTlVpS3p5bXNXSHdqbkV1b1hzTTB3akNnUkk0aUhBb0dnajdnQTZDTG9RdlRrZmhMUUpSQUpWdmo5OElST0RsT29Sd1IzZHFWaVA2S2FGZklyWVZ4Nnd6Qkl6QlFFM3YxNnRWNzFLaFIxVUpDUW9wenJucVJiOU90clpWL1R6aDY5S2k0V0ZaYW1zZ1d4clVHZkFFaXdWcXdITndrZXo3eGVXQU9tQTArQVRQQngwQVhJSnh3TXRDRm1FZzRBNGdYUHo0V1MwaFlFRWxGL3pDS1dyUzQvcGo2QTlUQU5lVjRHTXgySE5tbFM1ZXhHS25PUTRjT3JUeGd3QUQzcGsyYkZvTjhpajFZc1JqNGdmMzdKUzR1VHZidDJ5Y0hEaHlRdzRjUHkrWExsMFdmWldkbnk3VnIxK1RxMWF1U2twSWlGeTllbE9Ua1pEbDc5cXljUG4xYVRwNDhLVXB3VEV5TXpKdzVNKzFhV3RxbktaWVZ6QnhWUTM4cmdtNjJRM2hRMldwWFFKNjFyQTlsTVJiWVVEbXJyQ25SM2hpUlVMUVZXelo4eU9qUm8vKzdmLy8rM25nUUxsaDFtNmVuZWs1YTlNRWpKeWRIRXIvN1RyWnMyaVNyVjYyU0pZc1d5Ynk1YzYySW1UUHRJMGVNc0JpSGZlREFnVGtzZWhhTGZtM0VpQkZYMlYwcElTRWhsL0Jvem84Yk4rNWNXRmpZaVlpSWlLOGlJeU5ERHljbGhUY1RPUUF4UjhFeGNBS2NCUDhFU2VBc1NBWVh3Q1Z3QmFqeVhTWE1BSmtnRytRQ3FCSWhUQmVSQ0Zod2RFSXgvQjNPYkxMdUx2NlVxOHBqdEhjL3dUK0JtQmlXR3MvWHJkc2RvL1pxUUVCQWlUWnQycmc5OWRSVGd1dW16eDhxOUFqQ2tBcDlpditMTDByamV2V2tVWjA2OHJTUGo1RjE5V3JLd3Zueko4eWJONjh6cmwrWGhRc1hkbG04ZUhHM0pVdVdkRis1Y3VWZlZxMWFGWUQzRVloLy9tRjBkUFNRNDhlUHo4ckl5RkR0dVRjVGhaL1ZPcHZJaWpyVUd3bUpmd1FsaWQ4dUVDdk5lUFloaStFandpa21uMUhtQ2hEbWFwYXZXYU9HQys2YW14bzN6U3dxc01oU3RXcFZlYWxKRTJtRXIvMWkvZnJTdUdGRHc3OXhZK1B0OXUzZFB1amE5WEdPajJVY0g4dkJTbzZRVldEMWxTdFgxb0wxWUNQSHpOWUxGeTZvaTZ2dTdNTWErbmthSG9lVC9sa1RrWXh4RUJuaGNFZ0FZUXVJVlhJN0V2K0l2SThJL1VWU3VWZFlRSjNOSUJNNGlmYXFXTDY4cVlsSEJkTm1jNTdKTi90bnV4cGxIbnZNdlU3dDJpK1M1N1RhaEk5TUdJL3VraU1NWUN6bmJtOHVQR0xmdENSbk9DUlBnOWdaSUpTNCtwWFBpM3pQTWFQdTRWVEtuN2xSVjB5TWptZVowcVZOaC8yR2plUnBVUXR1bWRnNXIvUDI2MkRnYUN3N1Z2UitJKytqUnhLSE1BYzRTZWZMUVRjSWI4ZnhNSXkza2xrUXUyNjdJYWVHRzNKb3ZBZ2k2dG1vYmJoRnFoTHQ1ZUhwYVRwUWV4b29jbEdDMHk5ZGt0djd6OHJNZEVUdDJzWDlqZndzdjZNL3lMNEc5SDFrTzhPYUNZWWZGT2tkWXBpUjh3ekRaN1RJWXp6UEFib0w1T2FmbnRGZW5oNGVwaU5YUFpHYjJVVVRabVZreU9Velp5UWpKVVU0TzI1MW1wdWJhKzNldCs5OGZFSkNDSm40L2Z6K3pnUWkxVE5KSTd6VVZpUXB5WEJFY1JpZnRreFRYOW05YngrdWFyUW5iNEdtVmNRYXJVZlZ3czgra3hadDIwcmJqaDJsNTRBQk1qNDhYRWFNSDIvdk8zVG8yYUNSSTkvRGQvN3E5Z0gvYnROMitSNWY4S2dsMXN1TThWZDJSWTJndTd1Ym0wMG5Ub0VpRTlObWsvYmM3SDArZTdhTURRNlcxcTFhU2RuU3BXWDNuajNHK3NqSUpoZFRVbll5R0s0TCtDMjhvR2pPdDk0cWJObkJoczNZbFJmazZSbUt5KzA4LzQzQ04zL0hHcWNzdTZWamRxWDk1cFFvQTI2SjZXS3plZUl6RzQ1SFlBeExsQ29sRmJucHExT3JsclJ1MlZJQ3UzU1JoWFBtR0x4QVRibzF3c0pIUEtqU3hUQ01OWVpwN0VmRHhvZ2w5Y0h6TjFDUHZMZDVGZ241VVdLVExwVDNBYXAwQkw5SmpsRTcyVEtzaG9SbHdTMHhiUzR1N3E3Y2hqMEtvZzIwV296OEN1WHI0eVBwNmVtNi9aU3dXd010UUVTSktvY2VoMEZpaEJpaWJaeUExSTh0aC9WbjBQSUcrTTVuQlVINlBsRERzSXpKYU9CWTJxOEYxTXNodUcvNUcvM3k5bW5Vb3dXOVZpYTRMdlJodXJ1NHVzb2pJZm8ya25WSXVkZHRoUnJBYTVvdUJHb3l5Ym1HR084UkhvVFVYcUNaT0VRdjREZlF6dDRiaUNWdkJtN3RuOUM4dnM2eVlyMXJHSVlhM2hjbzg2dnZmZVFWVk02eGNGaDIwUmZIZk8yWWhtRzRjWHlJbzRpOURpWXEyWGdkZVJkWWZlZk5PM1k0T0RwMkZYUm1OOHFWUlpNSE14Y3V4bzBObHQxNm4vd1ZJTytIRUpKNVJPU0MyR1VwWlVNaE94NjBwTDVxZGcxSzZlNGdLTFNVWWw0ZTdCUjkvYzdueHBrMDdpUTZKeXRMN0VWSXRpNXNOamR6MW5VTmxvek1USW5iczhjeExqUTBNU2twYVZRaHB1aEcyWGZSNVA5Z2dydnh4d2VRL2pzb3FFUkI5bWlJamdVdnMyQjZGMTJtb0pWdksxZVcrbnFqcWtUcnJyejFXRmZPRFdQb0pEbWQ2OG1pSUR1ZGE4KzlDUWtTdld1WDRDdEx3amZmV0R0aVlwTDdEeG15TmVuczJmNk1UdS9OQ1Fva05URnFmNkprRHRxazl3czZTWktGa25qSURvZm9BNmFZUFNDckE3WGRRV0dsT292OU9PUFFOMGk5OWJ0Vlh6WGFYWWxXelZLaUZicWxIeVRoZEN3T3ZKb2N0RGFUcS9tTDU4N0oxOXhCNzlpNVUzYkd4a3JjN3QyTzhJaUluYitjUC84aEk5T3YrQVFGRWh1a3ZNN2txcUhSbTZueE5jaW5TYVFMS3RzdHV6WE5FaXNKc2tkUTZXMVFHTExMWS9CYU1JN1NuUDM2d1VGdkVtbml1cGlRNEdiYWJNNlVrMnhlaDFQUG41ZXJoRnlrU3pia09DREpXYUNBUDdUcHZMdlFvMEhiU0w5eVJkSXVYSkJVa01MRnZZMGpxb1cvdjd6L3pqdE92UGZXVzZhZnI2OEhIMlBQRmJDTG04V2U0T2hyeE9RWXV1TkxNdFVRRWR5M3JJRG95Y0JobU1ab1d0SFBXUlVKN3lVVldmQk9sbGl0bVBzUmNZajYwL2x1RTAxRHBOZzFqSkxkc29SQjh5WnNpUktVempHU0NpbHBrSzdFSzFHYXA2L0xtV3o5elBSMHlRc2xORU1KNVN2SXpUck9ldFRYdE5ibGp0bTVBUFFwRmNxWGx5ZDlmWjN3OGZZMm52SHplL1VsUHorWGU4M290dWROME9hcVRPNTc4ZytCKzlWbXF0NFFoM3dDWWFHa3NpQTcyTFNaWTRpM0FPcEpFT1FUZFVGclFuSlhRd3pkalZtTVpSRWxUb0I4WW1McGR5NVl0T2hZMkxScDZST21UblZzMmJFajY2Zmp4KzJwYlBGc0RHUVdoTjRpRUkxVXd2TVNxQ1RlaEdyc1ZjbzRkME5xcXVnUnBEZHpxRnUrVHUrVXdNWE05SERUL3dTNDA5TTc1cFZrcXpabGd0NXMxUmhLNkFVVXdXOFdoemprYzh0aGZVUkxGeUN1R3paZ1BHU09GSnY4bVR3bHZUNWhhL0tHOGl5TU1lZ1g5VFRxVENGL1BjaW56YVRGdE52dDRTdldyT205WU9uU0FOQnZ5YXBWMCtjdFhyeGgycXhaUDNMdmtCWTZaWXA5MDdadE9VZVBIWE9rUUw1Nko3a3NnSjYzZWFHRXFpZkJ3TFRkUW1IUHQ5L2FqLy84ODRMRU0yY0tvNUZWSWJnbTJwY0VNUWwwV05DUDFCUzlwMlJSNGd1SUd3Q0pIN05yWEFrL3dFY2VoWlpQZ054d3dsRHlBbmpteDBrUVIxbTlIdFdQd3ZydkhWVFBMMlpxYXVyUjgrZlBiK1Z0YkJsZkwrYkV4TVdGZjdGMjdmQlY2OVlGcmxpOSt0MjFrWkhkVnF4ZEcvckovUGtyeDRhRi9lM0RRWU15cDgyZW5aMlFtR2puUHNLeURDTi9pL2RJNVhBK1grSzI3dGlKRTQ3NHZYdnRpMWFzeUdDaDF4ODRkR2h1WW1KaVlZaE90dXpXRGlhb1g3Ri9wRnM3ZUpDaUN4ZmpjRGpDNktPWElVWTRpQlpEenRDSkNjSDYxam1lWjRFT3UyTWtlWkhncmpiQzVHRmUwWlg4SlRzNysrOThJb3JQeXNxS1BIZnUzTEpkc2JFek4yN2VIQno1NVpmdmI0bUthcmQreTVhK00rZk1tVHMwSk9UQS93UUdadllOQ2tyZkdCV1ZkZlRrU2JuQ1VaT09BYjNHRit3TU5QOEM1L2FSNDhjZEc5a1Y3SkNzQWNPSG53NmRQSG43akxselo2emR0S2tmMnR6aHU0TUhnMDZkT25VeTcwQUtFRDlObVRsZ0NiZ0lIcGFvZ1k2SDhPbGdESXM3RVBSazV3NFNoK2psVkN3ZDZ4MUhCdUZkNVhhaTcxUlF0ZXhpWm1ibUNhNHRFM056YzdmemlYOHg1SWZFeHNlL0U3ZDc5OHRSMGRFQnN5QnVXRWhJWk05Ky9mWUg5dXQzR0J3SjZOUG5oNzZEQis4SW1UQmgzdWZMbGdYRnhjZTNqVXRJYUwxMSsvWVB2bGkzYnZ6S05Xc1diTmk4T2VyWXNXTjZrVjVZamRUeXZ6QmdKVm5qUkIrcWFEKzZ1RC9SQzNmOW9tTldyU2Q1YnlrSTBiZTNZcEdoenZpNXRMUzB3ems1T2Q5eS9Dejc0ZENoUWJzVEV0ckd4TWMvSHgwVFUvMnI2T2hxMGJHeGRYYkZ4YlVnTDNEUHZuM2hSMCtjMko2Y25Qd0RDNll2Sk1rMzJ0SDJpUDVyeS84Q0FBRC8vL0Y4NUo4QUFBQUdTVVJCVkFNQWkwVVBya3lkaDE4QUFBQUFTVVZPUks1Q1lJST0iIHg9IjAiIHk9IjAiIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIvPgo8L3N2Zz4=" width="38" height="14" style="image-rendering:pixelated;vertical-align:middle"/></button><div id="op-offset-pop" style="display:none;position:fixed;z-index:1200;background:var(--white);border:1px solid var(--gray-300);border-radius:10px;padding:6px;box-shadow:0 6px 24px rgba(0,0,0,.3),0 0 0 1px rgba(0,0,0,.07);flex-direction:row;align-items:flex-start;gap:6px;"><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_leftHanded')}</span><button id="op-offset-pop-l" style="border:1px solid var(--gray-300);border-radius:6px;padding:4px 6px;background:transparent;cursor:pointer;" title="${I18n.t('ed_tiltLeft')}"><svg width="22" height="28" viewBox="0 0 22 28"><line x1="15" y1="4" x2="7" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_rightHanded')}</span><button id="op-offset-pop-r" style="border:1px solid var(--gray-300);border-radius:6px;padding:4px 6px;background:transparent;cursor:pointer;" title="${I18n.t('ed_tiltRight')}"><svg width="22" height="28" viewBox="0 0 22 28"><line x1="7" y1="4" x2="15" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div></div>` : ''}\n  </div>` : ''}\n  ${isEr && window._edIsTouch ? `
+  <!-- SEP H -->\n  <div style="height:1px;background:var(--gray-300);width:100%"></div>\n  <!-- FILA PALETA -->\n  ${!isEr ? `<div id="op-color-palette" style="display:flex;flex-direction:row;align-items:center;gap:4px;padding:4px 0;flex-wrap:wrap">\n    <div style="position:relative;display:flex;align-items:center;flex-shrink:0"><button id="op-custom-color-btn" style="width:26px;height:26px;border-radius:50%;background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;position:relative" title="${I18n.t('ed_customColorTitle')}">🎨<input type="color" id="op-dcolor" value="${escHtml(edDrawColor)}" style="width:0;height:0;opacity:0;position:absolute;pointer-events:none"></button></div>\n    <button id="op-eyedrop-btn" style="width:26px;height:26px;border-radius:50%;background:var(--gray-100);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;font-size:0.85rem" title="${I18n.t('ed_eyedropTool')}">💧</button>\n    <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div>\n    ${edColorPalette.map((c,i) => '<button class="op-pal-dot" data-colidx="'+i+'" style="width:22px;height:22px;border-radius:50%;background:'+c+';border:'+(c===edDrawColor?'3px solid var(--black)':'2px solid var(--gray-300)')+';cursor:pointer;flex-shrink:0;padding:0" title="'+c+'"></button>'+(i===0&&_edTmp.active==='pencil'?'<button id="op-pencil-sanguina" style="width:22px;height:22px;border-radius:50%;background:#7A2E20;border:'+(edDrawColor==='#7A2E20'?'3px solid var(--black)':'2px solid var(--gray-300)')+';cursor:pointer;flex-shrink:0;padding:0" title="'+I18n.t('op_darkSanguineTitle')+'"></button>':'')).join('')}\n    ${window._edIsTouch && (!_actIsBucket || _edDodgeBurnActive) ? `<div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div><button id="op-offset-btn" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;cursor:pointer;white-space:nowrap;background:${_edCursorOffset?'var(--black)':'transparent'};color:${_edCursorOffset?'var(--white)':'var(--gray-700)'}"><img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIgdmlld0JveD0iMCAwIDkwIDM0Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFGb0FBQUFpQ0FZQUFBRGYyYzZ1QUFBUDBVbEVRVlI0QWV5YUNYaE8xN3JIMzcyL1JDWkR6U2ROcFpXMjVxS1VLcHFXVzl4YlhPWDB0Tm9ldDZhVGxCcVBLY1FVQkEyQ2tsSVVOVk96b0VKRmhncmF0SlRUUXgyVUkyaU1TU1F5ZmQrK3YvY3ozRVM1RWlYNm5PZmtlZi9mR3ZZYS8rdGQ2MzMzMmpIbDMzK0ZZc0FTc1lIUzRDWFFCdnducUFMY2dlMXVqVDFNb2wzbzFBT1VBbVZCT1ZDMlZLbFNwZm5UdkJLa3ZZQ1djU04wQlRyUWh6a211cmcvZ1VSWFVJWGFFZUJINHJ2dElwdkFWdUtIeWRzUFJoS3ZCblF1SlA5UEh1U2tsTmpIeXBZdDYxT3NXTEZxSGg0ZWJSOS8vUEdSMWF0WGovVHo4enZtNit1YlZMVnExWjhxVmFyMHpSTlBQTEc5WnMyYXl5dFhyaHp1NCtNVFhMRml4UjdVNjFpeVpNbFdycTZ1RFJpZW43dTdlMlhnUzc1UDhlTEZ5NU5YRXJpREJ6bG1tcnUzUUZ3eFNuVUFVYmtpZ1JkRi92QVBFcnRCTFBoUnhQaEZwR3FXeUVnUldRcmVvSTZPbCtoMSthMkRWbkxMbFNoUm9wck5abXNKZ1NHUSttWHQyclcvZitXVlY1WjM3ZHExLy9qeDQ1c3VYNzY4MUpvMWE0b3RXYktrelB6NTg1K2VQbjE2Z3pGanhyUU9EZzRPNk4yNzkrQk9uVHFGdG0zYk5vSTZLeHMxYXJTcmJ0MjYvNmhWcTlhaE9uWHE3SG4yMldlM1ZLbFNaVGFMTklqRmVxdDgrZkpOMlJIUGVYdDdWK2VaWDQwYU5mN0Fnbm95SFFNOExHbEl3ek96Ulo3OGxzaGZEVVA4YmFhOENsNERUVUVYOGpid0xGbWtIbG8raGVnZklWdDNMRkdSK3lGYXlhM2c1ZVZWQjNKYlAvbmtrME1oWkV2ejVzMDNCQVlHZHA4MGFWS3R6WnMzdTIvZHV0VnQ3Tml4Ym0rODhZWTBiTmhRWG5qaEJTY2FOR2dnelpvMWt3NGRPa2kzYnQxa3lKQWhydFR4WExCZ1FZbU5HemNXajQyTmRVOU1URFMyYmR2bXljSjRUNTA2dGZidzRjUGI5K3paTStqTk45Lzg1TFhYWHR2aTcrLy9kZVBHamJmVnIxOS9FWXM2Z1lWNEJ6UjQ1cGxuOUFoeVR1eEIvVUNXYW5NSW1sd3VrVVo3bUlZc0FSQks2cnFrRW13anJ5ZUVUekJFVG9oVWNvZ01KcnN1OWZVNExCVFJwYW40UEdpSE52V3ZWNi9lNHRkZmYzMWw5KzdkZTB5Y09QR3BxS2dvRndqeFJDdWxRb1VLRkx0L01VMVR5cFFwSXhBbmFMaTBiOS9lNk5Pbmo4dVVLVk84bGkxYjVyVjY5ZW9TczJmUHJqUnMyTEFtN0pyTzdkcTErNWlGWE13eDAwWkVsQmlDL01LRURlQUMzSUFIS0E1S0FUVnM1UWdyQUcvd0JQQUZsY0hUdFBJS2FINlZuekRJL0FITkpYcEh1VXp1SE1hK0VyS3ZpRlFqK1JkUUN0eVRhTlg0aWhSc2hoRUxSQnNubzZFTG1Gd2Z0bjBOTk02TjBLTkpreVkwVGFraUVoY1hGeWxYcnB3ODk5eHowcUpGQytuWHI1OG5xT0ppbXBQMnVycDJoYUIzYjBDMzc5c2FaMmlkUUdmUURRU0FIcUFYNkF2K0NnYUJJQkFNOUt3TklSd0hRcWd2U3ZUTy80ZGt5amtsazkrbGxOTXpISzMrTDVMbHdGMkp0cm03dS90aTFOcFhxRkJoQU50MUd1UUdCd1VGdmZqcHA1OTZjcjU2dG1yVnlvYnhFc01vVW81MXpIY0VTaUM1MmRtVnkrVG16b0lZTlVpS3p5bXNXSHdqbkV1b1hzTTB3akNnUkk0aUhBb0dnajdnQTZDTG9RdlRrZmhMUUpSQUpWdmo5OElST0RsT29Sd1IzZHFWaVA2S2FGZklyWVZ4Nnd6Qkl6QlFFM3YxNnRWNzFLaFIxVUpDUW9wenJucVJiOU90clpWL1R6aDY5S2k0V0ZaYW1zZ1d4clVHZkFFaXdWcXdITndrZXo3eGVXQU9tQTArQVRQQngwQVhJSnh3TXRDRm1FZzRBNGdYUHo0V1MwaFlFRWxGL3pDS1dyUzQvcGo2QTlUQU5lVjRHTXgySE5tbFM1ZXhHS25PUTRjT3JUeGd3QUQzcGsyYkZvTjhpajFZc1JqNGdmMzdKUzR1VHZidDJ5Y0hEaHlRdzRjUHkrWExsMFdmWldkbnk3VnIxK1RxMWF1U2twSWlGeTllbE9Ua1pEbDc5cXljUG4xYVRwNDhLVXB3VEV5TXpKdzVNKzFhV3RxbktaWVZ6QnhWUTM4cmdtNjJRM2hRMldwWFFKNjFyQTlsTVJiWVVEbXJyQ25SM2hpUlVMUVZXelo4eU9qUm8vKzdmLy8rM25nUUxsaDFtNmVuZWs1YTlNRWpKeWRIRXIvN1RyWnMyaVNyVjYyU0pZc1d5Ynk1YzYySW1UUHRJMGVNc0JpSGZlREFnVGtzZWhhTGZtM0VpQkZYMlYwcElTRWhsL0Jvem84Yk4rNWNXRmpZaVlpSWlLOGlJeU5ERHljbGhUY1RPUUF4UjhFeGNBS2NCUDhFU2VBc1NBWVh3Q1Z3QmFqeVhTWE1BSmtnRytRQ3FCSWhUQmVSQ0Zod2RFSXgvQjNPYkxMdUx2NlVxOHBqdEhjL3dUK0JtQmlXR3MvWHJkc2RvL1pxUUVCQWlUWnQycmc5OWRSVGd1dW16eDhxOUFqQ2tBcDlpditMTDByamV2V2tVWjA2OHJTUGo1RjE5V3JLd3Zueko4eWJONjh6cmwrWGhRc1hkbG04ZUhHM0pVdVdkRis1Y3VWZlZxMWFGWUQzRVloLy9tRjBkUFNRNDhlUHo4ckl5RkR0dVRjVGhaL1ZPcHZJaWpyVUd3bUpmd1FsaWQ4dUVDdk5lUFloaStFandpa21uMUhtQ2hEbWFwYXZXYU9HQys2YW14bzN6U3dxc01oU3RXcFZlYWxKRTJtRXIvMWkvZnJTdUdGRHc3OXhZK1B0OXUzZFB1amE5WEdPajJVY0g4dkJTbzZRVldEMWxTdFgxb0wxWUNQSHpOWUxGeTZvaTZ2dTdNTWErbmthSG9lVC9sa1RrWXh4RUJuaGNFZ0FZUXVJVlhJN0V2K0l2SThJL1VWU3VWZFlRSjNOSUJNNGlmYXFXTDY4cVlsSEJkTm1jNTdKTi90bnV4cGxIbnZNdlU3dDJpK1M1N1RhaEk5TUdJL3VraU1NWUN6bmJtOHVQR0xmdENSbk9DUlBnOWdaSUpTNCtwWFBpM3pQTWFQdTRWVEtuN2xSVjB5TWptZVowcVZOaC8yR2plUnBVUXR1bWRnNXIvUDI2MkRnYUN3N1Z2UitJKytqUnhLSE1BYzRTZWZMUVRjSWI4ZnhNSXkza2xrUXUyNjdJYWVHRzNKb3ZBZ2k2dG1vYmJoRnFoTHQ1ZUhwYVRwUWV4b29jbEdDMHk5ZGt0djd6OHJNZEVUdDJzWDlqZndzdjZNL3lMNEc5SDFrTzhPYUNZWWZGT2tkWXBpUjh3ekRaN1RJWXp6UEFib0w1T2FmbnRGZW5oNGVwaU5YUFpHYjJVVVRabVZreU9Velp5UWpKVVU0TzI1MW1wdWJhKzNldCs5OGZFSkNDSm40L2Z6K3pnUWkxVE5KSTd6VVZpUXB5WEJFY1JpZnRreFRYOW05YngrdWFyUW5iNEdtVmNRYXJVZlZ3czgra3hadDIwcmJqaDJsNTRBQk1qNDhYRWFNSDIvdk8zVG8yYUNSSTkvRGQvN3E5Z0gvYnROMitSNWY4S2dsMXN1TThWZDJSWTJndTd1Ym0wMG5Ub0VpRTlObWsvYmM3SDArZTdhTURRNlcxcTFhU2RuU3BXWDNuajNHK3NqSUpoZFRVbll5R0s0TCtDMjhvR2pPdDk0cWJObkJoczNZbFJmazZSbUt5KzA4LzQzQ04zL0hHcWNzdTZWamRxWDk1cFFvQTI2SjZXS3plZUl6RzQ1SFlBeExsQ29sRmJucHExT3JsclJ1MlZJQ3UzU1JoWFBtR0x4QVRibzF3c0pIUEtqU3hUQ01OWVpwN0VmRHhvZ2w5Y0h6TjFDUHZMZDVGZ241VVdLVExwVDNBYXAwQkw5SmpsRTcyVEtzaG9SbHdTMHhiUzR1N3E3Y2hqMEtvZzIwV296OEN1WHI0eVBwNmVtNi9aU3dXd010UUVTSktvY2VoMEZpaEJpaWJaeUExSTh0aC9WbjBQSUcrTTVuQlVINlBsRERzSXpKYU9CWTJxOEYxTXNodUcvNUcvM3k5bW5Vb3dXOVZpYTRMdlJodXJ1NHVzb2pJZm8ya25WSXVkZHRoUnJBYTVvdUJHb3l5Ym1HR084UkhvVFVYcUNaT0VRdjREZlF6dDRiaUNWdkJtN3RuOUM4dnM2eVlyMXJHSVlhM2hjbzg2dnZmZVFWVk02eGNGaDIwUmZIZk8yWWhtRzRjWHlJbzRpOURpWXEyWGdkZVJkWWZlZk5PM1k0T0RwMkZYUm1OOHFWUlpNSE14Y3V4bzBObHQxNm4vd1ZJTytIRUpKNVJPU0MyR1VwWlVNaE94NjBwTDVxZGcxSzZlNGdLTFNVWWw0ZTdCUjkvYzdueHBrMDdpUTZKeXRMN0VWSXRpNXNOamR6MW5VTmxvek1USW5iczhjeExqUTBNU2twYVZRaHB1aEcyWGZSNVA5Z2dydnh4d2VRL2pzb3FFUkI5bWlJamdVdnMyQjZGMTJtb0pWdksxZVcrbnFqcWtUcnJyejFXRmZPRFdQb0pEbWQ2OG1pSUR1ZGE4KzlDUWtTdld1WDRDdEx3amZmV0R0aVlwTDdEeG15TmVuczJmNk1UdS9OQ1Fva05URnFmNkprRHRxazl3czZTWktGa25qSURvZm9BNmFZUFNDckE3WGRRV0dsT292OU9PUFFOMGk5OWJ0Vlh6WGFYWWxXelZLaUZicWxIeVRoZEN3T3ZKb2N0RGFUcS9tTDU4N0oxOXhCNzlpNVUzYkd4a3JjN3QyTzhJaUluYitjUC84aEk5T3YrQVFGRWh1a3ZNN2txcUhSbTZueE5jaW5TYVFMS3RzdHV6WE5FaXNKc2tkUTZXMVFHTExMWS9CYU1JN1NuUDM2d1VGdkVtbml1cGlRNEdiYWJNNlVrMnhlaDFQUG41ZXJoRnlrU3pia09DREpXYUNBUDdUcHZMdlFvMEhiU0w5eVJkSXVYSkJVa01MRnZZMGpxb1cvdjd6L3pqdE92UGZXVzZhZnI2OEhIMlBQRmJDTG04V2U0T2hyeE9RWXV1TkxNdFVRRWR5M3JJRG95Y0JobU1ab1d0SFBXUlVKN3lVVldmQk9sbGl0bVBzUmNZajYwL2x1RTAxRHBOZzFqSkxkc29SQjh5WnNpUktVempHU0NpbHBrSzdFSzFHYXA2L0xtV3o5elBSMHlRc2xORU1KNVN2SXpUck9ldFRYdE5ibGp0bTVBUFFwRmNxWGx5ZDlmWjN3OGZZMm52SHplL1VsUHorWGU4M290dWROME9hcVRPNTc4ZytCKzlWbXF0NFFoM3dDWWFHa3NpQTcyTFNaWTRpM0FPcEpFT1FUZFVGclFuSlhRd3pkalZtTVpSRWxUb0I4WW1McGR5NVl0T2hZMkxScDZST21UblZzMmJFajY2Zmp4KzJwYlBGc0RHUVdoTjRpRUkxVXd2TVNxQ1RlaEdyc1ZjbzRkME5xcXVnUnBEZHpxRnUrVHUrVXdNWE05SERUL3dTNDA5TTc1cFZrcXpabGd0NXMxUmhLNkFVVXdXOFdoemprYzh0aGZVUkxGeUN1R3paZ1BHU09GSnY4bVR3bHZUNWhhL0tHOGl5TU1lZ1g5VFRxVENGL1BjaW56YVRGdE52dDRTdldyT205WU9uU0FOQnZ5YXBWMCtjdFhyeGgycXhaUDNMdmtCWTZaWXA5MDdadE9VZVBIWE9rUUw1Nko3a3NnSjYzZWFHRXFpZkJ3TFRkUW1IUHQ5L2FqLy84ODRMRU0yY0tvNUZWSWJnbTJwY0VNUWwwV05DUDFCUzlwMlJSNGd1SUd3Q0pIN05yWEFrL3dFY2VoWlpQZ054d3dsRHlBbmpteDBrUVIxbTlIdFdQd3ZydkhWVFBMMlpxYXVyUjgrZlBiK1Z0YkJsZkwrYkV4TVdGZjdGMjdmQlY2OVlGcmxpOSt0MjFrWkhkVnF4ZEcvckovUGtyeDRhRi9lM0RRWU15cDgyZW5aMlFtR2puUHNLeURDTi9pL2RJNVhBK1grSzI3dGlKRTQ3NHZYdnRpMWFzeUdDaDF4ODRkR2h1WW1KaVlZaE90dXpXRGlhb1g3Ri9wRnM3ZUpDaUN4ZmpjRGpDNktPWElVWTRpQlpEenRDSkNjSDYxam1lWjRFT3UyTWtlWkhncmpiQzVHRmUwWlg4SlRzNysrOThJb3JQeXNxS1BIZnUzTEpkc2JFek4yN2VIQno1NVpmdmI0bUthcmQreTVhK00rZk1tVHMwSk9UQS93UUdadllOQ2tyZkdCV1ZkZlRrU2JuQ1VaT09BYjNHRit3TU5QOEM1L2FSNDhjZEc5a1Y3SkNzQWNPSG53NmRQSG43akxselo2emR0S2tmMnR6aHU0TUhnMDZkT25VeTcwQUtFRDlObVRsZ0NiZ0lIcGFvZ1k2SDhPbGdESXM3RVBSazV3NFNoK2psVkN3ZDZ4MUhCdUZkNVhhaTcxUlF0ZXhpWm1ibUNhNHRFM056YzdmemlYOHg1SWZFeHNlL0U3ZDc5OHRSMGRFQnN5QnVXRWhJWk05Ky9mWUg5dXQzR0J3SjZOUG5oNzZEQis4SW1UQmgzdWZMbGdYRnhjZTNqVXRJYUwxMSsvWVB2bGkzYnZ6S05Xc1diTmk4T2VyWXNXTjZrVjVZamRUeXZ6QmdKVm5qUkIrcWFEKzZ1RC9SQzNmOW9tTldyU2Q1YnlrSTBiZTNZcEdoenZpNXRMUzB3ems1T2Q5eS9Dejc0ZENoUWJzVEV0ckd4TWMvSHgwVFUvMnI2T2hxMGJHeGRYYkZ4YlVnTDNEUHZuM2hSMCtjMko2Y25Qd0RDNll2Sk1rMzJ0SDJpUDVyeS84Q0FBRC8vL0Y4NUo4QUFBQUdTVVJCVkFNQWkwVVBya3lkaDE4QUFBQUFTVVZPUks1Q1lJST0iIHg9IjAiIHk9IjAiIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIvPgo8L3N2Zz4=" width="38" height="14" style="image-rendering:pixelated;vertical-align:middle"/></button><div id="op-offset-pop" style="display:none;position:fixed;z-index:1200;background:var(--white);border:1px solid var(--gray-300);border-radius:10px;padding:6px;box-shadow:0 6px 24px rgba(0,0,0,.3),0 0 0 1px rgba(0,0,0,.07);flex-direction:row;align-items:flex-start;gap:6px;"><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_leftHanded')}</span><button id="op-offset-pop-l" style="border:1px solid var(--gray-300);border-radius:6px;padding:4px 6px;background:transparent;cursor:pointer;" title="${I18n.t('ed_tiltLeft')}"><svg width="22" height="28" viewBox="0 0 22 28"><line x1="15" y1="4" x2="7" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_rightHanded')}</span><button id="op-offset-pop-r" style="border:1px solid var(--gray-300);border-radius:6px;padding:4px 6px;background:transparent;cursor:pointer;" title="${I18n.t('ed_tiltRight')}"><svg width="22" height="28" viewBox="0 0 22 28"><line x1="7" y1="4" x2="15" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div></div>` : ''}\n  </div>` : ''}\n  ${isEr && window._edIsTouch ? `
   <!-- SEP H --><div style="height:1px;background:var(--gray-300);width:100%"></div>
   <!-- FILA CURSOR BORRADOR -->
   <div style="display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 0;min-height:32px;width:100%;position:relative">
@@ -28785,7 +28785,7 @@ function edRenderOptionsPanel(mode){
     <button id="op-draw-help"
       style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.72rem,2.2vw,.82rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)" title="${I18n.t('ed_helpTitle')}">?</button>
     <span id="op-draw-info"
-      style="flex-shrink:1;text-align:right;font-size:clamp(.65rem,1.8vw,.75rem);font-weight:700;color:var(--gray-500);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px">${isFill?'Color '+edDrawColor:(isEr?edEraserSize:edDrawSize)+'px · '+edDrawOpacity+'%'}</span>
+      style="flex-shrink:1;text-align:right;font-size:clamp(.65rem,1.8vw,.75rem);font-weight:700;color:var(--gray-500);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px">${escHtml(isFill?'Color '+edDrawColor:(isEr?edEraserSize:edDrawSize)+'px · '+edDrawOpacity+'%')}</span>
     <button id="op-panel-collapse" title="${I18n.t('op_minimizePanelTitle')}">▲</button>
   </div>
 </div>`;
@@ -29803,22 +29803,22 @@ function edRenderOptionsPanel(mode){
           <button id="pp-td-edit" style="flex:1;background:var(--black);color:var(--white);border:none;border-radius:6px;padding:6px 10px;font-weight:900;font-size:.82rem;cursor:pointer">${I18n.t('op_editTextBtn')}</button>
         </div>
         <div class="op-prop-row"><span class="op-prop-label">Color</span>
-          <input type="color" id="pp-color" value="${la.color}">
+          <input type="color" id="pp-color" value="${escHtml(la.color)}">
           <span class="op-prop-label" style="min-width:auto;margin-left:8px">${I18n.t('op_bgLabel')}</span>
-          <input type="color" id="pp-bg" value="${la.backgroundColor.startsWith('#')?la.backgroundColor:'#ffffff'}">
+          <input type="color" id="pp-bg" value="${escHtml(la.backgroundColor.startsWith('#')?la.backgroundColor:'#ffffff')}">
         </div>
         <div class="op-prop-row"><span class="op-prop-label">${I18n.t('op_frameLabel')}</span>
           <select id="pp-bw">
             ${[0,1,2,3,4,5].map(n=>`<option value="${n}" ${la.borderWidth===n?'selected':''}>${n===0?I18n.t('ed_noBorder'):n+'px'}</option>`).join('')}
           </select>
-          <input type="color" id="pp-bc" value="${la.borderColor}">
+          <input type="color" id="pp-bc" value="${escHtml(la.borderColor)}">
           <span class="op-prop-label" style="min-width:auto;margin-left:8px">${I18n.t('op_bgLabel')}</span>
           <span id="pp-bgop-val" style="font-size:.75rem;font-weight:900;min-width:28px;text-align:left">${Math.round((la.bgOpacity??1)*100)}%</span>
           <input type="range" id="pp-bgop" min="0" max="100" value="${Math.round((la.bgOpacity??1)*100)}" style="flex:1;min-width:40px;accent-color:var(--black)">
         </div>
         ${la.borderWidth>0 ? `
         <div class="op-prop-row"><span class="op-prop-label">${I18n.t('op_frameGapLabel')}</span>
-          <input type="number" inputmode="numeric" enterkeyhint="done" id="pp-frame-gap" value="${la.frameMarginPx??10}" min="0" max="200" style="width:60px">px
+          <input type="number" inputmode="numeric" enterkeyhint="done" id="pp-frame-gap" value="${escHtml(la.frameMarginPx??10)}" min="0" max="200" style="width:60px">px
         </div>` : ''}
         <div class="op-prop-row"><span class="op-prop-label">${I18n.t('op_marginsLabel')}</span>
           <select id="pp-td-margin">
@@ -29864,16 +29864,16 @@ function edRenderOptionsPanel(mode){
           </label>
         </div>
         <div class="op-prop-group" id="pp-size-group"><span class="op-prop-label">${I18n.t('op_sizeLabel')}</span>
-          <input type="number" inputmode="numeric" enterkeyhint="done" id="pp-fs" value="${la.fontSize}" min="8" max="120">
-          <input type="color" id="pp-color" value="${la.color}">
-          <input type="color" id="pp-bg" value="${la.backgroundColor.startsWith('#')?la.backgroundColor:'#ffffff'}">
+          <input type="number" inputmode="numeric" enterkeyhint="done" id="pp-fs" value="${escHtml(la.fontSize)}" min="8" max="120">
+          <input type="color" id="pp-color" value="${escHtml(la.color)}">
+          <input type="color" id="pp-bg" value="${escHtml(la.backgroundColor.startsWith('#')?la.backgroundColor:'#ffffff')}">
         </div>
       </div>
       <div class="op-prop-row"><span class="op-prop-label">${I18n.t('op_frameLabel')}</span>
         <select id="pp-bw">
           ${[0,1,2,3,4,5].map(n=>`<option value="${n}" ${la.borderWidth===n?'selected':''}>${n===0?I18n.t('ed_noBorder'):n+'px'}</option>`).join('')}
         </select>
-        <input type="color" id="pp-bc" value="${la.borderColor}">
+        <input type="color" id="pp-bc" value="${escHtml(la.borderColor)}">
         <span class="op-prop-label" style="min-width:auto;margin-left:8px">${I18n.t('op_bgLabel')}</span>
         <span id="pp-bgop-val" style="font-size:.75rem;font-weight:900;min-width:28px;text-align:left">${Math.round((la.bgOpacity??1)*100)}%</span>
         <input type="range" id="pp-bgop" min="0" max="100" value="${Math.round((la.bgOpacity??1)*100)}" style="flex:1;min-width:40px;accent-color:var(--black)">
@@ -29892,7 +29892,7 @@ function edRenderOptionsPanel(mode){
             <input type="checkbox" id="pp-tail" ${la.tail?'checked':''}> ${I18n.t('op_tailLabel')}
           </label>
           <span class="op-prop-label" style="min-width:auto;margin-left:8px">${I18n.t('op_voiceCountLabel')}</span>
-          <input type="number" inputmode="numeric" enterkeyhint="done" id="pp-vc" value="${la.voiceCount||1}" min="1" max="5" style="width:48px">
+          <input type="number" inputmode="numeric" enterkeyhint="done" id="pp-vc" value="${escHtml(la.voiceCount||1)}" min="1" max="5" style="width:48px">
         </div>`;
       }
       html+=_edDefocusRowHtml('pp', _edDf(la));   // v42.51: desenfoque también en texto, bocadillo y hoja de texto
@@ -46243,7 +46243,7 @@ function _bibRenderPanel(panel) {
       <span style="font-size:.85rem">📁</span>
       <span class="_bib-fold-name" data-fi="${fi}"
             style="flex:1;font-size:.78rem;font-weight:700;color:var(--gray-700);cursor:text;padding:1px 2px;border-radius:3px"
-            title="Toca para renombrar">${folder.name}</span>
+            title="Toca para renombrar">${escHtml(folder.name)}</span>
       <span style="font-size:.68rem;color:var(--gray-400)">${count}</span>
       ${fi > 0 ? `<button class="_bib-del-folder" data-fi="${fi}" style="border:none;background:transparent;color:#c00;font-size:.75rem;cursor:pointer;padding:2px 4px;flex-shrink:0" title="Eliminar carpeta">✕</button>` : ''}
     </div>`;
@@ -46258,7 +46258,7 @@ function _bibRenderPanel(panel) {
         html += `
         <div class="_bib-item" data-fi="${fi}" data-ii="${ii}"
              style="position:relative;flex-shrink:0;cursor:grab;border-radius:7px;overflow:hidden;background:#f0f0f0;width:${_BIB_THUMB_SIZE}px;height:${_BIB_THUMB_SIZE}px;border:2px solid var(--gray-200);touch-action:none;user-select:none">
-          <img src="${it.thumb}" width="${_BIB_THUMB_SIZE}" height="${_BIB_THUMB_SIZE}" style="display:block;pointer-events:none;user-select:none"/>
+          <img src="${escHtml(it.thumb)}" width="${_BIB_THUMB_SIZE}" height="${_BIB_THUMB_SIZE}" style="display:block;pointer-events:none;user-select:none"/>
           <button class="_bib-del-item" data-fi="${fi}" data-ii="${ii}"
             style="position:absolute;top:2px;right:2px;width:20px;height:20px;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;border:none;font-size:.75rem;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0"
             title="Eliminar">✕</button>
@@ -48089,7 +48089,7 @@ function _gcpOpenPropsPanel(la, laIdx) {
   p.innerHTML = `
     <div class="op-row" style="margin-bottom:4px;gap:6px">
       <span style="font-family:var(--font-display);font-size:.88rem;font-weight:900;letter-spacing:.3px">${typeLabel}</span>
-      <span style="flex:1;font-size:.75rem;font-weight:700;color:var(--gray-500);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${nameTxt}</span>
+      <span style="flex:1;font-size:.75rem;font-weight:700;color:var(--gray-500);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(nameTxt)}</span>
       <span style="font-size:.7rem;color:var(--gray-400);font-weight:700;font-family:var(--font-body);flex-shrink:0">Frame ${fi + 1}</span>
     </div>
     <div class="op-prop-row">
