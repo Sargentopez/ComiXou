@@ -972,8 +972,8 @@ function buildRow(comic, currentUser) {
       // pueden tenerse varias lecturas abiertas a la vez).
       _openReaderTab('reader/index.html?id=' + comic.supabaseId + (_isFs ? '&fs=1' : ''));
     } else {
-      // Sin supabaseId: visor interno del SPA (obra local)
-      Router.go('reader', { id: comic.id });
+      // Obra local: la abre el mismo lector desde este dispositivo (v42.82)
+      CxLocal.openWork(comic.id, false);
     }
   };
   readBtn.textContent = I18n.t('read');

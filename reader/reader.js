@@ -770,7 +770,8 @@ window.ApngDecoder = (function(){
     var results = [], W = 0, H = 0;
     var _delayFor = function(i) { return Array.isArray(delay) ? (delay[i] || 100) : (delay || 100); };
     function loadOne(i) {
-      if (i >= dataUrls.length) return Promise.resolve({frames:results,width:W,height:H});
+      // v42.82: si ninguna imagen se pudo cargar, es un fallo (antes salía un lienzo 0×0 que detenía el lector al pintarlo)
+      if (i >= dataUrls.length) return W ? Promise.resolve({frames:results,width:W,height:H}) : Promise.reject(new Error('ningún fotograma legible'));
       return new Promise(function(res) {
         var img = new Image();
         img.onload = function() {
@@ -1892,6 +1893,10 @@ document.addEventListener('DOMContentLoaded', () => {
     return;
   }
 
+  // Obra preparada por la app en este dispositivo, sin pasar por la nube (v42.82, ver loadLocal).
+  const local = params.get('local');
+  if (local) { loadLocal(local, params.get('share') === '1'); return; }
+
   if (draft) { loadDraft(draft); return; }
   if (id)    { loadWork(id);     return; }
   showError(I18n.t('reader_errorNoWorkId'));
@@ -1994,6 +1999,63 @@ async function loadDraft(token) {
     } catch(_e) {}
     showError(I18n.t('reader_errorLoadingDraft'));
   }
+}
+
+// ── OBRA DEL DISPOSITIVO (v42.82) ────────────────────────────
+// reader/index.html?local=<clave>: la app deja la obra preparada en este dispositivo (js/local-reading.js) — las
+// mismas filas que tendría en la nube (obra propia sin subir) o la instantánea de un archivo recibido. Nada se sube.
+async function loadLocal(key, share) {
+  setLoadingMsg(I18n.t('reader_loadingWork'));
+  try {
+    const rec = await CxLocal.get(key);
+    if (!rec) { showError(I18n.t('reader_errorLocalGone')); return; }
+    if (rec.kind === 'file') {
+      _rdLockToDevice();
+      await _startFromOfflineSnapshot(rec.snapshot, { standalone: true });
+      return;
+    }
+    _SS.started = true; _SS.on = false; // sin caché de sesión: los datos ya están en el dispositivo
+    const w = rec.work;
+    RS._localKey   = key;
+    RS._workId     = 'local-' + w.id;
+    RS._workAuthor = w.author_name || '';
+    RS._workSocial = w.social      || '';
+    RS._workTitle  = w.title       || '';
+    RS.navMode     = w.nav_mode    || 'fixed';
+    document.title = (w.title || I18n.t('reader_defaultWorkTitle')) + ' — ComXow';
+    await _plBoot(rec.panels.map(p => Object.assign({}, p)), _rdLocalFetch(rec));
+    startReader();
+    _plStartBackground();
+    if (share) _rdShareFile();
+  } catch (err) {
+    console.error('Error loadLocal:', err);
+    showError(I18n.t('reader_errorLocalGone'));
+  }
+}
+
+// Las mismas consultas que el lector hace a la nube, respondidas con lo preparado en el dispositivo.
+function _rdLocalFetch(rec) {
+  return async path => {
+    let m = /^(panel_layers|panel_texts)\?panel_id=eq\.([^&]+)/.exec(path);
+    if (m) {
+      const r = rec.rows[m[2]];
+      return ((r && (m[1] === 'panel_layers' ? r.layers : r.texts)) || []).map(x => Object.assign({}, x));
+    }
+    m = /^panels\?id=eq\.([^&]+)&select=data_url/.exec(path);
+    if (m) return [{ data_url: (rec.rows[m[1]] && rec.rows[m[1]].dataUrl) || null }];
+    throw new Error('Consulta no disponible en local: ' + path);
+  };
+}
+
+// Archivo recibido de otra persona: desde aquí la página solo carga lo que viene dentro del archivo (o lo de la propia
+// Comxow): ninguna dirección de terceros que delate a quien lo abre (CSP, la política de seguridad del navegador).
+function _rdLockToDevice() {
+  const own = "'self' data: blob:";
+  const m = document.createElement('meta');
+  m.httpEquiv = 'Content-Security-Policy';
+  m.content = ['img-src ' + own, 'media-src ' + own, 'connect-src ' + own, 'font-src ' + own + ' ' + _CX_FONTS_WORKER,
+    "frame-src 'none'", "object-src 'none'", "form-action 'none'"].join('; ');
+  document.head.appendChild(m);
 }
 
 // ── DESCARGA PARA LECTURA OFFLINE ─────────────────────────────
@@ -2620,6 +2682,11 @@ const _plGifDl = new WeakMap();
 // APNG de una capa o de una línea de flujo de texto (v41.78): decodificador NATIVO del navegador (AnimNative: fuera del hilo
 // principal, fotogramas por delante de la reproducción) y, si el navegador no lo tiene o algo falla, ApngDecoder (UPNG) como siempre.
 // ?rdnative=0 lo desactiva (pruebas / diagnóstico).
+// Imagen fija de una capa cuya animación no se puede preparar (null si tampoco carga: la capa no se pinta).
+function _plPoster(src) {
+  if (!src) return Promise.resolve(null);
+  return new Promise(res => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = src; });
+}
 function _plApngLoad(src, delay) {
   const nat = window.AnimNative;
   if (nat && nat.supported() && _PL_QS.get('rdnative') !== '0') {
@@ -2672,7 +2739,7 @@ function _plNavOf(layers) {
   let btn = false; const targets = [];
   for (let i = 0; i < (layers || []).length; i++) {
     const a = layers[i] && layers[i]._buttonAction;
-    if (a && a.type === 'page') { btn = true; if (targets.indexOf(a.pageIdx) < 0) targets.push(a.pageIdx); }
+    if (a && a.type === 'page' && !CxRead.buttonOff(layers[i], layers)) { btn = true; if (targets.indexOf(a.pageIdx) < 0) targets.push(a.pageIdx); } // v42.81: sin los de capas ocultas
   }
   return { btn, targets };
 }
@@ -2680,12 +2747,14 @@ function _plNavOf(layers) {
 // v42.27 — resumen de navegación precalculado (columna panels.nav, la deja el editor al guardar la hoja): { btn, targets }
 // con la forma exacta de _plNavOf. Si no está (obra guardada antes de v42.27, columna aún sin crear en la base, o hoja
 // modificada por otro cliente: un disparador de la base la pone a NULL) devuelve null y la hoja se escanea como siempre.
+// v42.81: los resúmenes sin marca v:2 son anteriores y pueden contar botones de capas ocultas: si dicen que hay botones,
+// se usan de momento y la hoja se vuelve a escanear (old).
 function _plNavFromRow(n) {
   if (!n || typeof n !== 'object' || typeof n.btn !== 'boolean' || !Array.isArray(n.targets)) return null;
   const t = [];
   for (const v of n.targets) { if (!Number.isInteger(v)) return null; if (t.indexOf(v) < 0) t.push(v); }
   if (!n.btn && t.length) return null;   // incoherente: se prefiere escanear
-  return { btn: n.btn, targets: t };
+  return n.v >= 2 || !n.btn ? { btn: n.btn, targets: t } : { btn: n.btn, targets: t, old: true };
 }
 // Hoja «esqueleto» a partir de la fila de la tabla panels (aún sin capas ni textos).
 function _plSkeleton(row) {
@@ -2894,12 +2963,13 @@ async function _plParse(panel, pi) {
     await _plStep(panel);
   }
   // Textos para la lógica sequential
-  const panelTexts = (raw.texts || []).slice().sort((a, b) => (a.text_order || 0) - (b.text_order || 0));
+  // v42.81: sin las filas de capas ocultas (las obras guardadas antes las traen), también antes de asociarlas.
+  const panelTexts = CxRead.visibleTexts((raw.texts || []).slice().sort((a, b) => (a.text_order || 0) - (b.text_order || 0)), layers);
   // Asociar panel_texts con sus panel_layers correspondientes.
   // panel_layers incluye bubbles sin texto; panel_texts solo incluye los que tienen texto.
   // Usar _hasText para sincronizar correctamente.
   const bubbleLayers = layers.filter(l => l.type === 'bubble' || l.type === 'text');
-  const bubbleLayersWithText = bubbleLayers.filter(l => l._hasText !== false);
+  const bubbleLayersWithText = bubbleLayers.filter(l => l._hasText !== false && !l.hidden); // mismo criterio que _bindTexts
   panelTexts.forEach((t, i) => {
     const bl = bubbleLayersWithText[i];
     if (bl && bl.renderDataUrl) t._hasRenderLayer = true;
@@ -2989,7 +3059,7 @@ async function _plDecode(panel) {
           AnimProc.blit(result.frames[0], layer._animOc);   // putImageData (UPNG) o drawImage (nativo): mismo píxel
           layer._animReady     = true;
           return layer._animOc;
-        }).catch(function() { return null; });
+        }).catch(function() { return _plPoster(layer.src); });
     }
 
     // Si tiene renderDataUrl (bitmap prerenderizado), cargarlo
@@ -3124,6 +3194,7 @@ async function _plPrepareData(panel) {
   const pi = RS.panels.indexOf(panel);
   _plDisposeSeqs(panel); // v41.78: un intento anterior fallido a medias no deja decodificadores nativos huérfanos
   if (panel._raw) await _plParse(panel, pi);
+  panel.texts = CxRead.visibleTexts(panel.texts, panel.layers); // v42.81: los textos de capas ocultas no se leen
   panel._nav = _plNavOf(panel.layers); // v41.68: se conserva aunque la hoja se suelte de memoria
   await _plDecode(panel);
   panel._raw = null;
@@ -3781,7 +3852,7 @@ function _plScanNext() {
   let best = null, bk = Infinity; const now = Date.now();
   for (let i = 0; i < RS.panels.length; i++) {
     const p = RS.panels[i];
-    if (p.isCredits || p._nav || p._st !== 'idle' || (p._scanTries || 0) >= 3 || (p._scanAt || 0) > now) continue;
+    if (p.isCredits || (p._nav && !p._nav.old) || p._st !== 'idle' || (p._scanTries || 0) >= 3 || (p._scanAt || 0) > now) continue;
     const k = _plKey(i);
     if (k < bk) { bk = k; best = p; }
   }
@@ -3796,10 +3867,26 @@ async function _plScanNav(panel) {
     let s = null;
     try { s = await _czDecompress(r.layer_data); } catch (_) { s = null; }
     if (s && s.indexOf('"_buttonAction"') >= 0) {
-      try { const l = JSON.parse(s); if (l) layers.push({ _buttonAction: l._buttonAction }); } catch (_) {}
+      try {
+        const l = JSON.parse(s);
+        if (l) layers.push({ _buttonAction: l._buttonAction, hidden: l.hidden, _uid: l._uid, _drawLayerId: l._drawLayerId, _fillLayerId: l._fillLayerId });
+      } catch (_) {}
     }
     s = null;
     await _plStep(panel);
+  }
+  // v42.81: un botón en una capa oculta de un dibujo a mano sigue vivo si se ve alguna otra capa del dibujo: se buscan.
+  const gids = layers.filter(l => l.hidden).map(l => l._drawLayerId || l._uid || l._fillLayerId).filter(Boolean);
+  if (gids.length) {
+    for (const r of rec.layerRows) {
+      let s = null;
+      try { s = await _czDecompress(r.layer_data); } catch (_) { s = null; }
+      if (s && gids.some(g => s.indexOf(g) >= 0)) {
+        try { const l = JSON.parse(s); if (l) layers.push({ hidden: l.hidden, _uid: l._uid, _drawLayerId: l._drawLayerId }); } catch (_) {}
+      }
+      s = null;
+      await _plStep(panel);
+    }
   }
   return _plNavOf(layers);
 }
@@ -3807,7 +3894,12 @@ async function _plStartScan(panel) {
   _PL.scanBusy = true;
   try {
     const nav = await _plScanNav(panel);
-    if (!panel._nav) { panel._nav = nav; _plNavLearned(panel); } // si mientras tanto se cargó entera, ya tiene el resumen exacto
+    const prev = panel._nav;
+    if (!prev || prev.old) { // si mientras tanto se cargó entera, ya tiene el resumen exacto
+      panel._nav = nav;
+      if (prev && RS._scroll) { _plRefreshSnapStops(); _updateContainerTouchAction(); } // v42.81: podía contar botones ocultos
+      else _plNavLearned(panel);
+    }
     _PL.stats.scanned++;
   } catch (e) {
     panel._scanTries = (panel._scanTries || 0) + 1;
@@ -5236,7 +5328,8 @@ function _startScrollReader() {
       if (_obhit) {
         const _oba = _obhit._buttonAction;
         if (_oba.type === 'page') { _navGoToPanelLocked(_oba.pageIdx); return; }
-        if (_oba.type === 'url')  { window.open(_oba.url, '_blank', 'noopener'); return; }
+        // v42.81: un enlace solo con un toque; un deslizamiento que acaba encima no lo abre (sigue como navegación)
+        if (_oba.type === 'url' && adx < 30 && ady < 30) { CxLink.open(_oba.url); return; }
       }
     }
     // En pantalla de créditos: tap (movimiento mínimo) → detectar enlace/botón
@@ -5508,7 +5601,7 @@ function _startScrollReader() {
     if (_cbhit) {
       const _cba = _cbhit._buttonAction;
       if (_cba.type === 'page') { _navGoToPanelLocked(_cba.pageIdx); return; }
-      if (_cba.type === 'url')  { window.open(_cba.url, '_blank', 'noopener'); return; }
+      if (_cba.type === 'url' && _cadx < 30 && _cady < 30) { CxLink.open(_cba.url); return; } // v42.81: enlace solo con toque
     }
     // Solo taps (< 30 px): los swipes los maneja el scroll nativo
     if (isH ? _cadx >= 30 : _cady >= 30) return;
@@ -5556,7 +5649,7 @@ function _startScrollReader() {
     if (_sbhit) {
       const _sba = _sbhit._buttonAction;
       if (_sba.type === 'page') { _navGoToPanelLocked(_sba.pageIdx); return; }
-      if (_sba.type === 'url')  { window.open(_sba.url, '_blank', 'noopener'); return; }
+      if (_sba.type === 'url' && _sdx <= 15 && _sdy <= 15) { CxLink.open(_sba.url); return; } // v42.81: enlace solo con clic
     }
     if (_sdx > 15 || _sdy > 15) return; // fue arrastre, no clic
   }, { passive: true });
@@ -5884,6 +5977,22 @@ function _safeFileName(title) {
 // abra y en el dispositivo que sea.
 // v42.27: `pre` = la instantánea que el llamador ya construyó (el botón de descarga guarda la copia del dispositivo Y baja este
 // archivo con UNA sola instantánea; antes se construía dos veces y cada vez se volvían a pedir las hojas que no estaban en memoria).
+// v42.82: algunos visores abren el archivo sin permiso para guardar datos (marco aislado) y el primer acceso a
+// localStorage detenía la lectura. Dentro del archivo, y solo en ese caso, se usa memoria mientras se lee.
+const _RD_STORAGE_SHIM = `['localStorage', 'sessionStorage'].forEach(function (n) {
+  try { void window[n].length; } catch (_) {
+    var m = Object.create(null);
+    Object.defineProperty(window, n, { configurable: true, value: {
+      getItem: function (k) { return k in m ? m[k] : null; },
+      setItem: function (k, v) { m[k] = String(v); },
+      removeItem: function (k) { delete m[k]; },
+      clear: function () { m = Object.create(null); },
+      key: function (i) { return Object.keys(m)[i] || null; },
+      get length() { return Object.keys(m).length; }
+    } });
+  }
+});`;
+
 async function _buildStandaloneBundle(pre) {
   if (!RS._sourcePanels) return null;
   const snapshot = pre || await _buildOfflineSnapshot();
@@ -5923,6 +6032,7 @@ async function _buildStandaloneBundle(pre) {
 <style>${readerCss}</style>
 </head>
 <body>
+<noscript><div class="rd-noscript">${I18n.t('reader_noScript')}</div></noscript>
 
 <div id="loadingScreen" class="loading-screen">
   <div class="loading-logo">
@@ -5965,6 +6075,7 @@ async function _buildStandaloneBundle(pre) {
 </div>
 
 <script>window.__EMBEDDED_WORK__ = ${snapshotJson};</script>
+<script>${_RD_STORAGE_SHIM}</script>
 ${scripts.map(s => '<script>' + s + '</script>').join('\n')}
 </body>
 </html>`;
@@ -6100,12 +6211,16 @@ function _rdShowDupNameModal(fullName, { onChange, onOverwrite }) {
 async function _downloadStandaloneBundle(pre) {
   const bundle = await _buildStandaloneBundle(pre);
   if (!bundle) return false;
-  const blob = new Blob([bundle.html], { type: 'text/html' });
+  return _saveStandaloneBlob(new Blob([bundle.html], { type: 'text/html' }), bundle.fileName);
+}
+
+// Guarda el archivo ya construido en el dispositivo → true si se ha guardado, false si se ha cancelado.
+async function _saveStandaloneBlob(blob, fileName) {
 
   if (_rdFilePickerSupported()) {
     try {
       const handle = await window.showSaveFilePicker({
-        suggestedName: bundle.fileName,
+        suggestedName: fileName,
         types: [{ description: I18n.t('reader_htmlFileDesc'), accept: { 'text/html': ['.html'] } }],
       });
       const writable = await handle.createWritable();
@@ -6113,14 +6228,14 @@ async function _downloadStandaloneBundle(pre) {
       await writable.close();
       return true; // descargado con éxito via picker
     } catch (e) {
-      if (e.name === 'AbortError') return true; // usuario canceló → no hacer fallback
+      if (e.name === 'AbortError') return false; // usuario canceló → ni método clásico ni aviso de «descargado»
       // cualquier otro error: caer al método clásico
     }
   }
 
   // Fallback: pedir nombre con modal propio, porque <a>.click() no abre
   // ningún diálogo del sistema ni evita sobrescrituras silenciosas.
-  const finalName = await _rdPromptSaveName(bundle.fileName);
+  const finalName = await _rdPromptSaveName(fileName);
   if (finalName === null) return false; // usuario canceló el nombre
 
   const url = URL.createObjectURL(blob);
@@ -6132,6 +6247,79 @@ async function _downloadStandaloneBundle(pre) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   return true;
+}
+
+// ── COMPARTIR UNA OBRA DEL DISPOSITIVO COMO ARCHIVO (v42.82) ──────────
+// Web Share API con archivo (navigator.canShare/share, la vía estándar del móvil). Primero se crea el archivo y luego
+// se comparte desde un botón: share() exige un toque reciente y crearlo tarda. Chrome admite hasta 50 MB; si el
+// archivo pesa más o el navegador no comparte archivos, se guarda en el dispositivo.
+const RD_SHARE_MAX = 50 * 1024 * 1024;
+const _RD_SHARE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="currentColor">' +
+  '<path d="M6 12l12-6M6 12l12 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+  '<circle cx="6" cy="12" r="2.8"/><circle cx="18" cy="6" r="2.8"/><circle cx="18" cy="18" r="2.8"/></svg>';
+let _rdBundle = null; // archivo ya creado en esta lectura (no se vuelve a construir)
+
+function _rdShareSheet() {
+  const mk = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; };
+  const ov = mk('div', 'rd-sheet');
+  ov.id = 'rdShareFile';
+  ov.setAttribute('role', 'dialog');
+  ov.setAttribute('aria-modal', 'true');
+  const box = mk('div', 'rd-sheet-box'), msg = mk('p', 'rd-sheet-msg'), row = mk('div', 'rd-sheet-actions');
+  msg.setAttribute('aria-live', 'polite');
+  box.append(mk('h3', '', I18n.t('reader_shareFileTitle')), msg, row);
+  ov.appendChild(box);
+  const close = () => ov.remove();
+  // las teclas de la ventana son suyas: el lector no pasa de hoja con ellas
+  ov.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') close(); });
+  const button = (label, cls, fn) => {
+    const b = mk('button', cls, label);
+    b.type = 'button';
+    b.addEventListener('click', e => { e.stopPropagation(); fn(); });
+    row.appendChild(b);
+    return b;
+  };
+  document.body.appendChild(ov);
+  return { ov, msg, row, close, button };
+}
+
+async function _rdShareFile() {
+  if (document.getElementById('rdShareFile')) return;
+  const s = _rdShareSheet();
+  s.msg.textContent = I18n.t('reader_shareFileBuilding');
+  s.button(I18n.t('cancel'), 'btn-outline', s.close).focus();
+  try {
+    if (!_rdBundle) {
+      const b = await _buildStandaloneBundle();
+      if (!b) throw new Error('no se han podido reunir las hojas');
+      _rdBundle = new File([b.html], b.fileName, { type: 'text/html' });
+    }
+  } catch (err) {
+    console.error('[compartir] error al crear el archivo:', err);
+    s.msg.textContent = I18n.t('reader_shareFileFail');
+    return;
+  }
+  if (!s.ov.isConnected) return; // cerrada mientras se creaba: queda creado para la próxima
+  const file = _rdBundle;
+  const size = Math.max(0.1, file.size / 1048576).toLocaleString(I18n.getLang(), { maximumFractionDigits: 1 });
+  let can = false;
+  try { can = !!(navigator.share && navigator.canShare && navigator.canShare({ files: [file] })); } catch (_) {}
+  const send = can && file.size <= RD_SHARE_MAX;
+  s.msg.textContent = I18n.t('reader_shareFileReady', { size }) +
+    (send ? '' : ' ' + I18n.t(can ? 'reader_shareFileTooBig' : 'reader_shareFileNoShare'));
+  s.row.textContent = '';
+  let first = null;
+  if (send) first = s.button(I18n.t('reader_shareFileSend'), 'btn-yellow', async () => {
+    try { await navigator.share({ files: [file], title: RS._workTitle || file.name }); s.close(); }
+    catch (e) { if (e && e.name !== 'AbortError') s.msg.textContent = I18n.t('reader_shareFileSendFail'); }
+  });
+  const save = s.button(I18n.t('reader_shareFileSave'), send ? 'btn-outline' : 'btn-yellow', async () => {
+    s.close();
+    try { if (await _saveStandaloneBlob(file, file.name)) _readerToast(I18n.t('reader_shareFileSaved'), 3500); }
+    catch (err) { console.error('[compartir] error al guardar:', err); _readerToast(I18n.t('reader_downloadFail'), 3000); }
+  });
+  s.button(I18n.t('reader_closeLabel'), 'btn-outline', s.close);
+  (first || save).focus();
 }
 
 // ── BOTÓN DE DESCARGA OFFLINE ─────────────────────────────────
@@ -6150,6 +6338,16 @@ async function _setupOfflineBtn() {
   if (!btn) return;
   if (!RS._workId || RS._isOfflineSession || RS.isEmbed) return;
   btn.classList.remove('hidden');
+
+  if (RS._localKey) { // v42.82: obra del dispositivo (ya está aquí) → el botón la comparte como archivo
+    btn.innerHTML = _RD_SHARE_ICON;
+    btn.setAttribute('data-i18n-aria', 'reader_shareFileTitle');
+    btn.setAttribute('aria-label', I18n.t('reader_shareFileTitle'));
+    btn.title = I18n.t('reader_shareFileTitle');
+    btn.addEventListener('touchend', e => { e.stopPropagation(); }, { passive: false });
+    btn.addEventListener('click', e => { e.stopPropagation(); _rdShareFile(); });
+    return;
+  }
 
   const _refreshState = async () => {
     const has = await _offlineHas(RS._workId);
@@ -7380,19 +7578,12 @@ function _rAlphaHit(la, lx, ly, pw, ph, layers, panel) {
       return oc.getContext('2d').getImageData(px, py, 1, 1).data[3] > 10;
     } catch(e) { return true; }
   }
-  // 2. Bitmap estático de la propia capa
-  const ownHit = _rAlphaHitOwnBitmap(la, lx, ly, pw, ph, layers, panel);
+  // 2. Bitmap estático de la propia capa (v42.81: si está oculta no cuenta; solo las capas visibles de su dibujo)
+  const ownHit = la.hidden ? false : _rAlphaHitOwnBitmap(la, lx, ly, pw, ph, layers, panel);
   if (ownHit === true) return true;
   if (ownHit === false) {
-    if (Array.isArray(layers)) {
-      const gid = la._drawLayerId || la._uid;
-      if (gid) {
-        for (const sib of layers) {
-          if (!sib || sib === la) continue;
-          if (sib._drawLayerId !== gid && sib._uid !== gid) continue;
-          if (_rAlphaHitOwnBitmap(sib, lx, ly, pw, ph, layers, panel) === true) return true;
-        }
-      }
+    for (const sib of CxRead.mates(la, layers)) {
+      if (!sib.hidden && _rAlphaHitOwnBitmap(sib, lx, ly, pw, ph, layers, panel) === true) return true;
     }
     return false;
   }
@@ -7402,7 +7593,7 @@ function _rAlphaHit(la, lx, ly, pw, ph, layers, panel) {
 function _rBtnHitTest(layers, tapPx, tapPy, pw, ph, panel) {
   for (let i = layers.length - 1; i >= 0; i--) {
     const la = layers[i];
-    if (!la || !la._buttonAction) continue;
+    if (!la || !la._buttonAction || CxRead.buttonOff(la, layers)) continue; // v42.81: una capa oculta no es botón
     // Usar posición actual de la trayectoria si está en movimiento, si no la original
     const cx = (la._pathCurX != null ? la._pathCurX : (la.x || 0.5)) * pw;
     const cy = (la._pathCurY != null ? la._pathCurY : (la.y || 0.5)) * ph;
@@ -7454,7 +7645,7 @@ function _panelHasNavButton(panel) {
   if (!panel) return false;
   if (panel._nav) return panel._nav.btn; // v41.68: resumen que sobrevive a que la hoja se suelte de memoria (ver _plEvict)
   if (!panel.layers) return false;
-  return panel.layers.some(l => l && l._buttonAction && l._buttonAction.type === 'page');
+  return _plNavOf(panel.layers).btn;
 }
 
 // Hoja "destino de salto" (Alberto): si ALGÚN botón de autor en CUALQUIER
@@ -7472,7 +7663,7 @@ function _panelIsJumpTarget(idx) {
   // v41.68: con el resumen _nav de cada hoja (cargada o escaneada, ver _plScanNav); sin él, mirando sus capas.
   return RS.panels.some(p => p && (p._nav
     ? p._nav.targets.indexOf(idx) >= 0
-    : (p.layers && p.layers.some(l => l && l._buttonAction && l._buttonAction.type === 'page' && l._buttonAction.pageIdx === idx))));
+    : (p.layers && _plNavOf(p.layers).targets.indexOf(idx) >= 0)));
 }
 
 // Fija el touch-action del contenedor de scroll según el sentido que la
@@ -8032,7 +8223,8 @@ function _setupControls() {
     if (_bhit) {
       const _ba = _bhit._buttonAction;
       if (_ba.type === 'page') { _navGoToPanelLocked(_ba.pageIdx); return; }
-      if (_ba.type === 'url')  { window.open(_ba.url, '_blank', 'noopener'); return; }
+      // v42.81: un enlace solo con un toque; un deslizamiento que acaba encima sigue como navegación
+      if (_ba.type === 'url' && !wasCancelled && dx < 30 && dy < 30) { CxLink.open(_ba.url); return; }
     }
 
     if (wasCancelled) return;
@@ -8083,7 +8275,7 @@ function _setupControls() {
     if (_bhit) {
       const _ba = _bhit._buttonAction;
       if (_ba.type === 'page') { _navGoToPanelLocked(_ba.pageIdx); return; }
-      if (_ba.type === 'url')  { window.open(_ba.url, '_blank', 'noopener'); return; }
+      if (_ba.type === 'url' && _mdx <= 15 && _mdy <= 15) { CxLink.open(_ba.url); return; } // v42.81: enlace solo con clic
     }
     if (_mdx > 15 || _mdy > 15) return; // fue un arrastre, no un clic
   }, { passive: true, ...sig });

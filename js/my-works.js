@@ -1310,16 +1310,12 @@ function _mcRenderList() {
 
         </div>
         <div class="work-row-actions">
-          <!-- "Leer" únicamente en función de supabaseId (subida a la nube,
-               aunque sea como borrador) — petición explícita de Alberto:
-               CUALQUIER obra con supabaseId debe ofrecer "Leer", sin
-               condición adicional sobre "pages" (que puede salir 0/falso en
-               el índice local aunque la obra tenga contenido real en la
-               nube). Una obra guardada SOLO en local (p.ej. recién
-               renombrada, que se bifurca a un id nuevo sin supabaseId hasta
-               el siguiente guardado en la nube — ver _edForkToId en
-               editor.js) sigue sin mostrarlo, porque no tiene supabaseId. -->
-          ${comic.supabaseId ? `<button class="work-row-btn" data-action="read" data-id="${comic.id}">${I18n.t('read')}</button>` : ''}
+          <!-- "Leer" siempre (petición de Alberto), sin condición sobre
+               "pages" (que puede salir 0/falso en el índice local aunque la
+               obra tenga contenido real): con supabaseId se lee de la nube;
+               sin él (solo en este dispositivo), v42.82, desde aquí mismo
+               sin subirla (ver js/local-reading.js). -->
+          <button class="work-row-btn" data-action="read" data-id="${comic.id}">${I18n.t('read')}</button>
           <button class="work-row-btn edit" data-action="edit" data-id="${comic.id}">${I18n.t('edit')}</button>
           ${comic.approved
             ? `<button class="work-row-btn unpub" data-action="unpublish" data-id="${comic.id}">${I18n.t('mc_unpubPublished')}</button>`
@@ -1391,8 +1387,8 @@ async function _mcOnListClick(e) {
         // pueden tenerse varias lecturas abiertas a la vez).
         _openReaderTab('reader/index.html?draft=' + comic.supabaseId + (_isFs2 ? '&fs=1' : ''));
       } else {
-        // Borrador local sin supabaseId: visor interno del SPA
-        Router.go('reader', { id });
+        // Obra solo de este dispositivo: la abre el mismo lector, desde aquí, sin subirla (v42.82)
+        CxLocal.openWork(id, false);
       }
     } else if (action === 'edit') {
       _mcOpenWorkForEdit(id);
@@ -1521,6 +1517,7 @@ async function _mcOnListClick(e) {
       }
       appConfirm(I18n.t('mc_confirmDeleteWork'), ()=>{
         WorkStore.remove(id);
+        CxLocal.forget(id); // y lo preparado para leerla
         _mcRenderList();
         // Invalidar cache de portada
         if (typeof homeInvalidateCache === 'function') homeInvalidateCache();
@@ -1537,13 +1534,13 @@ async function _mcOnListClick(e) {
     } else if (action === 'share') {
       const comic = WorkStore.getById(id);
       if (!comic || !_mcOwns(comic)) return;
-      // v42.26: identidad local sin sesión de nube → compartir necesita iniciar sesión
-      if (typeof Auth !== 'undefined' && Auth.currentUser?.()?.offline) { appAlert(I18n.t('mc_needLoginCloud')); return; }
-      // 1. Verificar que la obra ha sido subida a la nube al menos una vez
+      // 1. Obra solo de este dispositivo: se comparte como archivo, sin subirla a la nube (v42.82; ni siquiera pide sesión)
       if (!comic.supabaseId) {
-        appAlert(I18n.t('mc_notInCloudShare'));
+        CxLocal.openWork(id, true);
         return;
       }
+      // v42.26: identidad local sin sesión de nube → compartir el enlace necesita iniciar sesión
+      if (typeof Auth !== 'undefined' && Auth.currentUser?.()?.offline) { appAlert(I18n.t('mc_needLoginCloud')); return; }
       // 2. Comparar localSavedAt vs la fecha REAL en la nube AHORA MISMO.
       //    NOTA: updatedAt no es fiable aquí — WorkStore.save() lo sobreescribe siempre
       //    con new Date(), por lo que no refleja la fecha real de la última subida a la nube.
@@ -2031,6 +2028,14 @@ function _mcBindNav() {
   document.getElementById('mcBackBtn')?.addEventListener('click', () => Router.go('home'));
   document.getElementById('mcCloudLoadBtn')?.addEventListener('click', _mcCloudLoad);
   document.getElementById('mcNewBtn')?.addEventListener('click', _mcCreateBlankWork);
+  // v42.82: abrir una obra recibida como archivo (ver js/local-reading.js)
+  const _file = document.getElementById('mcOpenFileInput');
+  document.getElementById('mcOpenFileBtn')?.addEventListener('click', () => _file?.click());
+  _file?.addEventListener('change', () => {
+    const f = _file.files && _file.files[0];
+    _file.value = ''; // el mismo archivo se puede volver a elegir
+    if (f) CxLocal.openFile(f);
+  });
 }
 
 /* ── NUEVA OBRA DIRECTA AL EDITOR (v41.86) ───────────────────────────────────────────────────────────

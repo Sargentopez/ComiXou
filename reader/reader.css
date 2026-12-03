@@ -139,6 +139,8 @@ html, body {
 }
 .corner-btn:hover  { background: rgba(0,0,0,.55); }
 .corner-btn:active { background: rgba(0,0,0,.75); }
+/* v42.82: un icono dibujado (compartir) lleva la misma sombra que el texto de los demás, para verse sobre hojas claras */
+.corner-btn svg { filter: drop-shadow(0 0 2px #000) drop-shadow(0 1px 2px #000); }
 
 /* v42.59 — protección contra toques involuntarios en los 4 botones de esquina (ver «PROTECCIÓN DE LOS 4 BOTONES» en reader.js).
    Solo cuando la protección está activa (html.rd-guard). Pulsación larga: un relleno amarillo de marca (el de las barras de carga del
@@ -177,6 +179,28 @@ html.rd-rotating .corner-btn { opacity: .35; }
 #offlineDlBtn.offline-dl-saved {
   color: #4caf50;
   border-color: #4caf50;
+}
+
+/* v42.82 — ventana «Compartir como archivo» (obras del dispositivo) y aviso del archivo independiente cuando el visor
+   no ejecuta nada (<noscript>). */
+.rd-sheet {
+  position: fixed; inset: 0; z-index: 9999; padding: 16px; box-sizing: border-box;
+  display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.6);
+}
+.rd-sheet-box {
+  width: 100%; max-width: 340px; max-height: 100%; overflow-y: auto; box-sizing: border-box; padding: 18px;
+  display: flex; flex-direction: column; gap: 12px; background: rgba(24,24,24,.96);
+  border: 1px solid rgba(255,255,255,.2); border-radius: 16px; color: #fff;
+}
+.rd-sheet-box h3 { margin: 0; font-size: 1.05rem; font-weight: 700; }
+.rd-sheet-msg { margin: 0; font-size: .9rem; line-height: 1.5; color: rgba(255,255,255,.8); }
+.rd-sheet-actions { display: flex; flex-direction: column; gap: 8px; }
+.rd-sheet-actions button { width: 100%; padding: 11px 0; font-size: .95rem; cursor: pointer; }
+.rd-sheet-actions .btn-yellow { color: #111; }
+.rd-noscript {
+  position: fixed; inset: 0; z-index: 100000; padding: 24px; box-sizing: border-box;
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  background: #111; color: #fff; font: 600 16px/1.6 sans-serif;
 }
 
 /* ── Barra inferior: navegación por hoja ── */

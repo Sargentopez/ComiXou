@@ -104,8 +104,15 @@
    antes marcaba en azul el botón de crear) ya no se usa en ningún sitio —
    se elimina para no dejar CSS muerto. */
 #mcBackBtn,
-#mcNewBtn      { color: var(--black); }
+#mcNewBtn,
+#mcOpenFileBtn { color: var(--black); }
 #mcCloudLoadBtn { color: var(--blue); font-weight: 900; }
+/* v42.82: la barra de «Mis obras» tiene cuatro botones; en pantallas estrechas se ajustan los márgenes y la letra
+   (tipografía fluida con clamp) para que quepan todos sin salirse. */
+@media (max-width: 599px) {
+  #myWorksNav { padding: 0 6px; }
+  #myWorksNav .page-nav-btn { padding: 0 2px; font-size: clamp(0.7rem, 3.7vw, 0.88rem); }
+}
 #novedadesBtn { color: var(--blue); }
 
 /* Dropdown del menú de página */

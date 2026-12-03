@@ -742,6 +742,42 @@ const SupabaseClient = (() => {
     }, 0));
   }
 
+  // v42.83 — Dos capas pueden compartir el MISMO archivo GIF: pegar, duplicar un objeto o duplicar una hoja conservan la clave del GIF,
+  // y esa clave es el nombre del archivo en la nube (gifs/<clave>.gif). Antes, al quitar UNA de las dos (o borrar una de las obras) se
+  // borraba el archivo y la otra se quedaba sin GIF en la nube —y en el lector— sin ningún aviso. Ahora el archivo solo se borra
+  // cuando nadie más lo usa. Se comparte el archivo a propósito (copiar un GIF no debe multiplicar los archivos del almacén).
+  //   · keepUrls: direcciones que el contenido ACTUAL de esta misma obra sigue citando (sale del propio editor, no de la base: así
+  //     da igual en qué punto esté cada hoja de un guardado por hojas, que van de tres en tres: la fila de una hoja que se está
+  //     rehaciendo puede no existir un instante).
+  //   · la base: capas de OTRAS obras, y hojas de esta que no se están tocando. ownPanelIds = las hojas de esta obra que están a
+  //     punto de desaparecer o rehacerse entera (borrar la obra, ruta completa): sus filas no cuentan como «otra capa».
+  //   · si no se puede preguntar a la base, el archivo se queda: uno de más solo ocupa sitio, uno de menos deja una obra rota.
+  async function _gifInUse(gifUrl, keepUrls, ownPanelIds) {
+    if (keepUrls && keepUrls.has(gifUrl)) return true;
+    try {
+      const rows = await _get(`panel_layers?gif_url=eq.${encodeURIComponent(gifUrl)}&select=panel_id&limit=200`);
+      if (!Array.isArray(rows)) return true;
+      const own = new Set(ownPanelIds || []);
+      return rows.length >= 200 || rows.some(r => r && !own.has(r.panel_id));
+    } catch (e) {
+      console.warn('[storage] no se pudo comprobar si otra capa usa el GIF; no se borra:', gifUrl, e && e.message);
+      return true;
+    }
+  }
+  async function _gifDeleteIfUnused(gifUrl, keepUrls, ownPanelIds) {
+    if (!gifUrl) return;
+    if (await _gifInUse(gifUrl, keepUrls, ownPanelIds)) return;
+    await _gifDelete(gifUrl);
+  }
+  // Direcciones (las mismas que devuelve _gifUpload) de los GIF que citan las capas de estas hojas del editor.
+  function _gifUrlsOf(edPages) {
+    const urls = new Set();
+    (edPages || []).forEach(pg => ((pg && pg.layers) || []).forEach(l => {
+      if (l && l.type === 'gif' && l.gifKey) urls.add(`${WORKER}/gifs/${l.gifKey}.gif`);
+    }));
+    return urls;
+  }
+
   // _animUpload antigua eliminada — usar la nueva (blob PNG con .png)
 
   // Descarga APNG del bucket 'anims' y devuelve dataUrl PNG — patrón idéntico al GIF
@@ -1040,14 +1076,18 @@ const SupabaseClient = (() => {
   // Prepara la fila panel_layers de UNA capa (y sube sus binarios al bucket si los tiene). Es el cuerpo
   // del bucle que antes vivía dentro de _uploadOnePanel, sin cambios de lógica: solo se ha sacado a una
   // función para poder preparar varias capas a la vez (ver _uploadOnePanel).
-  async function _buildLayerRow(l, j, panelId) {
+  // local (v42.82): fila para LEER la obra en este dispositivo (ver buildLocalReading) — no se sube nada: los
+  // GIF/APNG quedan incrustados (data:) donde iría su dirección del almacén, sin comprimir y sin R2.
+  async function _buildLayerRow(l, j, panelId, local) {
+    const _putGif  = local ? async (_k, dataUrl) => dataUrl : _gifUpload;
+    const _putAnim = local ? async (_k, dataUrl) => dataUrl : _animUpload;
     let gifUrl = null;
     // GIF: subir binario a Storage; layer_data solo guarda metadatos (sin dataUrl)
     if (l.type === 'gif' && l.gifKey) {
       try {
         gifUrl = await _binRun(async () => {
           const dataUrl = await _sbGifIdbLoad(l.gifKey);
-          return dataUrl ? await _gifUpload(l.gifKey, dataUrl) : null;
+          return dataUrl ? await _putGif(l.gifKey, dataUrl) : null;
         });
       } catch(e) { console.warn('GIF upload error:', e.message); }
     }
@@ -1087,7 +1127,8 @@ const SupabaseClient = (() => {
       if (l._buttonAction) _groupData._buttonAction = Object.assign({}, l._buttonAction);
       // No comprimir: el dataUrl PNG ya es binario comprimido internamente
       const _ld = JSON.stringify(_groupData);
-      return await _xrMark({ panel_id: panelId, layer_order: j, layer_type: l.type, layer_data: _ld, gif_url: null, anim_url: null }); // v42.45: capa pesada → referencia a R2 (si el interruptor está activado)
+      const _row = { panel_id: panelId, layer_order: j, layer_type: l.type, layer_data: _ld, gif_url: null, anim_url: null };
+      return local ? _row : await _xrMark(_row); // v42.45: capa pesada → referencia a R2 (si el interruptor está activado)
     }
 
     // Serializar la capa — excluir campos de re-edición que el reader no necesita
@@ -1125,7 +1166,7 @@ const SupabaseClient = (() => {
           // 3. Fallback: _pngFrames en memoria
           if (!_apngDataUrl && l._pngFrames && l._pngFrames.length)
             _apngDataUrl = await _buildApngFromFrames(l._pngFrames, l._gcpFrameDelay || 100, l._gcpFrameHolds);
-          return _apngDataUrl ? await _animUpload(_bucketKey, _apngDataUrl) : null;
+          return _apngDataUrl ? await _putAnim(_bucketKey, _apngDataUrl) : null;
         });
       } catch(e) { console.warn('APNG upload error:', e.message); }
     }
@@ -1150,7 +1191,7 @@ const SupabaseClient = (() => {
           try {
             const _rlGifUrl = await _binRun(async () => {
               const _rlGifData = await _sbGifIdbLoad(rl.gifKey);
-              return _rlGifData ? await _gifUpload(rl.gifKey, _rlGifData) : null;
+              return _rlGifData ? await _putGif(rl.gifKey, _rlGifData) : null;
             });
             if (_rlGifUrl) {
               _newRichLines.push({ ...rl, gifUrl: _rlGifUrl });
@@ -1169,7 +1210,7 @@ const SupabaseClient = (() => {
               const _rlApngDataUrl = (typeof _rlAnimData === 'string')
                 ? _rlAnimData
                 : await _buildApngFromFrames(_rlAnimData, rl._gcpFrameDelay || 100, rl._gcpFrameHolds);
-              return _rlApngDataUrl ? await _animUpload(rl.animKey, _rlApngDataUrl) : null;
+              return _rlApngDataUrl ? await _putAnim(rl.animKey, _rlApngDataUrl) : null;
             });
             if (_rlAnimUrl) {
               _newRichLines.push({ ...rl, animUrl: _rlAnimUrl });
@@ -1186,15 +1227,74 @@ const SupabaseClient = (() => {
     // El resto: JSON directo como v16.42 — sin riesgo de fallo de descompresión
     // Comprimir cualquier layer cuyo JSON supere el umbral (fill ya comprimido arriba)
     const _lRaw = JSON.stringify(_lClean);
-    const _ld = _lRaw.length >= _CZ_MIN ? await _czCompress(_lRaw) : _lRaw;
-    return await _xrMark({ // v42.45: capa pesada → referencia a R2 (si el interruptor está activado)
+    const _ld = !local && _lRaw.length >= _CZ_MIN ? await _czCompress(_lRaw) : _lRaw;
+    const _row = {
       panel_id:    panelId,
       layer_order: j,
       layer_type:  l.type,
       layer_data:  _ld,
       gif_url:     gifUrl,
       anim_url:    animUrl,
-    });
+    };
+    return local ? _row : await _xrMark(_row); // v42.45: capa pesada → referencia a R2 (si el interruptor está activado)
+  }
+
+  // Fila panel_texts de un texto de la hoja (el lector la usa para la aparición secuencial).
+  function _panelTextRow(t, j, panelId) {
+    return {
+      panel_id:     panelId,
+      text_order:   t.order              ?? j,
+      type:         t.type              || 'bubble',
+      style:        t.style             || 'conventional',
+      has_tail:     t.hasTail           ?? true,
+      tail_starts:  JSON.stringify(t.tailStarts || [{x:-0.4,y:0.4}]),
+      tail_ends:    JSON.stringify(t.tailEnds   || [{x:-0.4,y:0.6}]),
+      voice_count:  t.voiceCount        ?? 1,
+      x:            t.x                 ?? 0,
+      y:            t.y                 ?? 0,
+      w:            t.w                 ?? t.width  ?? 0.3,
+      h:            t.h                 ?? t.height ?? 0.15,
+      text:         t.text              || '',
+      font_family:  t.fontFamily        || 'Patrick Hand',
+      font_size:    t.fontSize          ?? 30,
+      font_bold:    t.fontBold          ?? false,
+      font_italic:  t.fontItalic        ?? false,
+      color:        t.color             || '#000000',
+      bg:           t.bg || t.backgroundColor || '#ffffff',
+      bg_opacity:   t.bgOpacity         ?? 1,
+      border:       t.border            ?? t.borderWidth ?? 2,
+      border_color: t.borderColor       || '#000000',
+      rotation:     t.rotation          ?? 0,
+      padding:      t.padding           ?? 15,
+    };
+  }
+
+  // ── OBRA DEL DISPOSITIVO PARA EL LECTOR (v42.82) ─────────────────────────────────────────────
+  // Las mismas filas que recibiría la nube al guardar (misma lista de campos por capa, mismos textos y mismo
+  // resumen de navegación), pero sin subir nada: las lee el lector desde este dispositivo (js/local-reading.js).
+  // → { work, panels: [fila de hoja], rows: { id de hoja: { layers, texts, dataUrl } } }
+  async function buildLocalReading(comic, onProgress) {
+    const edPages = (comic.editorData && comic.editorData.pages) || [];
+    const panels = _panelsOfComic(comic, edPages);
+    const out = {
+      work: {
+        id: comic.id, title: comic.title || '', author_name: comic.author || comic.username || '',
+        social: comic.social || '', nav_mode: comic.navMode || 'fixed',
+      },
+      panels: [], rows: {},
+    };
+    for (let i = 0; i < panels.length; i++) {
+      if (onProgress) onProgress(i + 1, panels.length);
+      const p = panels[i], edPage = edPages[i], layers = (edPage && edPage.layers) || [], id = 'p' + i;
+      const layerRows = await _sbPoolMap(layers.map((_, j) => j), 3, j => _buildLayerRow(layers[j], j, id, true));
+      out.panels.push({ id, panel_order: i, orientation: p.orientation || 'v', text_mode: p.textMode || 'sequential', nav: _navOfEdLayers(layers) });
+      out.rows[id] = {
+        layers: layerRows,
+        texts: CxRead.visibleTexts(p.texts, edPage && edPage.layers).map((t, j) => _panelTextRow(t, j, id)),
+        dataUrl: layerRows.length ? null : (p.dataUrl || null), // hoja sin capas: se ve su imagen
+      };
+    }
+    return out;
   }
 
   // ── SUBIDA POR CAPAS (v41.46) ─────────────────────────────────────────────────────────────────
@@ -1556,42 +1656,22 @@ const SupabaseClient = (() => {
     // v42.44: en trozos acotados por peso y con reintentos (ver «CAPAS EN TROZOS» arriba): antes, UN solo INSERT con todas las capas
     // de la hoja, que en una obra con tinta HD pasaba de los 8 s que la base da a cada sentencia (error 57014).
     if (_toInsert.length > 0) _tasks.push(_upsertLayerRows(_toInsert).then(v => { _pm('layersPostMs'); return v; }));
-    if (p.texts && p.texts.length > 0) {
+    // v42.81: una hoja guardada en el dispositivo antes de v42.81 puede traer textos de capas ocultas: no se suben.
+    const _readTexts = CxRead.visibleTexts(p.texts, edPage && edPage.layers);
+    if (_readTexts.length > 0) {
       // Textos para el reader (panel_texts sin cambios)
-      _tasks.push(_upsert('panel_texts', p.texts.map((t, j) => ({
-        panel_id:     panelId,
-        text_order:   t.order              ?? j,
-        type:         t.type              || 'bubble',
-        style:        t.style             || 'conventional',
-        has_tail:     t.hasTail           ?? true,
-        tail_starts:  JSON.stringify(t.tailStarts || [{x:-0.4,y:0.4}]),
-        tail_ends:    JSON.stringify(t.tailEnds   || [{x:-0.4,y:0.6}]),
-        voice_count:  t.voiceCount        ?? 1,
-        x:            t.x                 ?? 0,
-        y:            t.y                 ?? 0,
-        w:            t.w                 ?? t.width  ?? 0.3,
-        h:            t.h                 ?? t.height ?? 0.15,
-        text:         t.text              || '',
-        font_family:  t.fontFamily        || 'Patrick Hand',
-        font_size:    t.fontSize          ?? 30,
-        font_bold:    t.fontBold          ?? false,
-        font_italic:  t.fontItalic        ?? false,
-        color:        t.color             || '#000000',
-        bg:           t.bg || t.backgroundColor || '#ffffff',
-        bg_opacity:   t.bgOpacity         ?? 1,
-        border:       t.border            ?? t.borderWidth ?? 2,
-        border_color: t.borderColor       || '#000000',
-        rotation:     t.rotation          ?? 0,
-        padding:      t.padding           ?? 15,
-      })), { ret: 'min' }));
+      _tasks.push(_upsert('panel_texts', _readTexts.map((t, j) => _panelTextRow(t, j, panelId)), { ret: 'min' }));
     }
     // Archivos del bucket que usaban las filas antiguas y las nuevas ya no referencian (un GIF que
     // conserva su clave vuelve a tener la misma URL: esa NO se borra). Mejor esfuerzo, como siempre.
+    // v42.83: un GIF que ya no cita esta hoja tampoco se borra si lo sigue usando otra capa (ver _gifInUse).
     if (_oldRows.length) {
       const _keep = new Set();
       layerRows.forEach(r => { if (r.gif_url) _keep.add(r.gif_url); if (r.anim_url) _keep.add(r.anim_url); });
+      let _wantedGif = null; // los GIF que cita el contenido actual de la obra entera (solo se calcula si hace falta)
+      const _wanted = () => _wantedGif || (_wantedGif = _gifUrlsOf(edPages));
       _tasks.push(Promise.all(_oldRows.flatMap(o => [
-        (o && o.gif_url  && !_keep.has(o.gif_url))  ? _gifDelete(o.gif_url).catch(() => {})   : null,
+        (o && o.gif_url  && !_keep.has(o.gif_url))  ? _gifDeleteIfUnused(o.gif_url, _wanted()).catch(() => {})   : null,
         (o && o.anim_url && !_keep.has(o.anim_url)) ? _animDelete(o.anim_url).catch(() => {}) : null,
       ]).filter(Boolean)));
     }
@@ -1632,12 +1712,12 @@ const SupabaseClient = (() => {
     let btn = false; const targets = [];
     for (const l of (layers || [])) {
       const a = l && l._buttonAction;
-      if (a && a.type === 'page') {
+      if (a && a.type === 'page' && !CxRead.buttonOff(l, layers)) { // v42.81: sin los botones de capas ocultas
         if (!Number.isInteger(a.pageIdx)) return null; // dato raro: sin resumen, el lector escanea la hoja
         btn = true; if (targets.indexOf(a.pageIdx) < 0) targets.push(a.pageIdx);
       }
     }
-    return { btn, targets };
+    return { btn, targets, v: 2 }; // v: 2 (v42.81) = calculado sin las capas ocultas (ver _plNavFromRow en el lector)
   }
   let _navColOk = null; // null = aún sin probar · true = la columna existe · false = no existe (no se vuelve a intentar)
   async function _syncNav(items) {
@@ -1665,6 +1745,17 @@ const SupabaseClient = (() => {
   }
 
 
+  // Hojas de una obra: los renders guardados con sus textos (comic.panels) o, si no los hay (obras solo en la
+  // nube), se deducen de editorData.
+  function _panelsOfComic(comic, edPages) {
+    return comic.panels && comic.panels.length ? comic.panels : edPages.map(p => ({
+      dataUrl:     null,
+      orientation: p.orientation === 'horizontal' ? 'h' : 'v',
+      textMode:    p.textMode || 'sequential',
+      texts:       p.texts || [],
+    }));
+  }
+
   // prefetched (opcional, v41.46): promesa con el resultado ya pedido de la lista de hojas existentes en
   // la nube — {ok:true, v:[{id,panel_order}…]} o {ok:false, e:error} — que saveDraft lanza EN PARALELO
   // con la escritura de la fila works (antes iba detrás, un viaje de red más en fila).
@@ -1674,12 +1765,7 @@ const SupabaseClient = (() => {
     // comic.panels[] son renders planos (pueden estar vacíos para obras cloudOnly)
     // Usar editorData.pages como fuente de verdad para las capas
     const edPages = (comic.editorData && comic.editorData.pages) ? comic.editorData.pages : [];
-    const panels  = comic.panels && comic.panels.length ? comic.panels : edPages.map((p, i) => ({
-      dataUrl:     null,
-      orientation: p.orientation === 'horizontal' ? 'h' : 'v',
-      textMode:    p.textMode || 'sequential',
-      texts:       p.texts || [],
-    }));
+    const panels  = _panelsOfComic(comic, edPages);
 
     if (!panels.length) return;
 
@@ -1792,9 +1878,15 @@ const SupabaseClient = (() => {
           _oldPanels.map(_op => _get(`panel_layers?panel_id=eq.${_op.id}&select=gif_url,anim_url`).catch(() => []))
         );
         const _cleanupJobs = [];
+        // v42.83: un GIF que el contenido actual de la obra sigue citando no se borra para volver a subirlo (se sobrescribe al
+        // subir su capa), y uno que usa otra obra tampoco (ver _gifInUse). Las hojas antiguas de esta obra no cuentan: se rehacen.
+        const _wantedGif = _gifUrlsOf(edPages), _gifSeen = new Set();
         for (const _oldLayers of _oldLayersByPanel) {
           for (const _ol of (_oldLayers || [])) {
-            if (_ol.gif_url)  _cleanupJobs.push(_gifDelete(_ol.gif_url).catch(()=>{}));
+            if (_ol.gif_url && !_gifSeen.has(_ol.gif_url)) {
+              _gifSeen.add(_ol.gif_url);
+              _cleanupJobs.push(_gifDeleteIfUnused(_ol.gif_url, _wantedGif, _oldPanelIds).catch(()=>{}));
+            }
             if (_ol.anim_url) _cleanupJobs.push(_animDelete(_ol.anim_url).catch(()=>{}));
           }
         }
@@ -1968,11 +2060,13 @@ const SupabaseClient = (() => {
     } catch(_e) {}
     // Borrar en orden FK: panel_layers → panel_texts → panels → works
     const panels = await _get(`panels?work_id=eq.${supabaseId}&select=id`);
+    const _ownPanelIds = (panels || []).map(p => p.id); // v42.83: sus hojas no cuentan como «otra capa» al decidir si un GIF sigue en uso
     for (const p of (panels || [])) {
       // Borrar GIFs y APNGs del bucket antes de borrar las capas
       try {
         const gifLayers = await _get(`panel_layers?panel_id=eq.${p.id}&layer_type=eq.gif&select=gif_url`);
-        for (const gl of (gifLayers || [])) { await _gifDelete(gl.gif_url); }
+        // v42.83: un GIF que usa otra obra (copia de la misma capa) se queda; el último que lo use lo borra (ver _gifInUse)
+        for (const gl of (gifLayers || [])) { await _gifDeleteIfUnused(gl.gif_url, null, _ownPanelIds); }
         const animLayers = await _get(`panel_layers?panel_id=eq.${p.id}&select=anim_url`);
         for (const al of (animLayers || [])) { await _animDelete(al.anim_url); }
       } catch(e) {}
@@ -3306,7 +3400,7 @@ continue;
     return { status: r.status, why };
   }
 
-    return { saveDraft, submitForReview, submitForReviewOnly, approveWork, unpublishWork, renameWork, deleteWork, deleteAuthorData, downloadDraftAsEditorData, fetchPendingWorks, fetchPublishedWorks, fetchPublishedWorksPage, fetchPublishedFacets, fetchWorksByIds, fetchWorksByAuthor, bibSync, bibDownload, bibProbe, bibStampGet, bibStampSet, fetchAllUsers, setUserRole, fetchGoogleFont, fetchFontCatalog, adminBackupRpc, adminRestoreRpc,
+    return { buildLocalReading, saveDraft, submitForReview, submitForReviewOnly, approveWork, unpublishWork, renameWork, deleteWork, deleteAuthorData, downloadDraftAsEditorData, fetchPendingWorks, fetchPublishedWorks, fetchPublishedWorksPage, fetchPublishedFacets, fetchWorksByIds, fetchWorksByAuthor, bibSync, bibDownload, bibProbe, bibStampGet, bibStampSet, fetchAllUsers, setUserRole, fetchGoogleFont, fetchFontCatalog, adminBackupRpc, adminRestoreRpc,
       // v42.45 — capas pesadas en R2 (ver «CAPAS PESADAS EN R2, POR CONTENIDO»). v42.49: escritura activada de serie (writeOn / setWrite) y
       // cortacircuitos (state / breakerReset). La herramienta que movió a R2 las capas que ya estaban en la base (v42.48) está en archivo/migracion-r2-v42-48/.
       xr: { isRef: _xrIsRef, fetchText: _xrFetchText, writeOn: _xrWriteOn, setWrite: _xrSetWrite, selfTest: xrSelfTest, min: _XR_MIN,

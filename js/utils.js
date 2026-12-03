@@ -590,10 +590,13 @@ function _rdIsAndroidApp() {
   } catch (_) { return false; }
 }
 
+// ¿El lector se abre en esta misma ventana (app instalada de Android, ver arriba)?
+function _rdSameWindow() {
+  try { return _rdIsAndroidApp() && localStorage.getItem('cx_rdsame') !== '0'; } catch (_) { return false; }
+}
+
 function _openReaderTab(url) {
-  let same = false;
-  try { same = _rdIsAndroidApp() && localStorage.getItem('cx_rdsame') !== '0'; } catch (_) {}
-  if (same) {
+  if (_rdSameWindow()) {
     // Marca para que, si al volver hay que recargar esta página, no repita la animación de bienvenida.
     try { sessionStorage.setItem('cx_from_reader', String(Date.now())); } catch (_) {}
     window.location.assign(url);

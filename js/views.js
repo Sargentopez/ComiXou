@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v42.80</footer>
+    <footer class="app-version">v42.83</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -287,6 +287,11 @@ Router.register('my-works', {
       <div class="page-nav-sep"></div>
       <div class="page-nav-item">
         <button class="page-nav-btn" id="mcNewBtn" data-i18n="mc_createNewBtn">✚ Nueva obra</button>
+      </div>
+      <div class="page-nav-sep"></div>
+      <div class="page-nav-item">
+        <button class="page-nav-btn" id="mcOpenFileBtn" data-i18n="mc_openFileBtn" data-i18n-title="mc_openFileTitle" title="Abrir una obra recibida como archivo">📂 Abrir</button>
+        <input type="file" id="mcOpenFileInput" accept=".html,text/html" hidden>
       </div>
     </nav>
 
@@ -893,8 +898,9 @@ Router.register('editor', {
               Abrir URL externa
             </label>
             <div id="bam-url-row" style="display:none">
-              <input id="bam-url-input" type="url" placeholder="https://…"
+              <input id="bam-url-input" type="url" placeholder="https://… · mailto:…" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false"
                 style="width:100%;box-sizing:border-box;padding:9px 10px;border:1.5px solid var(--gray-300);border-radius:8px;font-size:.9rem;font-family:var(--font-body)">
+              <p id="bam-url-error" role="alert" style="display:none;margin:6px 2px 0;color:#C62828;font-size:.82rem;font-weight:700;line-height:1.3"></p>
             </div>
           </div>
           <div class="ed-modal-actions" style="gap:8px">

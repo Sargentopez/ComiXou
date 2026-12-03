@@ -116,7 +116,15 @@ async function ReaderView_init(params) {
     return;
   }
 
-  ReaderState.comic = comic;
+  // v42.81: lo oculto no se lee. Una obra guardada en este dispositivo antes de v42.81 trae también los textos y
+  // botones de sus capas ocultas: se quitan con los datos del editor.
+  const edPg = (comic.editorData && comic.editorData.pages) || [];
+  ReaderState.comic = Object.assign({}, comic, {
+    panels: comic.panels.map((p, i) => {
+      const layers = edPg[i] && edPg[i].layers;
+      return layers ? Object.assign({}, p, { texts: CxRead.visibleTexts(p.texts, layers), buttons: CxRead.visibleButtons(p.buttons, layers) }) : p;
+    }),
+  });
   ReaderState.totalPanels = comic.panels.length + 1;
   ReaderState.creditsShown = false;
 
@@ -356,7 +364,7 @@ function _rBtnHitSPA(buttons, tapPx, tapPy, pw, ph) {
 }
 
 // Convierte coordenadas de ventana al sistema del panel activo y hace hit test
-function _checkBtnAtPoint(winX, winY) {
+function _checkBtnAtPoint(winX, winY, isTap) {
   const idx = ReaderState.currentPanel;
   const panels = ReaderState.comic?.panels;
   if (!panels || idx >= panels.length) return false;
@@ -376,7 +384,8 @@ function _checkBtnAtPoint(winX, winY) {
   if (!hit) return false;
   const action = hit.action;
   if (action.type === 'page') { goToPanel(action.pageIdx); return true; }
-  if (action.type === 'url')  { window.open(action.url, '_blank', 'noopener'); return true; }
+  // v42.81: un enlace solo con un toque o clic, con el control común (js/read-rules.js)
+  if (action.type === 'url' && isTap) { CxLink.open(action.url); return true; }
   return false;
 }
 
@@ -861,7 +870,7 @@ function setupControls() {
     const _dx = Math.abs(e.clientX - _rdPdX), _dy = Math.abs(e.clientY - _rdPdY);
     _rdPdX = null; _rdPdY = null;
     if (_dx > 15 || _dy > 15) return;
-    _checkBtnAtPoint(e.clientX, e.clientY);
+    _checkBtnAtPoint(e.clientX, e.clientY, true);
   }, sig);
 
   stage.addEventListener('touchend', (e) => {
@@ -873,7 +882,7 @@ function setupControls() {
     const adx  = Math.abs(dx), ady = Math.abs(dy);
 
     // Botones de capa: prioridad absoluta sobre navegación
-    if (_checkBtnAtPoint(endX, endY)) return;
+    if (_checkBtnAtPoint(endX, endY, adx < 30 && ady < 30)) return;
 
     // En créditos: detectar botón "Volver a leer"
     if (ReaderState.currentPanel === ReaderState.comic.panels.length) {

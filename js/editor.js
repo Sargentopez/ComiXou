@@ -829,7 +829,9 @@ window.ApngDecoder = (function(){
       return delay || 100;
     };
     function loadOne(i) {
-      if (i >= dataUrls.length) return Promise.resolve({ frames: results, width: W, height: H });
+      // v42.82: si ninguna imagen se pudo cargar, es un fallo (antes salía un lienzo 0×0 que rompía el pintado)
+      if (i >= dataUrls.length) return W ? Promise.resolve({ frames: results, width: W, height: H })
+        : Promise.reject(new Error('ningún fotograma legible'));
       return new Promise(function(res) {
         var img = new Image();
         img.onload = function() {
@@ -6064,6 +6066,7 @@ const _ED_TICK_EXCLUDE_SELECTOR = [
   // pregunta. Tocar fuera para volver al editor (o cualquiera de sus botones) no modifica ninguna hoja; contarlo hacía que
   // el siguiente ◀ preguntara «¿Guardar cambios?» sin haber cambiado nada.
   '#edProjectModal', '#_edExitCloudMetaDlg',
+  'dialog.cx-link-dlg', // v42.81: aviso de un enlace en la vista previa (js/read-rules.js)
 ].join(', ');
 // Listener global de "cualquier tap/click", con las excepciones de arriba.
 // No comprueba si el gesto se completó o se canceló: basta con haber
@@ -35909,6 +35912,7 @@ async function _edSaveProjectInner(_keepOverlay){
     p.layers.forEach(l => {
       const rawText = (l.type === 'text' || l.type === 'bubble') ? l.text : null;
       if(!rawText || rawText === I18n.t('ed_writeHerePlaceholder')) return;
+      if(l.hidden) return; // v42.81: lo oculto no se lee
 
       const xPct = Math.round((l.x - l.width/2)  * 100 * 10) / 10;
       const yPct = Math.round((l.y - l.height/2) * 100 * 10) / 10;
@@ -35973,7 +35977,7 @@ async function _edSaveProjectInner(_keepOverlay){
       textMode: p.textMode || 'sequential',
       texts,
       buttons: p.layers
-        .filter(l => l && l._buttonAction)
+        .filter(l => l && l._buttonAction && !CxRead.buttonOff(l, p.layers)) // v42.81: una capa oculta no es botón
         .map(l => ({
           x: l.x, y: l.y, width: l.width, height: l.height,
           rotation: l.rotation || 0,
@@ -39845,7 +39849,7 @@ function edOpenViewer(){
   }));
   try { _edStartPageAnims(0); } catch(e) { console.warn('[edOpenViewer] fallo al montar animaciones de la hoja 0:', e); } // arrancar animaciones solo de la hoja 0
   _edViewerMpTickStart();
-  { const _fp=edPages[0]; const _ftl=_fp?.layers.filter(l=>l.type==='text'||l.type==='bubble')||[];
+  { const _fp=edPages[0]; const _ftl=_edViewerTexts(_fp);
     edViewerTextStep=(_fp?.textMode==='sequential'&&_ftl.length>0)?1:0; }
   edPages.forEach(p=>{ if(!p.orientation) p.orientation=edOrientation; });
   $('editorViewer')?.classList.add('open');
@@ -40016,7 +40020,7 @@ function _edOpenViewerScroll(navMode) {
   function _hasPendingTexts(pi) {
     pi = pi ?? edViewerIdx;
     const page  = edPages[pi];
-    const tl    = (page?.layers || []).filter(l => l.type==='text' || l.type==='bubble');
+    const tl    = _edViewerTexts(page);
     return (page?.textMode || 'sequential') === 'sequential' && edViewerTextStep < tl.length;
   }
 
@@ -40024,7 +40028,7 @@ function _edOpenViewerScroll(navMode) {
     // El overlay intercepta gestos si hay textos pendientes hacia adelante
     // O si hay textos que retroceder (textStep > 1)
     const page = edPages[edViewerIdx];
-    const tl   = (page?.layers || []).filter(l => l.type==='text' || l.type==='bubble');
+    const tl   = _edViewerTexts(page);
     const isSeq = (page?.textMode || 'sequential') === 'sequential';
     const active = isSeq && tl.length > 0 && (edViewerTextStep < tl.length || edViewerTextStep > 1);
     overlay.style.pointerEvents = active ? 'all' : 'none';
@@ -40043,7 +40047,7 @@ function _edOpenViewerScroll(navMode) {
     edViewerIdx      = _si;
     _activateCanvas(0);
     const p0 = edPages[0];
-    const tl0 = (p0?.layers || []).filter(l => l.type==='text' || l.type==='bubble');
+    const tl0 = _edViewerTexts(p0);
     edViewerTextStep = (p0?.textMode === 'sequential' && tl0.length > 0) ? 1 : 0;
     edUpdateViewer();
     _updateOverlay();
@@ -40067,7 +40071,7 @@ function _edOpenViewerScroll(navMode) {
     const tapY = (winY - rect.top)  * ph / rect.height;
     return _edBtnHitTest(page.layers || [], tapX, tapY, pw, ph);
   }
-  function _vsFireBtn(winX, winY) {
+  function _vsFireBtn(winX, winY, isTap) {
     const hit = _vsBtnHit(winX, winY);
     if (!hit) return false;
     const ba = hit._buttonAction;
@@ -40076,7 +40080,10 @@ function _edOpenViewerScroll(navMode) {
       _snapTo(ba.pageIdx);
       setTimeout(_edNavEnable, _ED_NAV_RELOCK_MS);
     }
-    else if (ba.type === 'url') window.open(ba.url, '_blank', 'noopener');
+    else if (ba.type === 'url') {
+      if (!isTap) return false; // v42.81: un enlace solo con un toque; un deslizamiento sigue como navegación
+      CxLink.open(ba.url);      // v42.81: mismo control que en el lector (js/read-rules.js)
+    }
     return true;
   }
 
@@ -40113,7 +40120,7 @@ function _edOpenViewerScroll(navMode) {
     _osx = null;
     const adx = Math.abs(dx), ady = Math.abs(dy);
     // Botones de capa: prioridad absoluta sobre navegación
-    if (_vsFireBtn(ex, ey)) return;
+    if (_vsFireBtn(ex, ey, adx < 30 && ady < 30)) return;
     // Ignorar gestos en dirección incorrecta
     if (isH && adx < 20) return;
     if (!isH && ady < 20) return;
@@ -40189,7 +40196,7 @@ function _edOpenViewerScroll(navMode) {
     _vsCsx = null;
     // Solo para taps (no swipes): el scroll nativo ya maneja los swipes
     if (isH ? _cadx >= 30 : _cady >= 30) return;
-    _vsFireBtn(_cex, _cey);
+    _vsFireBtn(_cex, _cey, _cadx < 30 && _cady < 30);
   }, { passive: true });
 
   // ── Botones de capa — ratón / PC (container) ──
@@ -40203,7 +40210,7 @@ function _edOpenViewerScroll(navMode) {
     const _sdx = Math.abs(e.clientX - _vspdX), _sdy = Math.abs(e.clientY - _vspdY);
     _vspdX = null; _vspdY = null;
     if (_sdx > 15 || _sdy > 15) return;
-    _vsFireBtn(e.clientX, e.clientY);
+    _vsFireBtn(e.clientX, e.clientY, true);
   }, { passive: true });
 
   // v42.43 — ventana de lienzos HD (tinta HD con definición, ver «VISOR INTERNO: LA TINTA HD…»): solo la hoja activa y sus contiguas
@@ -40285,7 +40292,7 @@ function _edOpenViewerScroll(navMode) {
       _updateViewerTouchAction();
       _edStartPageAnims(si);        // arrancar animaciones de la nueva hoja desde frame 0
       const np  = edPages[si];
-      const ntl = (np?.layers || []).filter(l => l.type==='text' || l.type==='bubble');
+      const ntl = _edViewerTexts(np);
       const isSeq = (np?.textMode || 'sequential') === 'sequential';
       if (!isSeq || ntl.length === 0) {
         edViewerTextStep = 0;
@@ -40398,7 +40405,7 @@ function _vStartBubbleFade(){
   // Solo hacer fade si el bocadillo que va a quedar atrás es tipo 'bubble'
   // (las cajas de texto permanecen visibles, no se desvanecen)
   const page = edPages[edViewerIdx];
-  const tl = page?.layers.filter(l=>l.type==='text'||l.type==='bubble')||[];
+  const tl = _edViewerTexts(page);
   // El bocadillo "anterior" será el que está en textStep (el actual antes del incremento)
   const curLayer = tl[edViewerTextStep - 1];
   if(!curLayer || curLayer.type !== 'bubble'){
@@ -40648,13 +40655,17 @@ function _edNavEnable()  { _edNavLocked = false; }
 // vertical) todavía se está resolviendo.
 const _ED_NAV_RELOCK_MS = 400;
 
+// v42.81: textos y bocadillos que se leen en una hoja de la vista previa (los de capas ocultas no se leen).
+function _edViewerTexts(page) {
+  return (page?.layers || []).filter(l => l && (l.type === 'text' || l.type === 'bubble') && !l.hidden);
+}
 function _edPanelHasNavButton(page) {
   if (!page || !page.layers) return false;
-  return page.layers.some(l => l && l._buttonAction && l._buttonAction.type === 'page');
+  return page.layers.some(l => l && l._buttonAction && l._buttonAction.type === 'page' && !CxRead.buttonOff(l, page.layers)); // v42.81
 }
 function _edPanelIsJumpTarget(idx) {
   return edPages.some(p => p && p.layers && p.layers.some(
-    l => l && l._buttonAction && l._buttonAction.type === 'page' && l._buttonAction.pageIdx === idx
+    l => l && l._buttonAction && l._buttonAction.type === 'page' && l._buttonAction.pageIdx === idx && !CxRead.buttonOff(l, p.layers)
   ));
 }
 // Combina el bloqueo transitorio (_edNavLocked, mientras se resuelve un
@@ -40677,7 +40688,7 @@ function _viewerAdvance(){
   if (_edNavBlockedFwd()) return;
   if(_vFadeRaf){ cancelAnimationFrame(_vFadeRaf); _vFadeRaf=null; _vPrevBubbleFade=0; }
   const page = edPages[edViewerIdx];
-  const tl = (page?.layers || []).filter(l => l.type==='text' || l.type==='bubble');
+  const tl = _edViewerTexts(page);
   const isSeq = page?.textMode === 'sequential';
   if(isSeq && edViewerTextStep < tl.length){
     _vStartBubbleFade();
@@ -40687,7 +40698,7 @@ function _viewerAdvance(){
     _edResetPageAnims(edViewerIdx);
     edViewerIdx++;
     const np = edPages[edViewerIdx];
-    const ntl = (np?.layers || []).filter(l => l.type==='text' || l.type==='bubble');
+    const ntl = _edViewerTexts(np);
     edViewerTextStep = (np?.textMode==='sequential' && ntl.length > 0) ? 1 : 0;
     _edStartPageAnims(edViewerIdx); // arrancar animaciones de la nueva hoja
     edUpdateViewer();
@@ -40710,7 +40721,7 @@ function _viewerBack(){
     _edResetPageAnims(edViewerIdx);
     edViewerIdx--;
     const pp = edPages[edViewerIdx];
-    const ptl = (pp?.layers || []).filter(l => l.type==='text' || l.type==='bubble');
+    const ptl = _edViewerTexts(pp);
     edViewerTextStep = pp?.textMode==='sequential' ? ptl.length : 0;
     _edStartPageAnims(edViewerIdx); // arrancar animaciones de la hoja anterior
     edUpdateViewer();
@@ -40745,7 +40756,7 @@ function edInitViewerTap(){
   }, {passive:true, ...sig});
 
   // Helper de hit test con coordenadas de tap en px de ventana
-  const _vCheckBtn = (winX, winY) => {
+  const _vCheckBtn = (winX, winY, isTap) => {
     const _vCv = edViewerCanvas;
     if (!_vCv) return false;
     const _vRect = _vCv.getBoundingClientRect();
@@ -40758,7 +40769,10 @@ function edInitViewerTap(){
     if (!_vHit) return false;
     const _ba = _vHit._buttonAction;
     if (_ba.type === 'page') _edNavGoToPageLocked(_ba.pageIdx);
-    else if (_ba.type === 'url') window.open(_ba.url, '_blank', 'noopener');
+    else if (_ba.type === 'url') {
+      if (!isTap) return false; // v42.81: un enlace solo con un toque
+      CxLink.open(_ba.url);
+    }
     return true;
   };
 
@@ -40774,7 +40788,7 @@ function edInitViewerTap(){
     _sx = null;
 
     // Botones de capa: prioridad absoluta sobre navegación
-    if (_vCheckBtn(endX, endY)) return;
+    if (_vCheckBtn(endX, endY, adx < 30 && ady < 30)) return;
 
     if (_vNavMode === 'horizontal') {
       if (adx < 30) return;
@@ -40800,7 +40814,7 @@ function edInitViewerTap(){
     const _bdx = Math.abs(e.clientX - _btnPdX), _bdy = Math.abs(e.clientY - _btnPdY);
     _btnPdX = null; _btnPdY = null;
     if (_bdx > 15 || _bdy > 15) return;
-    _vCheckBtn(e.clientX, e.clientY);
+    _vCheckBtn(e.clientX, e.clientY, true);
   }, { passive: true, ...sig });
 
   // ── CONTROLES DESKTOP (mouse) ──
@@ -41046,7 +41060,7 @@ function edUpdateViewer(){
       edViewerCtx.drawImage(full,mx,my,pw,ph,0,0,pw,ph);
     }
     // Contador
-    const textLayers=page.layers.filter(l=>l.type==='text'||l.type==='bubble');
+    const textLayers=_edViewerTexts(page);
     const isSeq=page.textMode==='sequential';
     const cnt=$('viewerCounter');
     if(cnt){
@@ -41070,7 +41084,7 @@ function edUpdateViewer(){
 }
 
 function _edViewerDrawTextsOnCtx(page, ctx, can){
-  const textLayers = page.layers.filter(l=>(l.type==='text'||l.type==='bubble') && !l.hidden);
+  const textLayers = _edViewerTexts(page);
   const isSeq = page.textMode === 'sequential';
   // Diagnóstico (Alberto: el diagnóstico del editor de textos nunca
   // registraba esta función ni _tdGetRichAnimLayer a pesar de confirmar
@@ -42107,29 +42121,44 @@ function _edOpenBtnModal(la) {
   }
   setVis();
   document.querySelectorAll('input[name="bamType"]').forEach(r => r.addEventListener('change', setVis));
+  const urlErr = document.getElementById('bam-url-error');
+  const showUrlErr = msg => { if (urlErr) { urlErr.textContent = msg; urlErr.style.display = msg ? '' : 'none'; } };
+  showUrlErr('');
+  if (urlInput) urlInput.oninput = () => showUrlErr('');
   overlay.classList.add('open');
   // Bloquear propagación en burbuja: los hijos ya recibieron el evento; el editor no debe interferir
   const _stop = e => e.stopPropagation();
   overlay.addEventListener('pointerdown', _stop);
   const close = (save) => {
+    const type = document.querySelector('input[name="bamType"]:checked')?.value || 'none';
+    // v42.81: el enlace se comprueba antes de cerrar — solo direcciones web (js/read-rules.js)
+    const link = (save && type === 'url') ? CxLink.analyze(urlInput?.value) : null;
+    if (link && link.action === 'block') {
+      showUrlErr(I18n.t({ scheme: 'ed_linkScheme', mail: 'ed_linkMail' }[link.reasons[0].code] || 'ed_linkInvalid'));
+      urlInput?.focus();
+      return;
+    }
     overlay.classList.remove('open');
     overlay.removeEventListener('pointerdown', _stop);
     if (!save) return;
-    const type = document.querySelector('input[name="bamType"]:checked')?.value || 'none';
     if (type === 'none') {
       delete la._buttonAction;
     } else if (type === 'page') {
       la._buttonAction = { type: 'page', pageIdx: +(listEl?.dataset.sel ?? 0) };
       edToast(I18n.t('ed_navBtnWarning'), 5000);
     } else if (type === 'url') {
-      la._buttonAction = { type: 'url', url: (urlInput?.value?.trim() || '') };
+      la._buttonAction = { type: 'url', url: link.input };
+      if (link.action === 'confirm') edToast(I18n.t('ed_linkWarned', { why: link.reasons.map(CxLink.reasonText).join(' ') }), 7000);
     }
     edPushHistory();
     const ppBtn = document.getElementById('pp-btn-action');
     if (ppBtn) { ppBtn.textContent = la._buttonAction ? I18n.t('ed_btnActiveOn') : I18n.t('ed_btnActiveOff'); ppBtn.style.background = la._buttonAction ? 'var(--yellow)' : 'var(--gray-100)'; }
   };
-  document.getElementById('bam-ok')?.addEventListener('click', () => close(true), { once: true });
-  document.getElementById('bam-cancel')?.addEventListener('click', () => close(false), { once: true });
+  // v42.81: «onclick» (sustituye al anterior) en vez de acumular escuchas — antes, tras «Cancelar», el siguiente «OK»
+  // aplicaba la acción también al objeto de la vez anterior.
+  const okBtn = document.getElementById('bam-ok'), cancelBtn = document.getElementById('bam-cancel');
+  if (okBtn) okBtn.onclick = () => close(true);
+  if (cancelBtn) cancelBtn.onclick = () => close(false);
 }
 
 function _viewerGoToPage(pageIdx) {
@@ -42137,7 +42166,7 @@ function _viewerGoToPage(pageIdx) {
   _edResetPageAnims(edViewerIdx);
   edViewerIdx = pageIdx;
   const np = edPages[edViewerIdx];
-  const ntl = (np?.layers || []).filter(l => l.type === 'text' || l.type === 'bubble');
+  const ntl = _edViewerTexts(np);
   edViewerTextStep = (np?.textMode === 'sequential' && ntl.length > 0) ? 1 : 0;
   _edStartPageAnims(edViewerIdx);
   edUpdateViewer();
@@ -42191,19 +42220,17 @@ function _edAlphaHit(la, lx, ly, pw, ph, layers) {
     try { return oc.getContext('2d').getImageData(px, py, 1, 1).data[3] > 10; }
     catch(e) { return true; }
   }
-  // 2. Capas con canvas propio
-  if (la._canvas && la._canvas.width && la._canvas.height) {
-    try { if (_edCanvasAlphaAt(la._canvas, la, lx, ly, pw, ph)) return true; }
-    catch(e) { return true; }
-    const gid = la._drawLayerId || la._uid;
-    if (gid && Array.isArray(layers)) {
-      for (const sib of layers) {
-        if (!sib || sib === la) continue;
-        if (sib._drawLayerId !== gid && sib._uid !== gid) continue;
-        if (!sib._canvas || !sib._canvas.width || !sib._canvas.height) continue;
-        try { if (_edCanvasAlphaAt(sib._canvas, sib, lx, ly, pw, ph)) return true; }
-        catch(e) {}
-      }
+  // 2. Capas con canvas propio. v42.81: si la capa está oculta no cuentan sus píxeles, solo los de las capas
+  // visibles de su dibujo.
+  if (la.hidden || (la._canvas && la._canvas.width && la._canvas.height)) {
+    if (!la.hidden) {
+      try { if (_edCanvasAlphaAt(la._canvas, la, lx, ly, pw, ph)) return true; }
+      catch(e) { return true; }
+    }
+    for (const sib of CxRead.mates(la, layers)) {
+      if (sib.hidden || !sib._canvas || !sib._canvas.width || !sib._canvas.height) continue;
+      try { if (_edCanvasAlphaAt(sib._canvas, sib, lx, ly, pw, ph)) return true; }
+      catch(e) {}
     }
     return false;
   }
@@ -42213,7 +42240,7 @@ function _edAlphaHit(la, lx, ly, pw, ph, layers) {
 function _edBtnHitTest(layers, tapPx, tapPy, pw, ph) {
   for (let i = layers.length - 1; i >= 0; i--) {
     const la = layers[i];
-    if (!la || !la._buttonAction) continue;
+    if (!la || !la._buttonAction || CxRead.buttonOff(la, layers)) continue; // v42.81: una capa oculta no es botón
     // Usar posición actual de la trayectoria si está en movimiento, si no la original
     const cx = (la._pathCurX != null ? la._pathCurX : (la.x || 0.5)) * pw;
     const cy = (la._pathCurY != null ? la._pathCurY : (la.y || 0.5)) * ph;
@@ -43452,6 +43479,7 @@ function EditorView_init(){
   _edAutosaveStart();
   // Aviso nativo al cerrar pestaña/navegador si hay cambios sin guardar
   window._edBeforeUnloadFn = e => {
+    if (window._cxMailAt && Date.now() - window._cxMailAt < 1500) return; // v42.82: abrir un correo no abandona la página
     if (_edHasUnsavedLocalChanges()) {
       e.preventDefault();
       e.returnValue = '';
