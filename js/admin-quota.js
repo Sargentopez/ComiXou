@@ -12,6 +12,12 @@
      · en cada usuario: lo que ocupa («123 MB de 500 MB»; en rojo si ha llegado al límite) y el botón «Cuota», que abre una ventana para
        ampliar (o reducir) su cuota en MB o devolverla a la de serie. Los administradores no tienen límite: no llevan botón.
    El uso de una cuenta = archivos GIF/APNG/portadas que ha subido (los cuenta el Worker) + capas pesadas que usan ahora sus obras (las cuenta la base).
+
+   v42.86 — FRENO GLOBAL DEL BUCKET: debajo del botón «Recalcular uso», una línea con lo que ocupa TODO el bucket de R2 (lo mide el Worker cada
+   5 minutos con un Cron Trigger) frente al tope (8 GB de serie; el nivel gratuito de R2 son 10), si las subidas están bloqueadas y por qué, y dos
+   botones: «Medir ahora» (hace la medición en el momento; un bucket grande se mide en varias tandas y el panel las encadena) y «Bloquear subidas» /
+   «Quitar bloqueo» (el interruptor manual: para todas las cuentas a la vez, también las administradoras). Pasado el tope el Worker responde 507
+   reason:'global' a cualquier subida que haga crecer el bucket (js/quota.js enseña «subidas en pausa»).
    ============================================================ */
 const AdminQuota = (() => {
   'use strict';
@@ -19,7 +25,7 @@ const AdminQuota = (() => {
   const MB = 1048576;
   const OV_ID = '_cxAdminQuotaOv';
   const fmt = (b) => (typeof Quota !== 'undefined' ? Quota.fmt(b) : Math.round(b / MB) + ' MB');
-  const S = { data: null, users: [], panel: null, rows: new Map() };
+  const S = { data: null, users: [], panel: null, rows: new Map(), bk: null };
 
   function el(tag, css, text) {
     const n = document.createElement(tag);
@@ -67,6 +73,88 @@ const AdminQuota = (() => {
       S.note.style.display = S.note.textContent ? '' : 'none';
     }
     pintarTodo();
+    pintarBucket();
+  }
+
+  // ── Freno global del bucket (v42.86) ──
+  // «hace 3 min», «hace 2 h»…
+  function hace(iso) {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return '—';
+    const min = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (min < 1) return T('adminAgoNow');
+    if (min < 60) return T('adminAgoMin', { n: min });
+    if (min < 1440) return T('adminAgoH', { n: Math.round(min / 60) });
+    return T('adminAgoD', { n: Math.round(min / 1440) });
+  }
+
+  function pintarBucket() {
+    const ui = S.bk;
+    if (!ui) return;
+    const d = S.data, b = d && d.bucket;
+    if (!d || !d.workerOk) { ui.box.style.display = 'none'; return; }            // sin Worker: ya lo dice la nota de arriba
+    ui.box.style.display = 'flex';
+    ui.line.style.color = ''; ui.line.style.fontWeight = '';
+    if (!b) {                                                                     // Worker anterior al freno global
+      ui.line.textContent = T('adminBucketOldWorker'); ui.line.style.color = '#b26a00'; ui.line.style.fontWeight = '700';
+      ui.state.style.display = 'none'; ui.stale.style.display = 'none'; ui.row.style.display = 'none';
+      return;
+    }
+    ui.state.style.display = ''; ui.row.style.display = 'flex';
+    const limit = Number(b.limit) || 0;
+    let pct = 0;
+    if (b.measured) {
+      pct = limit > 0 ? Math.round((Number(b.bytes) / limit) * 100) : 0;
+      ui.line.textContent = T('adminBucketLine', { used: fmt(b.bytes), limit: fmt(limit), pct, n: Number(b.objects) || 0, ago: hace(b.at) });
+    } else if (b.scan) ui.line.textContent = T('adminBucketScan', { n: Number(b.scan.objects) || 0, used: fmt(b.scan.bytes) });
+    else ui.line.textContent = T('adminBucketNone');
+    if (pct >= 95) { ui.line.style.color = '#c62828'; ui.line.style.fontWeight = '700'; }
+    else if (pct >= 80) { ui.line.style.color = '#b26a00'; ui.line.style.fontWeight = '700'; }
+    // Si se está midiendo (bucket grande) y se sabe cuánto va, se enseña al lado de lo último medido
+    if (b.measured && b.scan) ui.line.textContent += ' · ' + T('adminBucketScanMore', { n: Number(b.scan.objects) || 0, used: fmt(b.scan.bytes) });
+    const why = [b.auto ? T('adminBucketWhyAuto') : '', b.manual ? T('adminBucketWhyManual') : ''].filter(Boolean).join(' + ');
+    ui.state.textContent = b.on ? T('adminBucketOn', { why }) : T('adminBucketOff');
+    ui.state.style.color = b.on ? '#c62828' : '';
+    ui.state.style.fontWeight = b.on ? '700' : '';
+    // ¿Lleva mucho sin avanzar la medición? Probablemente falta el Cron del Worker.
+    const ult = Math.max(Date.parse(b.at) || 0, Date.parse(b.scan && b.scan.last) || 0);
+    ui.stale.textContent = T('adminBucketStale');
+    ui.stale.style.display = ult && Date.now() - ult > 30 * 60 * 1000 ? '' : 'none';
+    ui.btnBrake.textContent = T(b.manual ? 'adminBucketUnblock' : 'adminBucketBlock');
+  }
+
+  // Medir ahora (Worker: POST /admin/measure). Un bucket grande se mide en varias tandas: se repite hasta que el Worker diga que ha terminado.
+  async function medir(btn) {
+    const txt0 = btn.textContent;
+    btn.disabled = true; btn.textContent = T('adminBucketMeasuring');
+    try {
+      let j = await SupabaseClient.quotaAdminMeasure(true), vueltas = 0;
+      while (j && (!j.done || j.conflict) && vueltas++ < 60) {
+        if (j.bucket && S.data) { S.data.bucket = j.bucket; pintarBucket(); }     // se ve cómo avanza
+        j = await SupabaseClient.quotaAdminMeasure(false);
+      }
+      if (j && j.bucket && S.data) S.data.bucket = j.bucket;
+      const b = S.data && S.data.bucket;
+      if (b && b.measured) toast(T('adminBucketMeasured', { used: fmt(b.bytes), n: Number(b.objects) || 0 }));
+    } catch (e) {
+      console.warn('[admin] medir bucket', e);
+      toast(T('adminBucketErr') + (e && e.message ? e.message : ''), 6000);
+    } finally { btn.disabled = false; btn.textContent = txt0; pintarBucket(); }
+  }
+
+  // Bloquear / quitar el bloqueo manual de subidas (Worker: POST /admin/brake)
+  async function alternarFreno(btn) {
+    const b = S.data && S.data.bucket;
+    const on = !(b && b.manual);
+    btn.disabled = true;
+    try {
+      const j = await SupabaseClient.quotaAdminBrake(on);
+      if (j && j.bucket && S.data) S.data.bucket = j.bucket;
+      toast(T(on ? 'adminBucketBlockedOk' : 'adminBucketUnblockedOk'));
+    } catch (e) {
+      console.warn('[admin] freno', e);
+      toast(T('adminBucketBrakeErr') + (e && e.message ? e.message : ''), 6000);
+    } finally { btn.disabled = false; pintarBucket(); }
   }
 
   // ── Ventana «Cuota de …» ──
@@ -168,6 +256,22 @@ const AdminQuota = (() => {
     rc.className = 'admin-btn admin-btn-ok'; rc.type = 'button'; rc.style.alignSelf = 'flex-start';
     rc.addEventListener('click', () => recontar(rc));
     barra.appendChild(rc);
+    // v42.86 — freno global del bucket: lo que ocupa todo R2, si hay bloqueo de subidas y los dos botones
+    const bkBox = el('div', 'display:none;flex-direction:column;gap:6px;border-top:1px solid var(--gray-100,#eee);padding-top:8px;');   // se enseña (display:flex) cuando llegan los datos
+    const bkLine = el('p', 'margin:0;font-size:.82rem;line-height:1.4;');
+    const bkState = el('p', 'margin:0;font-size:.82rem;line-height:1.4;');
+    const bkStale = el('p', 'margin:0;font-size:.78rem;line-height:1.4;color:#b26a00;font-weight:700;display:none;');
+    const bkRow = el('div', 'display:flex;gap:8px;flex-wrap:wrap;');
+    const bMed = el('button', null, T('adminBucketMeasure'));
+    bMed.className = 'admin-btn admin-btn-ok'; bMed.type = 'button';
+    bMed.addEventListener('click', () => medir(bMed));
+    const bBrake = el('button', null, T('adminBucketBlock'));
+    bBrake.className = 'admin-btn'; bBrake.type = 'button';
+    bBrake.addEventListener('click', () => alternarFreno(bBrake));
+    bkRow.append(bMed, bBrake);
+    bkBox.append(bkLine, bkState, bkStale, bkRow);
+    barra.appendChild(bkBox);
+    S.bk = { box: bkBox, line: bkLine, state: bkState, stale: bkStale, row: bkRow, btnMed: bMed, btnBrake: bBrake };
     panel.insertBefore(barra, panel.firstChild);
     users.forEach(u => {
       const row = panel.querySelector('.admin-row[data-user-id="' + String(u.id).replace(/"/g, '') + '"]');

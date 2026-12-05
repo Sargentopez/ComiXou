@@ -39303,7 +39303,7 @@ function _cxOpenFontSearch(onPick, onCancel, opts) {
       useBtn.disabled = false; useBtn.style.opacity = '1'; useBtn.style.cursor = 'pointer';
     } catch(e) {
       if (_currentPreviewFamily !== family) return;
-      previewText.textContent = I18n.t('ed_fontSearchError');
+      previewText.textContent = I18n.t(typeof Quota !== 'undefined' && Quota.isError(e) ? 'ed_fontSearchPaused' : 'ed_fontSearchError');   // v42.86: freno global = «subidas en pausa», no «error»
       previewText.style.color = '#c0392b';
       previewText.style.fontFamily = 'inherit';
     }

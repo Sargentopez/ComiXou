@@ -3340,6 +3340,7 @@ continue;
       headers: { ..._hdrsWorker(), 'Content-Type': 'application/json' },
       body:    JSON.stringify({ family }),
     });
+    if (r.status === 507) throw await _sbQuotaFrom(r);     // v42.86: freno global del Worker (las subidas a la nube están en pausa)
     if (!r.ok) throw new Error(`fetchGoogleFont ${family}: ${r.status} ${await r.text()}`);
     return r.json();
   }
@@ -3449,7 +3450,8 @@ continue;
     if (Array.isArray(blobs)) blobs.forEach(b => bl.set(b.user_id, Number(b.blob_bytes) || 0));
     if (Array.isArray(quotas)) quotas.forEach(x => q.set(x.user_id, Number(x.quota_mb)));
     return { files, blobs: bl, quotas: q, defaultQuota: usage && Number(usage.defaultQuota) > 0 ? Number(usage.defaultQuota) : 500 * 1048576,
-             workerOk: !!usage, sqlOk: Array.isArray(blobs) && Array.isArray(quotas) };
+             workerOk: !!usage, sqlOk: Array.isArray(blobs) && Array.isArray(quotas),
+             bucket: usage && usage.bucket && typeof usage.bucket === 'object' ? usage.bucket : null };     // v42.86: null = Worker sin el freno global
   }
   // Cuota de una cuenta en MB (mb = null → vuelve a la de serie). Solo «admin»: la función SQL rechaza a cualquier otra cuenta.
   async function _quotaAdminSet(uid, mb, note) {
@@ -3461,6 +3463,24 @@ continue;
       throw new Error(m || ('HTTP ' + r.status));
     }
     return true;
+  }
+  // v42.86 — FRENO GLOBAL DEL BUCKET (ver el Worker: «Freno global del bucket»). Una tanda de medición ahora (solo «admin»): POST /admin/measure.
+  // fresh=true empieza una pasada nueva; sin él continúa la que haya a medias. Devuelve {ok, done, conflict, bucket}: el panel repite la llamada
+  // hasta que done es true (un bucket grande se mide en varias tandas).
+  async function _quotaAdminMeasure(fresh) {
+    if (window._authTryRefresh) await window._authTryRefresh();
+    const r = await fetch(`${WORKER}/admin/measure${fresh ? '?fresh=1' : ''}`, { method: 'POST', headers: _hdrsWorker(), cache: 'no-store' });
+    let j = null; try { j = await r.json(); } catch (_) {}
+    if (!r.ok || !j) throw new Error((j && (j.error || j.message)) || ('HTTP ' + r.status));
+    return j;
+  }
+  // Pone (on=true) o quita (on=false) el bloqueo manual de subidas de TODAS las cuentas (solo «admin»): POST /admin/brake. Devuelve {ok, bucket}.
+  async function _quotaAdminBrake(on) {
+    if (window._authTryRefresh) await window._authTryRefresh();
+    const r = await fetch(`${WORKER}/admin/brake`, { method: 'POST', headers: { ..._hdrsWorker(), 'Content-Type': 'application/json' }, cache: 'no-store', body: JSON.stringify({ on: !!on }) });
+    let j = null; try { j = await r.json(); } catch (_) {}
+    if (!r.ok || !j) throw new Error((j && (j.error || j.message)) || ('HTTP ' + r.status));
+    return j;
   }
   // Vuelve a sumar los archivos de cada cuenta recorriendo el bucket (solo «admin»). Devuelve la respuesta del Worker.
   async function _quotaAdminRecount() {
@@ -3479,5 +3499,7 @@ continue;
         ensure: (sha, text) => _xrEnsure(sha, text, true), headFile: _xrHeadFile, putFile: _xrPutFile,          // v42.50: restaurar capas pesadas y archivos de R2 desde una copia (ensure pregunta siempre a R2)
         worker: WORKER, storage: STORAGE },            // v42.49: la copia de seguridad necesita las URL del Worker de R2 y de Storage de Supabase
       // v42.85 — cuota de almacenamiento online por cuenta
-      quotaMine: _quotaMine, quotaAdminLoad: _quotaAdminLoad, quotaAdminSet: _quotaAdminSet, quotaAdminRecount: _quotaAdminRecount };
+      quotaMine: _quotaMine, quotaAdminLoad: _quotaAdminLoad, quotaAdminSet: _quotaAdminSet, quotaAdminRecount: _quotaAdminRecount,
+      // v42.86 — freno global del bucket (medir ahora y bloqueo manual de subidas)
+      quotaAdminMeasure: _quotaAdminMeasure, quotaAdminBrake: _quotaAdminBrake };
 })();

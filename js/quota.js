@@ -6,6 +6,9 @@
    cualquier otra desde la lista de usuarios del panel de administración). Lo que cuenta es todo lo que la cuenta tiene guardado en R2:
    las capas pesadas de sus obras y los archivos GIF/APNG/portadas. Lo cuenta y lo hace cumplir el Worker (comxow-storage-worker): cuando
    una subida no cabe, responde HTTP 507 con {error:'quota_exceeded', reason:'storage'|'daily', used, quota}.
+   v42.86: el mismo 507 trae reason:'global' cuando es el FRENO GLOBAL del Worker (el bucket entero ha llegado a su tope: no depende de la
+   cuenta). Entonces la ventana no habla de la cuota de la cuenta ni ofrece ampliarla: dice que las subidas están en pausa y que la obra
+   sigue en el dispositivo.
 
    Este archivo es la parte de la pantalla:
      · Quota.isError(e)      → ¿este error es «cuota superada»? (lo marca supabase-client.js con e.cxQuota = true)
@@ -73,22 +76,23 @@ const Quota = (() => {
     opts = opts || {};
     close();    // una sola ventana a la vez, aunque fallen varias subidas seguidas
     const daily = info.reason === 'daily' && !opts.full;
+    const paused = info.reason === 'global';       // v42.86: freno global del bucket (no es la cuota de esta cuenta)
     const used = fmt(info.used), quota = fmt(info.quota);
     const ov = el('div', 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.55);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;');
     ov.id = OV_ID;
     ov.setAttribute('role', 'alertdialog');
     ov.setAttribute('aria-modal', 'true');
     const card = el('div', 'background:#fff;border:2.5px solid #000;border-radius:16px;padding:22px 20px 16px;width:calc(100% - 40px);max-width:400px;max-height:90vh;overflow:auto;box-shadow:4px 4px 0 #000;font-family:sans-serif;color:#000;');
-    card.appendChild(el('div', 'font-size:2.2rem;text-align:center;line-height:1;', opts.full ? '☁️' : '⛔'));
-    const title = el('h3', 'margin:8px 0 10px;text-align:center;font-size:1.05rem;font-weight:900;line-height:1.3;', T(opts.full ? 'quotaTitleFull' : 'quotaTitle'));
+    card.appendChild(el('div', 'font-size:2.2rem;text-align:center;line-height:1;', paused ? '⏸️' : (opts.full ? '☁️' : '⛔')));
+    const title = el('h3', 'margin:8px 0 10px;text-align:center;font-size:1.05rem;font-weight:900;line-height:1.3;', T(paused ? 'quotaTitleGlobal' : (opts.full ? 'quotaTitleFull' : 'quotaTitle')));
     title.id = OV_ID + 'T';
     ov.setAttribute('aria-labelledby', title.id);
     card.appendChild(title);
     card.appendChild(el('p', 'margin:0 0 12px;font-size:.92rem;line-height:1.45;text-align:left;',
-      opts.full ? T('quotaTextFull', { used, quota }) : (opts.lib && !daily ? T('quotaTextLib', { used, quota }) : (daily ? T('quotaTextDaily') : T('quotaText', { used, quota })))));
+      paused ? T('quotaTextGlobal') : opts.full ? T('quotaTextFull', { used, quota }) : (opts.lib && !daily ? T('quotaTextLib', { used, quota }) : (daily ? T('quotaTextDaily') : T('quotaText', { used, quota })))));
     // Barra de uso (solo si se conocen los dos números)
     const u = Number(info.used), q = Number(info.quota);
-    if (!daily && Number.isFinite(u) && Number.isFinite(q) && q > 0) {
+    if (!daily && !paused && Number.isFinite(u) && Number.isFinite(q) && q > 0) {
       const bar = el('div', 'height:10px;border:2px solid #000;border-radius:8px;background:#eee;overflow:hidden;margin:0 0 12px;');
       bar.appendChild(el('div', 'height:100%;background:#e5484d;width:' + Math.max(4, Math.min(100, Math.round((u / q) * 100))) + '%;'));
       card.appendChild(bar);
@@ -98,14 +102,15 @@ const Quota = (() => {
     const a = el('a', 'font-weight:900;color:#1a5fd0;white-space:nowrap;', MAIL);
     a.href = mailto({ used: info.used, quota: info.quota });
     ext.appendChild(a);
-    card.appendChild(ext);
+    if (!paused) card.appendChild(ext);        // ampliar la cuota no sirve de nada cuando es el freno global
     const row = el('div', 'display:flex;gap:8px;flex-wrap:wrap;');
     const mail = el('a', 'flex:1 1 150px;box-sizing:border-box;text-align:center;text-decoration:none;padding:12px;border:2px solid #000;border-radius:10px;font-weight:900;font-size:.9rem;cursor:pointer;background:#fff;color:#000;box-shadow:2px 2px 0 #000;', '✉️ ' + T('quotaWriteBtn'));
     mail.href = a.href;
     const ok = el('button', 'flex:1 1 150px;padding:12px;border:2px solid #000;border-radius:10px;font-weight:900;font-size:.9rem;cursor:pointer;background:#ffe566;color:#000;box-shadow:2px 2px 0 #000;', T('quotaCloseBtn'));
     ok.type = 'button';
     ok.addEventListener('click', close);
-    row.appendChild(mail); row.appendChild(ok);
+    if (!paused) row.appendChild(mail);
+    row.appendChild(ok);
     card.appendChild(row);
     ov.appendChild(card);
     document.body.appendChild(ov);
