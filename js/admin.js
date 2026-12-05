@@ -323,6 +323,7 @@ async function renderUsers(panel) {
     const isSelf = user.id === myId;
     const row = document.createElement('div');
     row.className = 'admin-row';
+    row.dataset.userId = user.id;   // v42.85: para la cuota de almacenamiento por usuario (js/admin-quota.js)
     row.innerHTML = `
       <div class="admin-row-info">
         <span class="admin-row-title">${escHtml(user.username || '')}</span>
@@ -388,6 +389,9 @@ async function renderUsers(panel) {
     });
     panel.appendChild(row);
   });
+  // v42.85: cuota de almacenamiento online por usuario (uso, ampliar o reducir la cuota, recalcular). SOLO la cuenta «admin»; la barrera real
+  // está en la función SQL admin_set_quota y en las rutas /admin/* del Worker (ver js/admin-quota.js).
+  if (myUsername === 'admin' && typeof AdminQuota !== 'undefined') AdminQuota.attach(panel, visibleList);
 }
 
 // ── FILA DE OBRA EN ADMIN ──

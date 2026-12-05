@@ -6067,6 +6067,7 @@ const _ED_TICK_EXCLUDE_SELECTOR = [
   // el siguiente ◀ preguntara «¿Guardar cambios?» sin haber cambiado nada.
   '#edProjectModal', '#_edExitCloudMetaDlg',
   'dialog.cx-link-dlg', // v42.81: aviso de un enlace en la vista previa (js/read-rules.js)
+  '#_cxQuotaOv',        // v42.85: ventana «cuota de almacenamiento online superada» (js/quota.js): solo informa; pulsar sus botones no modifica ninguna hoja
 ].join(', ');
 // Listener global de "cualquier tap/click", con las excepciones de arriba.
 // No comprueba si el gesto se completó o se canceló: basta con haber
@@ -35400,6 +35401,7 @@ async function _edCloudSaveInner() {
     };
   } catch(_) {}
 
+  let _quotaShown = false;   // v42.85: si la biblioteca ya ha enseñado la ventana de cuota, no se enseña otra
   try {
     // v40.49: revisión de la nube que deja ESTA subida. Se anota en cuanto se
     // escribe la fila works (callback, antes de subir las hojas: así una subida a
@@ -35587,14 +35589,22 @@ async function _edCloudSaveInner() {
         // flujo de guardado en nube por esto, pero avisar: antes este error se
         // tragaba en silencio y la biblioteca de la nube podía quedar
         // incompleta (bibSync borra-y-reinserta) sin que Alberto se enterara.
-        edToast(I18n.t('ed_bibSyncFailedWarn'), 4500);
+        if (typeof Quota !== 'undefined' && Quota.isError(e)) { _quotaShown = true; Quota.showExceeded(e, { lib: true }); }   // v42.85: cuota superada (ver js/quota.js)
+        else edToast(I18n.t('ed_bibSyncFailedWarn'), 4500);
       }
     }
     _tmEnd('bibSync', _tBib);
+    // v42.85: ¿ha llegado la cuenta al límite con este guardado? Se avisa ahora (la obra ya está guardada), no en el guardado que fallaría. Sin esperar.
+    if (!_quotaShown && typeof Quota !== 'undefined') Quota.afterSave(edToast);
   } catch(err) {
     try { _TM.error = String((err && err.message) || err).slice(0, 160); } catch(_) {}
     _edSaveOverlayHide();
-    edToast('⚠️ ' + (err.message || I18n.t('ed_errSaveCloudGeneric')), 7000); // v42.44: 7 s (antes 2 s): el aviso ahora dice qué capa falló y tras cuántos intentos; con 2 s no daba tiempo a leerlo
+    if (typeof Quota !== 'undefined' && Quota.isError(err)) {
+      // v42.85: cuota de almacenamiento online superada (ver js/quota.js). La obra sigue intacta en el dispositivo (ya se guardó en local arriba).
+      Quota.showExceeded(err);
+    } else {
+      edToast('⚠️ ' + (err.message || I18n.t('ed_errSaveCloudGeneric')), 7000); // v42.44: 7 s (antes 2 s): el aviso ahora dice qué capa falló y tras cuántos intentos; con 2 s no daba tiempo a leerlo
+    }
     console.error('edCloudSave:', err);
   } finally {
     _edSaveOverlayHide();

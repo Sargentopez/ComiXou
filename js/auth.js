@@ -83,17 +83,43 @@ const Auth = (() => {
   // interpretarlo como nombre de ruta.
   let _recoveryToken = null;
   let _recoveryError = false;
+  // v42.84 — CONFIRMACIÓN de la cuenta: el enlace del correo que llega al registrarse. Es de la misma familia que el de recuperación
+  // pero lleva type=signup en el #hash; y si ha caducado o ya se usó, devuelve el MISMO #error=… que el de recuperación. Por eso
+  // register() y resendConfirmation() piden a Supabase volver a «index.html?confirm=1»: esa marca distingue un enlace de otro.
+  // Este enlace NO inicia sesión: se descarta el token y se abre «Entrar» (ver _openLoginWhenReady). La persona puede haber abierto
+  // el correo en otro navegador u otro dispositivo que el de la app, y un enlace reenviado, o abierto de antemano por un escáner de
+  // correo, no debe dejar una sesión abierta a quien lo toque.
+  let _confirmState = null;   // 'ok' = enlace de confirmación abierto · 'bad' = caducado o ya usado · null = no venimos de él
+  let _confirmEmail = '';     // correo de la cuenta, tal como lo trae el enlace: solo para rellenar el campo, nunca para fiarse de él
   (function _detectPasswordRecovery() {
     const hash = window.location.hash;
     if (!hash) return;
+    const fromConfirm = /[?&]confirm=1(?:&|$)/.test(window.location.search);
+    const cleanConfirmUrl = () => {   // quita #hash y la marca ?confirm=1, y deja el resto (p. ej. ?lang=)
+      const qs = new URLSearchParams(window.location.search); qs.delete('confirm');
+      const rest = qs.toString();
+      history.replaceState(null, '', window.location.pathname + (rest ? '?' + rest : ''));
+    };
     // Caso de error: Supabase devuelve #error=...&error_code=otp_expired&...
     // (enlace caducado o ya usado — típico de probar "olvidé contraseña" varias
     // veces seguidas: el servicio de correo por defecto de Supabase solo manda
     // 2 emails/hora por proyecto, así que los intentos de más reutilizan el
     // mismo enlace ya consumido).
     if (hash.includes('error=') && hash.includes('error_code=')) {
+      if (fromConfirm) { _confirmState = 'bad'; cleanConfirmUrl(); return; }
       _recoveryError = true;
       history.replaceState(null, '', window.location.pathname + window.location.search);
+      return;
+    }
+    if (hash.includes('type=signup') && hash.includes('access_token=')) {
+      _confirmState = 'ok';
+      try {   // el correo va en el propio token (solo se lee para rellenar el campo; no se comprueba ni se guarda el token)
+        const jwt = new URLSearchParams(hash.slice(1)).get('access_token') || '';
+        const claims = JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+        const em = claims && claims.email;
+        if (typeof em === 'string' && em.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) _confirmEmail = em;
+      } catch (_) {}
+      cleanConfirmUrl();
       return;
     }
     if (!hash.includes('type=recovery') || !hash.includes('access_token=')) return;
@@ -129,6 +155,21 @@ const Auth = (() => {
     } else {
       _open();
     }
+  }
+
+  // v42.84 — aviso que la vista «Entrar» enseña al abrirse, y el correo que debe traer ya escrito. Lo deja aquí quien manda a la
+  // persona a esa vista (el enlace de confirmación o el aviso tras registrarse) y AuthView_init (auth-pages.js) lo recoge una vez.
+  let _loginNotice = null;
+  function setLoginNotice(key, email) { _loginNotice = { key: key || null, email: email || '' }; }
+  function takeLoginNotice() { const n = _loginNotice; _loginNotice = null; return n; }
+
+  function _openLoginWhenReady(key, email) {
+    setLoginNotice(key, email);
+    // El setTimeout deja que Router.start() (otro DOMContentLoaded, registrado después en index.html) pinte antes la portada:
+    // si «Entrar» se abriera antes, start() la sustituiría (nunca restaura login/register al arrancar).
+    const _open = () => setTimeout(() => { if (typeof Router !== 'undefined' && Router.go) Router.go('login'); }, 0);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _open, { once: true });
+    else _open();
   }
 
   function getSession()    { return JSON.parse(localStorage.getItem(KEY_SESSION) || 'null'); }
@@ -285,6 +326,12 @@ const Auth = (() => {
     if (!res.ok && (res.status === 402 || res.status === 408 || res.status === 429 || res.status >= 500)) {
       return { ok: false, err: 'errServerDown' };     // el servidor no puede atender ahora: no es la contraseña
     }
+    // v42.84 — con la confirmación de correo activada, una cuenta recién creada no deja entrar hasta tocar el enlace del correo.
+    // Supabase solo lo dice cuando la contraseña es correcta; antes salía «Usuario o contraseña incorrectos», que no es verdad.
+    if (!res.ok && (String(data.error_code || data.code || '').toLowerCase() === 'email_not_confirmed'
+                    || /email not confirmed/i.test(data.msg || data.error_description || data.message || ''))) {
+      return { ok: false, err: 'errEmailNotConfirmed' };
+    }
     try {
       if (res.ok && data.access_token) {
         const profile  = await _fetchProfile(data.user.id, data.access_token);
@@ -311,6 +358,11 @@ const Auth = (() => {
     return { ok: false, err: 'errUserNotFound' };
   }
 
+  // v42.84 — adónde vuelve el enlace del correo de confirmación: a esta misma app, con la marca ?confirm=1 (ver _detectPasswordRecovery).
+  function _confirmRedirect() {
+    return window.location.origin + window.location.pathname.replace(/\/index\.html$/, '').replace(/\/$/, '') + '/index.html?confirm=1';
+  }
+
   async function register(username, email, password) {
     const key = email.toLowerCase().trim();
     const uname = username.trim();
@@ -332,22 +384,29 @@ const Auth = (() => {
       if (exists === true) return { ok: false, err: 'errUsernameExists' };
     } catch (_) { /* sin red: dejar que el signup falle después */ }
     try {
-      const res = await fetch(`${SB_URL}/auth/v1/signup`, {
+      const res = await fetch(`${SB_URL}/auth/v1/signup?redirect_to=${encodeURIComponent(_confirmRedirect())}`, {
         method: 'POST',
         headers: { 'apikey': SB_KEY, 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: key, password, data: { username: uname, role: 'author' } }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       // Supabase signup OK: res.ok y sin campo 'error' en la respuesta
       const userId = data.user?.id || data.id;
       const token  = data.session?.access_token || data.access_token;
       if (res.ok && !data.error && !data.error_description) {
-        if (userId) {
+        // v42.84 — con la confirmación de correo activada, registrar un correo que YA tiene cuenta no da error (Supabase no
+        // quiere revelar qué correos existen): devuelve un usuario falso, con identities vacío, y no manda ningún correo.
+        const u = data.user || data;
+        if (Array.isArray(u.identities) && u.identities.length === 0) return { ok: false, err: 'errUserExists' };
+        // Sin sesión (confirmación pendiente) el perfil ya lo ha creado el disparador de la base al crearse el usuario.
+        if (userId && token) {
           const upRes = await _upsertProfileSafe(userId, uname, key, 'author', token);
           if (upRes === 'duplicate_username') return { ok: false, err: 'errUsernameExists' };
         }
-        return { ok: true };
+        // Sin sesión = hay que confirmar el correo antes de poder entrar (la pantalla de registro lo avisa).
+        return token ? { ok: true } : { ok: true, confirm: true, email: key };
       }
+      if (res.status === 429) return { ok: false, err: 'errMailLimit' };   // v42.84: ahora cada alta manda un correo, y Supabase limita cuántos por hora
       const errMsg = (data.error_description || data.msg || data.message || '').toLowerCase();
       console.warn('Supabase signup error:', data);
       if (errMsg.includes('already') || errMsg.includes('exists')) return { ok: false, err: 'errUserExists' };
@@ -421,6 +480,25 @@ const Auth = (() => {
       return { ok: false, err: 'errNetwork' };
     } catch (_) {
       return { ok: false, err: 'errNetwork' };
+    }
+  }
+
+  // v42.84 — vuelve a mandar el correo de confirmación de la cuenta (botón «Reenviar correo»). Supabase solo deja uno cada 60 s por
+  // correo y limita los correos por hora de todo el proyecto: los dos casos llegan como 429. Si esa cuenta ya estaba confirmada
+  // (o no existe) responde 200 sin mandar nada, igual que en el alta, para no revelar qué correos están registrados.
+  async function resendConfirmation(email) {
+    const key = String(email || '').toLowerCase().trim();
+    try {
+      const res = await fetch(`${SB_URL}/auth/v1/resend?redirect_to=${encodeURIComponent(_confirmRedirect())}`, {
+        method: 'POST',
+        headers: { 'apikey': SB_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'signup', email: key }),
+      });
+      if (res.ok) return { ok: true };
+      if (res.status === 429) return { ok: false, err: 'errMailLimit' };
+      return { ok: false, err: 'errResendFail' };
+    } catch (_) {
+      return { ok: false, err: 'errNoNetwork' };
     }
   }
 
@@ -644,6 +722,10 @@ const Auth = (() => {
   if (_recoveryError) _openPasswordModalWhenReady(() => {
     if (typeof showToast === 'function') showToast(I18n.t('resetLinkExpired'), 4500);
   });
+  // v42.84 — si venimos del enlace del correo de CONFIRMACIÓN de la cuenta, abrir la ventana «Entrar» sola (con el correo ya escrito
+  // y el aviso que toque). No se inicia sesión: la cuenta ya está confirmada y falta que la persona ponga su contraseña.
+  if (_confirmState === 'ok')  _openLoginWhenReady('confirmOk', _confirmEmail);
+  if (_confirmState === 'bad') _openLoginWhenReady('confirmLinkBad', '');
 
   function currentUser() {
     const s = getSession();
@@ -698,7 +780,8 @@ const Auth = (() => {
     return comic.userId === u.id || comic.username === u.username;
   }
 
-  return { login, register, logout, deleteAccount, changePassword, requestPasswordReset, currentUser, isLogged, isAdmin, canManage, refreshRole,
+  return { login, register, logout, deleteAccount, changePassword, requestPasswordReset, resendConfirmation, setLoginNotice, takeLoginNotice,
+           currentUser, isLogged, isAdmin, canManage, refreshRole,
            deviceIdentity, useDeviceIdentity };
 })();
 

@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v42.83</footer>
+    <footer class="app-version">v42.85</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -87,6 +87,10 @@ Router.register('login', {
       <div class="auth-card">
         <div class="auth-card-header">
           <h1 class="auth-title" data-i18n="pageLogin">Iniciar sesión</h1>
+        </div>
+        <div id="loginNotice" class="auth-notice" role="status" aria-live="polite" hidden>
+          <p class="auth-notice-text" id="loginNoticeText"></p>
+          <button type="button" class="btn btn-outline auth-notice-btn" id="loginNoticeResend" data-i18n="resendConfirm" hidden>Reenviar correo</button>
         </div>
         <form id="loginForm" class="auth-form" novalidate>
           <div class="form-group">
@@ -156,6 +160,15 @@ Router.register('register', {
           </div>
           <button type="submit" class="btn btn-primary btn-full" data-i18n="submitRegister">Crear cuenta</button>
         </form>
+        <div id="regConfirm" class="auth-confirm" role="status" aria-live="polite" hidden>
+          <div class="auth-confirm-icon" aria-hidden="true">✉</div>
+          <h2 class="auth-confirm-title" data-i18n="regConfirmTitle">Revisa tu correo</h2>
+          <p class="auth-confirm-text" id="regConfirmText"></p>
+          <p class="auth-confirm-hint" data-i18n="regConfirmHint">¿No lo ves? Mira también en spam o correo no deseado.</p>
+          <span class="form-error" id="regConfirmMsg"></span>
+          <button type="button" class="btn btn-outline btn-full" id="regConfirmResend" data-i18n="resendConfirm">Reenviar correo</button>
+          <button type="button" class="btn btn-primary btn-full" id="regConfirmGo" data-i18n="regConfirmGo">Ir a Entrar</button>
+        </div>
         <p class="auth-switch">
           <span data-i18n="hasAccount">¿Ya tienes cuenta?</span>
           <a href="#login" onclick="Router.go('login');return false;" data-i18n="login">Entrar</a>

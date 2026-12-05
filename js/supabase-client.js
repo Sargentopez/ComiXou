@@ -622,6 +622,17 @@ const SupabaseClient = (() => {
     } catch(e) { return null; }
   }
 
+  // v42.85 — CUOTA DE ALMACENAMIENTO ONLINE POR CUENTA (ver js/quota.js). Cuando una subida no cabe, el Worker responde 507 con
+  // {error:'quota_exceeded', reason:'storage'|'daily', used, quota}. Aquí se convierte en un error marcado (cxQuota) que NO se reintenta,
+  // NO cuenta para el cortacircuitos de R2 y NO se traga: los sitios que antes hacían «si la subida falla, sigo sin el archivo» o «guardo
+  // el texto en la base como siempre» lo relanzan, porque eso saltaría la cuota por la puerta de atrás. El guardado se para y el editor
+  // enseña la ventana de aviso (Quota.showExceeded).
+  async function _sbQuotaFrom(r) {
+    let info = {};
+    try { info = JSON.parse(await r.text()) || {}; } catch (_) {}
+    return Object.assign(new Error('Cuota de almacenamiento online superada'), { cxQuota: true, reason: info.reason || 'storage', used: info.used, quota: info.quota });
+  }
+
   // Sube un dataUrl APNG al Worker de Storage (bucket R2 'comxow-storage', prefijo 'anims/')
   async function _animUpload(animKey, dataUrl) {
     if (window._authTryRefresh) await window._authTryRefresh();
@@ -636,6 +647,7 @@ const SupabaseClient = (() => {
       headers: { ..._hdrsWorker(), 'Content-Type': 'image/png' },
       body:    blob,
     }, blob.size);
+    if (r.status === 507) throw await _sbQuotaFrom(r);
     if (!r.ok) throw new Error(`animUpload: ${r.status} ${await r.text()}`);
     return `${WORKER}/anims/${path}`;
   }
@@ -673,6 +685,7 @@ const SupabaseClient = (() => {
       headers: { ..._hdrsWorker(), 'Content-Type': 'image/gif' },
       body:    blob,
     }, blob.size);
+    if (r.status === 507) throw await _sbQuotaFrom(r);
     if (!r.ok) throw new Error(`GIF upload: ${r.status} ${await r.text()}`);
     return `${WORKER}/gifs/${path}`;
   }
@@ -959,6 +972,7 @@ const SupabaseClient = (() => {
             method: 'PUT', headers: { ..._hdrsWorker(), 'Content-Type': 'text/plain; charset=utf-8' }, body: u8,
           }, u8.length, putMs);
           if (r.status === 201 || r.status === 200) { _xrKnown.add(sha); _xrBrkOk(); return r.status === 201 ? 'put' : 'have'; }
+          if (r.status === 507) throw Object.assign(await _sbQuotaFrom(r), { _xrFatal: true });   // v42.85: cuota superada — no se reintenta, no cuenta para el cortacircuitos y NO cae a la base (ver _xrFlushRows)
           let why = ''; try { why = (await r.text()).slice(0, 120); } catch (_) {}
           lastErr = new Error('R2 ' + r.status + (why ? ' ' + why : ''));
           const s = r.status;
@@ -984,13 +998,18 @@ const SupabaseClient = (() => {
     const jobs = rows.filter(r => { const m = _xrMeta.get(r); return m && !m.done; });
     if (!jobs.length) return;
     const st = _xrSt;
+    let quotaErr = null;                                     // v42.85: cuota superada → se para el guardado (ver abajo)
     await Promise.all(jobs.map(async r => {
+      if (quotaErr) return;                                  // v42.85: ya se sabe que no cabe: no se suben más capas
       const m = _xrMeta.get(r), t0 = performance.now();
       try {
         const how = await _xrEnsure(m.sha, m.text);
         m.done = true;
         if (st) { st.n++; if (how === 'put') { st.put++; st.putKB += Math.round(m.len / 1024); } else st.have++; st.ms += Math.round(performance.now() - t0); }
       } catch (e) {
+        // v42.85: la cuota NO es un fallo de R2: guardar el texto en la base («como siempre») dejaría a la cuenta saltarse el límite con
+        // megas que la base no está pensada para guardar. Se anota y, cuando terminen las subidas que ya estaban en marcha, se lanza.
+        if (e && e.cxQuota) { quotaErr = quotaErr || e; if (st) st.fail++; return; }
         r.layer_data = m.text; _xrMeta.delete(r);            // vuelta atrás: esta capa va en la base como siempre
         const paused = !!(e && e._xrBrk);                    // v42.49: no se intentó (cortacircuitos abierto) frente a «se intentó y falló»
         if (st) {
@@ -1002,6 +1021,7 @@ const SupabaseClient = (() => {
       }
     }));
     if (st) st.brkNow = _xrBrkOpen();                        // ¿quedó el cortacircuitos abierto al terminar de subir?
+    if (quotaErr) throw quotaErr;                            // v42.85: nada se ha tocado en la base todavía (los archivos de R2 se suben ANTES de borrar nada)
   }
   // LEER: devuelve el texto original de una capa a partir de su referencia. Reintenta; si no se consigue, LANZA.
   async function _xrFetchText(ref) {
@@ -1089,7 +1109,7 @@ const SupabaseClient = (() => {
           const dataUrl = await _sbGifIdbLoad(l.gifKey);
           return dataUrl ? await _putGif(l.gifKey, dataUrl) : null;
         });
-      } catch(e) { console.warn('GIF upload error:', e.message); }
+      } catch(e) { if (e && e.cxQuota) throw e; console.warn('GIF upload error:', e.message); }
     }
     // FillLayer, PencilLayer, WatercolorLayer: instancias de clase con canvas
     // Serializar mediante toDataUrl() para obtener el dataUrl correcto
@@ -1168,7 +1188,7 @@ const SupabaseClient = (() => {
             _apngDataUrl = await _buildApngFromFrames(l._pngFrames, l._gcpFrameDelay || 100, l._gcpFrameHolds);
           return _apngDataUrl ? await _putAnim(_bucketKey, _apngDataUrl) : null;
         });
-      } catch(e) { console.warn('APNG upload error:', e.message); }
+      } catch(e) { if (e && e.cxQuota) throw e; console.warn('APNG upload error:', e.message); }
     }
 
     // Animaciones insertadas DENTRO de un flujo de texto (ver
@@ -1197,7 +1217,7 @@ const SupabaseClient = (() => {
               _newRichLines.push({ ...rl, gifUrl: _rlGifUrl });
               continue;
             }
-          } catch(e) { console.warn('GIF (flujo de texto) upload error:', e.message); }
+          } catch(e) { if (e && e.cxQuota) throw e; console.warn('GIF (flujo de texto) upload error:', e.message); }
         } else if (rl && rl.animKey) {
           try {
             const _rlAnimUrl = await _binRun(async () => {
@@ -1216,7 +1236,7 @@ const SupabaseClient = (() => {
               _newRichLines.push({ ...rl, animUrl: _rlAnimUrl });
               continue;
             }
-          } catch(e) { console.warn('APNG (flujo de texto) upload error:', e.message); }
+          } catch(e) { if (e && e.cxQuota) throw e; console.warn('APNG (flujo de texto) upload error:', e.message); }
         }
         _newRichLines.push(rl);
       }
@@ -2761,7 +2781,7 @@ const SupabaseClient = (() => {
         st.apngUp++;
         return _u;
       }
-    } catch(e) { console.warn('bibSync APNG upload:', e); }
+    } catch(e) { if (e && e.cxQuota) throw e; console.warn('bibSync APNG upload:', e); }   // v42.85: la cuota no se traga
     return null;
   }
   // Animación sin binario local utilizable (la biblioteca «espejada» desde la nube solo trae _apngIdbKey):
@@ -2782,7 +2802,7 @@ const SupabaseClient = (() => {
         st.apngIdb++;
         return _u;
       }
-    } catch(e) { console.warn('bibSync APNG (IndexedDB):', e); }
+    } catch(e) { if (e && e.cxQuota) throw e; console.warn('bibSync APNG (IndexedDB):', e); }   // v42.85: la cuota no se traga
     return null;
   }
 
@@ -3400,11 +3420,64 @@ continue;
     return { status: r.status, why };
   }
 
+  // ── v42.85 — Cuota de almacenamiento online por cuenta: consultas (ver js/quota.js y js/admin-quota.js) ───────────────────────────────
+  // Lo que ve la propia cuenta: GET /quota del Worker → {ok, admin, quota, custom, files, blobs, used, degraded} (bytes). null si el Worker
+  // aún no lo ofrece (versión anterior) o no hay red: la app sigue como siempre y el Worker hace cumplir la cuota por su cuenta.
+  async function _quotaMine() {
+    try {
+      if (window._authTryRefresh) await window._authTryRefresh();
+      const r = await fetch(`${WORKER}/quota`, { headers: _hdrsWorker(), cache: 'no-store' });
+      if (!r.ok) return null;
+      const j = await r.json();
+      return j && j.ok ? j : null;
+    } catch (_) { return null; }
+  }
+  // SOLO la cuenta «admin» (el Worker y las funciones SQL lo comprueban otra vez): uso de todas las cuentas y cuotas concedidas.
+  // Devuelve {files: Map(uid→bytes), blobs: Map(uid→bytes), quotas: Map(uid→MB), defaultQuota, workerOk, sqlOk}. Lo que no se pueda leer
+  // (Worker sin actualizar, SQL sin instalar) queda a null y se avisa en la pantalla; no es un error.
+  async function _quotaAdminLoad() {
+    await _ensureFreshToken();
+    const H = _hdrsUser();
+    const one = async (p) => { try { const r = await p; return r.ok ? await r.json() : null; } catch (_) { return null; } };
+    const [usage, blobs, quotas] = await Promise.all([
+      one(fetch(`${WORKER}/admin/usage`, { headers: _hdrsWorker(), cache: 'no-store' })),
+      one(fetch(`${BASE}/rpc/admin_storage_blobs`, { method: 'POST', headers: H, body: '{}', cache: 'no-store' })),
+      one(fetch(`${BASE}/storage_quotas?select=user_id,quota_mb`, { headers: H, cache: 'no-store' })),
+    ]);
+    const files = new Map(), bl = new Map(), q = new Map();
+    if (usage && Array.isArray(usage.users)) usage.users.forEach(u => files.set(u.uid, Number(u.files) || 0));
+    if (Array.isArray(blobs)) blobs.forEach(b => bl.set(b.user_id, Number(b.blob_bytes) || 0));
+    if (Array.isArray(quotas)) quotas.forEach(x => q.set(x.user_id, Number(x.quota_mb)));
+    return { files, blobs: bl, quotas: q, defaultQuota: usage && Number(usage.defaultQuota) > 0 ? Number(usage.defaultQuota) : 500 * 1048576,
+             workerOk: !!usage, sqlOk: Array.isArray(blobs) && Array.isArray(quotas) };
+  }
+  // Cuota de una cuenta en MB (mb = null → vuelve a la de serie). Solo «admin»: la función SQL rechaza a cualquier otra cuenta.
+  async function _quotaAdminSet(uid, mb, note) {
+    await _ensureFreshToken();
+    const r = await fetch(`${BASE}/rpc/admin_set_quota`, { method: 'POST', headers: _hdrsUser(), cache: 'no-store',
+      body: JSON.stringify({ p_user: uid, p_mb: mb, p_note: note || null }) });
+    if (!r.ok) {
+      let m = ''; try { const j = await r.json(); m = (j && (j.message || j.hint)) || ''; } catch (_) {}
+      throw new Error(m || ('HTTP ' + r.status));
+    }
+    return true;
+  }
+  // Vuelve a sumar los archivos de cada cuenta recorriendo el bucket (solo «admin»). Devuelve la respuesta del Worker.
+  async function _quotaAdminRecount() {
+    if (window._authTryRefresh) await window._authTryRefresh();
+    const r = await fetch(`${WORKER}/admin/recount`, { method: 'POST', headers: _hdrsWorker(), cache: 'no-store' });
+    let j = null; try { j = await r.json(); } catch (_) {}
+    if (!r.ok || !j) throw new Error((j && (j.error || j.message)) || ('HTTP ' + r.status));
+    return j;
+  }
+
     return { buildLocalReading, saveDraft, submitForReview, submitForReviewOnly, approveWork, unpublishWork, renameWork, deleteWork, deleteAuthorData, downloadDraftAsEditorData, fetchPendingWorks, fetchPublishedWorks, fetchPublishedWorksPage, fetchPublishedFacets, fetchWorksByIds, fetchWorksByAuthor, bibSync, bibDownload, bibProbe, bibStampGet, bibStampSet, fetchAllUsers, setUserRole, fetchGoogleFont, fetchFontCatalog, adminBackupRpc, adminRestoreRpc,
       // v42.45 — capas pesadas en R2 (ver «CAPAS PESADAS EN R2, POR CONTENIDO»). v42.49: escritura activada de serie (writeOn / setWrite) y
       // cortacircuitos (state / breakerReset). La herramienta que movió a R2 las capas que ya estaban en la base (v42.48) está en archivo/migracion-r2-v42-48/.
       xr: { isRef: _xrIsRef, fetchText: _xrFetchText, writeOn: _xrWriteOn, setWrite: _xrSetWrite, selfTest: xrSelfTest, min: _XR_MIN,
         state: _xrState, breakerReset: _xrBreakerReset,
         ensure: (sha, text) => _xrEnsure(sha, text, true), headFile: _xrHeadFile, putFile: _xrPutFile,          // v42.50: restaurar capas pesadas y archivos de R2 desde una copia (ensure pregunta siempre a R2)
-        worker: WORKER, storage: STORAGE } };            // v42.49: la copia de seguridad necesita las URL del Worker de R2 y de Storage de Supabase
+        worker: WORKER, storage: STORAGE },            // v42.49: la copia de seguridad necesita las URL del Worker de R2 y de Storage de Supabase
+      // v42.85 — cuota de almacenamiento online por cuenta
+      quotaMine: _quotaMine, quotaAdminLoad: _quotaAdminLoad, quotaAdminSet: _quotaAdminSet, quotaAdminRecount: _quotaAdminRecount };
 })();
