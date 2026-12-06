@@ -3421,6 +3421,73 @@ continue;
     return { status: r.status, why };
   }
 
+  // ── v42.87 — Eliminar la cuenta de verdad (ver Auth.deleteAccount en auth.js) ──────────────────────────────────────────────────────
+  // Dos llamadas al servidor, SIEMPRE con el token que se acaba de conseguir al pedir la contraseña (no el de la sesión guardada), y en este
+  // orden: primero los archivos de R2 (el Worker necesita que la cuenta aún exista para saber de quién son) y luego la base de datos.
+  // Cada una se puede repetir sin daño si la siguiente falla. Devuelven {ok:true} o {ok:false, err:<clave de texto>}.
+
+  // 1) POST /account/purge del Worker: borra de R2 los archivos de la cuenta (menos los que también usa otra cuenta). Un bucket grande no
+  //    cabe en una llamada: el Worker contesta {done:false, next} y se le vuelve a llamar con ese «next» hasta que dice {done:true}.
+  async function _accPurgeFiles(token) {
+    let cursor = null;
+    for (let i = 0; i < 400; i++) {                       // tope de seguridad (cada vuelta recorre hasta 8 000 archivos)
+      let r = null, j = null;
+      const ctl = new AbortController();
+      const tm = setTimeout(() => ctl.abort(), 45000);
+      try {
+        r = await fetch(`${WORKER}/account/purge`, {
+          method: 'POST', cache: 'no-store', signal: ctl.signal,
+          headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify(cursor ? { cursor } : {}),
+        });
+        try { j = await r.json(); } catch (_) {}
+      } catch (_) { return { ok: false, err: 'errNoNetwork' }; }      // sin red o tiempo agotado
+      finally { clearTimeout(tm); }
+      if (r.status === 403 && j && j.error === 'admin_account') return { ok: false, err: 'deleteAccountAdmin' };
+      if (!r.ok || !j || j.ok !== true) return { ok: false, err: 'deleteAccountFilesFail' };   // incluye un Worker sin actualizar o la función SQL sin instalar
+      if (j.done === true) return { ok: true };
+      // Falta por recorrer: solo se sigue si el Worker dice por dónde, y distinto de la vuelta anterior (si no, no avanza y se para)
+      if (!j.next || typeof j.next !== 'object' || (cursor && JSON.stringify(j.next) === JSON.stringify(cursor))) return { ok: false, err: 'deleteAccountFilesFail' };
+      cursor = j.next;
+    }
+    return { ok: false, err: 'deleteAccountFilesFail' };
+  }
+
+  // ¿Ya no existe el usuario de acceso? Se pregunta al servidor de cuentas con ese mismo token: si el usuario o su sesión ya no están,
+  // responde 403 user_not_found / session_not_found. Cualquier otra respuesta (200, 5xx, red caída…) NO vale como «ya no existe».
+  async function _accGone(token) {
+    try {
+      const r = await fetch(BASE.replace('/rest/v1', '/auth/v1') + '/user', { headers: { 'apikey': KEY, 'Authorization': 'Bearer ' + token }, cache: 'no-store' });
+      if (r.status !== 401 && r.status !== 403 && r.status !== 404) return false;
+      let j = null; try { j = await r.json(); } catch (_) {}
+      const txt = j ? [j.error_code, j.code, j.msg, j.message].join(' ').toLowerCase() : '';
+      return /user_not_found|session_not_found|does not exist/.test(txt);
+    } catch (_) { return false; }
+  }
+
+  // 2) La función SQL delete_my_account() (sql/v42_87_borrar_cuenta_1_instalar.sql): borra de una vez TODO lo de la cuenta en la base
+  //    (obras, hojas, capas, textos, biblioteca, perfil) y su usuario de acceso, o nada. Si la respuesta no llega (se cae la red justo
+  //    entonces) puede que SÍ se haya borrado: se pregunta antes de dar el error.
+  async function _accDeleteData(token) {
+    let r = null, j = null;
+    const ctl = new AbortController();
+    const tm = setTimeout(() => ctl.abort(), 30000);
+    try {
+      r = await fetch(`${BASE}/rpc/delete_my_account`, {
+        method: 'POST', cache: 'no-store', signal: ctl.signal,
+        headers: { 'apikey': KEY, 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      try { j = await r.json(); } catch (_) {}
+    } catch (_) { r = null; }
+    finally { clearTimeout(tm); }
+    if (r && r.ok) return { ok: true };
+    if (!r) return (await _accGone(token)) ? { ok: true } : { ok: false, err: 'deleteAccountFail' };
+    const msg = j ? [j.message, j.hint, j.details, j.code].join(' ') : '';
+    if (/admin_account/.test(msg)) return { ok: false, err: 'deleteAccountAdmin' };
+    return { ok: false, err: 'deleteAccountFail' };
+  }
+
   // ── v42.85 — Cuota de almacenamiento online por cuenta: consultas (ver js/quota.js y js/admin-quota.js) ───────────────────────────────
   // Lo que ve la propia cuenta: GET /quota del Worker → {ok, admin, quota, custom, files, blobs, used, degraded} (bytes). null si el Worker
   // aún no lo ofrece (versión anterior) o no hay red: la app sigue como siempre y el Worker hace cumplir la cuota por su cuenta.
@@ -3491,7 +3558,7 @@ continue;
     return j;
   }
 
-    return { buildLocalReading, saveDraft, submitForReview, submitForReviewOnly, approveWork, unpublishWork, renameWork, deleteWork, deleteAuthorData, downloadDraftAsEditorData, fetchPendingWorks, fetchPublishedWorks, fetchPublishedWorksPage, fetchPublishedFacets, fetchWorksByIds, fetchWorksByAuthor, bibSync, bibDownload, bibProbe, bibStampGet, bibStampSet, fetchAllUsers, setUserRole, fetchGoogleFont, fetchFontCatalog, adminBackupRpc, adminRestoreRpc,
+    return { buildLocalReading, saveDraft, submitForReview, submitForReviewOnly, approveWork, unpublishWork, renameWork, deleteWork, deleteAuthorData, deleteAccountFiles: _accPurgeFiles, deleteAccountData: _accDeleteData, downloadDraftAsEditorData, fetchPendingWorks, fetchPublishedWorks, fetchPublishedWorksPage, fetchPublishedFacets, fetchWorksByIds, fetchWorksByAuthor, bibSync, bibDownload, bibProbe, bibStampGet, bibStampSet, fetchAllUsers, setUserRole, fetchGoogleFont, fetchFontCatalog, adminBackupRpc, adminRestoreRpc,
       // v42.45 — capas pesadas en R2 (ver «CAPAS PESADAS EN R2, POR CONTENIDO»). v42.49: escritura activada de serie (writeOn / setWrite) y
       // cortacircuitos (state / breakerReset). La herramienta que movió a R2 las capas que ya estaban en la base (v42.48) está en archivo/migracion-r2-v42-48/.
       xr: { isRef: _xrIsRef, fetchText: _xrFetchText, writeOn: _xrWriteOn, setWrite: _xrSetWrite, selfTest: xrSelfTest, min: _XR_MIN,

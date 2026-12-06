@@ -432,12 +432,85 @@ const Auth = (() => {
     try { localStorage.setItem(KEY_LOGGEDOUT, '1'); } catch (_) {}
   }
 
-  async function deleteAccount() {
+  // ── v42.87 — ELIMINAR LA CUENTA DE VERDAD ────────────────────────────────────────────────────────────────────────────────────────
+  // Hasta v42.86 «Eliminar mi cuenta» solo quitaba las obras de ESTE dispositivo y cerraba la sesión: la cuenta, sus obras en la nube y
+  // sus archivos seguían ahí. Ahora, en este orden (cada paso se puede repetir sin daño si el siguiente falla):
+  //   1. contraseña: se vuelve a pedir y se comprueba con el servidor (nadie borra una cuenta ajena desde un móvil que alguien dejó abierto);
+  //   2. archivos: el Worker borra de R2 los de la cuenta, menos los que también usa otra (SupabaseClient.deleteAccountFiles). Va ANTES que
+  //      lo demás porque el Worker identifica a la cuenta preguntando a Supabase, y cuando el usuario ya no existe no puede hacerlo;
+  //   3. datos: la función SQL delete_my_account() borra de una vez todo lo de la base y el usuario de acceso, o nada;
+  //   4. este dispositivo: sus obras con todo lo que cuelga de ellas y, al final, la sesión (la sesión va la última: el borrado de los
+  //      archivos pesados la lee para saber en qué carpeta borrar).
+  // Si algo falla, la cuenta sigue existiendo y se puede repetir; la sesión de la app NO se toca hasta que la cuenta ya no existe.
+  // `onStep(clave)` avisa de cada paso ('check' | 'files' | 'data' | 'local') para enseñarlo en la ventana.
+  // Devuelve {ok:true} o {ok:false, err:<clave de texto>}. Las cuentas de administración no se pueden eliminar (también lo rechaza el servidor).
+
+  // ¿Es esta la contraseña de la cuenta? Se pide una sesión nueva con el correo y la contraseña SIN guardarla (a diferencia de login(): nada
+  // de migrar ni reclamar obras). Devuelve {ok:true, token, id} o {ok:false, err}.
+  async function _verifyPassword(email, password) {
+    let res = null, data = {};
+    const ctl = new AbortController();
+    const tm  = setTimeout(() => ctl.abort(), 20000);
+    try {
+      res = await fetch(`${SB_URL}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: { 'apikey': SB_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: String(email || '').toLowerCase().trim(), password }),
+        signal: ctl.signal,
+      });
+      data = await res.json().catch(() => ({}));
+    } catch (_) {
+      return { ok: false, err: 'errNoNetwork' };
+    } finally { clearTimeout(tm); }
+    if (res.ok && data.access_token) return { ok: true, token: data.access_token, id: data.user && data.user.id };
+    if (res.status === 402 || res.status === 408 || res.status === 429 || res.status >= 500) return { ok: false, err: 'deleteAccountServerDown' };
+    return { ok: false, err: 'deleteAccountBadPassword' };
+  }
+
+  // Cierra SOLO la sesión que abrió la comprobación de la contraseña (si luego no se elimina la cuenta no debe quedar abierta).
+  function _closeExtraSession(token) {
+    if (!token) return;
+    try { fetch(`${SB_URL}/auth/v1/logout?scope=local`, { method: 'POST', headers: { 'apikey': SB_KEY, 'Authorization': `Bearer ${token}` } }).catch(() => {}); } catch (_) {}
+  }
+
+  async function deleteAccount(password, onStep) {
+    const step = k => { try { if (typeof onStep === 'function') onStep(k); } catch (_) {} };
     const user = currentUser();
-    if (!user) return;
+    if (!user || user.offline || !user.token) return { ok: false, err: 'deleteAccountNeedLogin' };   // sin sesión de nube no hay cuenta que borrar
+    if (user.role === 'admin') return { ok: false, err: 'deleteAccountAdmin' };
+    if (!password) return { ok: false, err: 'deleteAccountBadPassword' };
+
+    // 1. contraseña
+    step('check');
+    let email = user.email;
+    if (!email) {            // sesiones antiguas sin correo guardado: se lo pedimos al servidor de cuentas
+      try {
+        const r = await fetch(`${SB_URL}/auth/v1/user`, { headers: { 'apikey': SB_KEY, 'Authorization': `Bearer ${user.token}` } });
+        if (r.ok) email = (await r.json()).email;
+      } catch (_) {}
+    }
+    if (!email) return { ok: false, err: 'deleteAccountFail' };
+    const v = await _verifyPassword(email, password);
+    if (!v.ok) return v;
+    if (v.id && user.id && v.id !== user.id) { _closeExtraSession(v.token); return { ok: false, err: 'deleteAccountFail' }; }   // no es la cuenta de esta sesión: no se toca nada
+
+    // 2. archivos de R2
+    step('files');
+    let r = await SupabaseClient.deleteAccountFiles(v.token);
+    if (!r.ok) { _closeExtraSession(v.token); return r; }
+
+    // 3. base de datos y usuario de acceso
+    step('data');
+    r = await SupabaseClient.deleteAccountData(v.token);
+    if (!r.ok) { _closeExtraSession(v.token); return r; }
+
+    // 4. este dispositivo. La cuenta YA no existe: pase lo que pase aquí, se termina cerrando la sesión.
+    step('local');
+    try { if (typeof WorkStore !== 'undefined' && WorkStore.removeAllOfUser) await WorkStore.removeAllOfUser(user.id); } catch (_) {}
     _clearSession();
     localStorage.removeItem('cs_refresh');
     try { localStorage.setItem(KEY_LOGGEDOUT, '1'); } catch (_) {}
+    return { ok: true };
   }
 
   async function changePassword(newPassword) {

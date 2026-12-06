@@ -220,10 +220,35 @@ const WorkStore = (() => {
 
   function remove(id) {
     saveAll(getAll().filter(c => c.id !== id));
-    _opfsDelete(id).catch(() => {});
-    _fsDelete(id).catch(() => {});
+    // v42.87 — devuelve una promesa que se cumple cuando acaba el borrado de los archivos pesados; los que no la esperan no notan nada
+    // (los errores ya se tragan aquí). La necesita eliminar la cuenta: esas rutinas asíncronas leen la sesión para saber en qué carpeta
+    // borrar, así que la sesión NO puede cerrarse hasta que terminen (antes se cerraba en el acto y los archivos de la cuenta se quedaban).
+    const done = Promise.all([_opfsDelete(id).catch(() => {}), _fsDelete(id).catch(() => {})]);
     _purgeLocalData(id);
     _emit('remove', id);
+    return done;
+  }
+
+  // v42.87 — Quitar de ESTE dispositivo todo lo de una cuenta que se acaba de eliminar: sus obras con todo lo que cuelga de ellas (archivos
+  // pesados, borrador, fotogramas, biblioteca), lo que quede suelto en su carpeta del almacenamiento privado del navegador (OPFS) y las
+  // marcas de sincronización de su biblioteca. Espera a que termine: hay que llamarlo ANTES de cerrar la sesión (ver remove). Devuelve
+  // cuántas obras quitó. Las obras de invitado y las de otras cuentas del dispositivo no se tocan.
+  async function removeAllOfUser(userId) {
+    if (!userId) return 0;
+    const mine = getAll().filter(c => c.userId === userId);
+    await Promise.all(mine.map(c => Promise.resolve().then(() => remove(c.id)).catch(() => {})));
+    try {
+      if (navigator.storage && navigator.storage.getDirectory) {
+        const root = await navigator.storage.getDirectory();
+        const base = await root.getDirectoryHandle('comixou');
+        await base.removeEntry(String(userId).replace(/[^a-zA-Z0-9_-]/g, '_'), { recursive: true });
+      }
+    } catch (_) { /* esta cuenta no tenía carpeta, o el navegador no ofrece OPFS */ }
+    try {
+      const pre = 'cx_bib_synced_hash_' + userId + '_';
+      Object.keys(localStorage).filter(k => k.indexOf(pre) === 0).forEach(k => localStorage.removeItem(k));
+    } catch (_) {}
+    return mine.length;
   }
 
   // Borra todos los datos locales asociados a una obra:
@@ -782,6 +807,7 @@ const WorkStore = (() => {
     updateMeta,
     save,
     remove,
+    removeAllOfUser,
     createNew,
     getByUser,
     getPublished,

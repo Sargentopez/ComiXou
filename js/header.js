@@ -98,8 +98,9 @@ const Header = (() => {
         + '</div>';
     }
 
+    // v42.87 — «Eliminar mi cuenta» ya no se ofrece a las cuentas de administración (no se pueden eliminar: lo rechaza también el servidor)
     var dotsItems = user
-      ? '<a href="#" class="dropdown-item danger-item" id="dotsDeleteAccount">' + T('deleteAccount') + '</a>'
+      ? (user.role === 'admin' ? '' : '<a href="#" class="dropdown-item danger-item" id="dotsDeleteAccount">' + T('deleteAccount') + '</a>')
       : '<a href="#register" class="dropdown-item" data-route="register">' + T('register') + '</a>';
 
     /* ── Botón pantalla completa — se renderiza siempre, se oculta en app por CSS ── */
@@ -230,18 +231,12 @@ const Header = (() => {
     if (delBtn) {
       delBtn.addEventListener('click', function(e) {
         e.preventDefault();
-        // v38.27 — unificado con edConfirm() (editor.js): evita el confirm()
-        // nativo, que rompe la pantalla completa en Android. edConfirm cae
-        // sola al confirm() nativo si su modal no está en el DOM de esta
-        // página (ver su propio código), así que esto no puede ir peor que
-        // antes en ningún caso, solo mejor donde el modal sí esté disponible.
-        edConfirm(T('confirmDeleteAccount'), async () => {
-          var u = Auth.currentUser();
-          if (u) WorkStore.getByUser(u.id).forEach(c => WorkStore.remove(c.id));
-          await Auth.deleteAccount();
-          Header.refresh();
-          Router.go('home');
-        }, T('accept'));
+        document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.remove('open'));
+        // v42.87 — de verdad: ventana propia que pide la contraseña y borra la cuenta, sus obras y sus archivos de la nube (ver
+        // openDeleteAccountModal en utils.js y Auth.deleteAccount en auth.js). Con la identidad local sin conexión (sin sesión de nube) no hay
+        // cuenta que borrar desde aquí: se avisa de que primero hay que iniciar sesión.
+        if (!Auth.isLogged()) { appAlert(T('deleteAccountNeedLogin')); return; }
+        if (typeof openDeleteAccountModal === 'function') openDeleteAccountModal();
       });
     }
 

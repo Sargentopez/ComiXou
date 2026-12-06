@@ -113,6 +113,9 @@ a { color: inherit; text-decoration: none; }
 .btn:active { transform: translate(2px,2px); box-shadow: 1px 1px 0 var(--black); }
 .btn-primary  { background: var(--yellow); color: var(--black); }
 .btn-outline  { background: var(--white);  color: var(--black); }
+/* v42.87 — acción destructiva (eliminar la cuenta); desactivados, solo en esa ventana, mientras trabaja */
+.btn-danger   { background: var(--red);    color: var(--white); }
+#delAccOverlay .btn:disabled { opacity: .55; cursor: default; }
 
 /* ── HEADER ── */
 .site-header {
@@ -625,6 +628,11 @@ body.editor-page { padding-top: 0; }
   margin-bottom: 10px; min-height: 1.1em;
 }
 .pwd-btn-full { width: 100%; margin-top: 6px; }
+/* v42.87 — línea de progreso de «Eliminar cuenta» (en qué paso va); mismo hueco que la de error */
+.pwd-form-status {
+  display: block; color: var(--gray-700); font-size: .85rem; font-weight: 700;
+  margin-bottom: 10px; min-height: 1.1em;
+}
 
 /* ── MODAL DE CRÉDITOS (menú ⋮ → Info) Y MODAL DE IDIOMA (menú ⋮ → Idioma) ──
    Mismos valores que .sc-box/.sc-header/.sc-title/.sc-close/.sc-body/

@@ -285,6 +285,108 @@ function _closeChangePasswordModal() {
 }
 
 /* ══════════════════════════════════════════
+   MODAL ELIMINAR CUENTA (v42.87)
+   Mismo marco que el de cambiar contraseña. Pide la contraseña, enseña en qué paso va (comprobar → archivos → datos →
+   este dispositivo) y NO se puede cerrar mientras trabaja. La lógica está en Auth.deleteAccount (auth.js).
+   ══════════════════════════════════════════ */
+function openDeleteAccountModal() {
+  const MODAL_ID = 'delAccOverlay';
+  const T = k => I18n.t(k);
+  let overlay = document.getElementById(MODAL_ID);
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = MODAL_ID;
+    overlay.className = 'pwd-modal-overlay hidden';
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click', e => { if (e.target === overlay) _closeDeleteAccountModal(); });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        const ov = document.getElementById(MODAL_ID);
+        if (ov && !ov.classList.contains('hidden')) _closeDeleteAccountModal();
+      }
+    });
+  }
+  overlay.dataset.busy = '';
+  overlay.innerHTML = `
+    <div class="pwd-modal-card" role="dialog" aria-modal="true" aria-labelledby="delAccTitle">
+      <div class="pwd-modal-header">
+        <h2 class="pwd-modal-title" id="delAccTitle">${T('deleteAccountTitle')}</h2>
+      </div>
+      <div class="pwd-modal-body">
+        <p class="pwd-modal-desc">${T('deleteAccountWarn')}</p>
+        <p class="pwd-modal-desc">${T('deleteAccountOtherDevices')}</p>
+        <form id="delAccForm" novalidate>
+          <div class="pwd-form-group">
+            <label class="pwd-form-label" for="delAccPwd">${T('deleteAccountPwdLabel')}</label>
+            <div class="pwd-pass-wrap">
+              <input type="password" id="delAccPwd" class="pwd-form-input" autocomplete="current-password" required>
+              <button type="button" class="pwd-pass-toggle" id="delAccToggle">👁</button>
+            </div>
+          </div>
+          <span class="pwd-form-error" id="delAccError" role="alert"></span>
+          <span class="pwd-form-status" id="delAccStatus" aria-live="polite"></span>
+          <button type="submit" class="btn btn-danger pwd-btn-full" id="delAccSubmit">${T('deleteAccountConfirm')}</button>
+          <button type="button" class="btn pwd-btn-full" id="delAccCancel">${T('cancel')}</button>
+        </form>
+      </div>
+    </div>`;
+
+  const pwd = overlay.querySelector('#delAccPwd');
+  const errEl = overlay.querySelector('#delAccError');
+  const stEl = overlay.querySelector('#delAccStatus');
+  const submit = overlay.querySelector('#delAccSubmit');
+  const cancel = overlay.querySelector('#delAccCancel');
+  const setBusy = on => {
+    overlay.dataset.busy = on ? '1' : '';
+    pwd.disabled = submit.disabled = cancel.disabled = on;
+  };
+  cancel.addEventListener('click', _closeDeleteAccountModal);
+  overlay.querySelector('#delAccToggle').addEventListener('click', () => { pwd.type = pwd.type === 'password' ? 'text' : 'password'; });
+  const STEP = { check: 'deleteAccountStepCheck', files: 'deleteAccountStepFiles', data: 'deleteAccountStepData', local: 'deleteAccountStepLocal' };
+
+  overlay.querySelector('#delAccForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (overlay.dataset.busy) return;
+    errEl.textContent = ''; stEl.textContent = '';
+    if (!pwd.value) { errEl.textContent = T('errRequired'); pwd.focus(); return; }
+    setBusy(true);
+    let res;
+    try {
+      res = await Auth.deleteAccount(pwd.value, k => { stEl.textContent = STEP[k] ? T(STEP[k]) : ''; });
+    } catch (_) { res = { ok: false, err: 'deleteAccountFail' }; }
+    setBusy(false);
+    stEl.textContent = '';
+    if (res && res.ok) {
+      pwd.value = '';
+      _closeDeleteAccountModal(true);
+      if (typeof showToast === 'function') showToast(T('deleteAccountDone'), 5000);
+      if (typeof Header !== 'undefined' && Header.refresh) Header.refresh();
+      if (typeof Router !== 'undefined' && Router.go) Router.go('home');
+      return;
+    }
+    const key = res && res.err;
+    errEl.textContent = (key && I18n.t(key) !== key) ? I18n.t(key) : T('deleteAccountFail');
+    if (key === 'deleteAccountBadPassword') { pwd.focus(); pwd.select(); }
+  });
+
+  overlay.classList.remove('hidden');
+  if (typeof _winFitTitlePill === 'function') {
+    _winFitTitlePill();
+    requestAnimationFrame(_winFitTitlePill);
+  }
+  setTimeout(() => { try { pwd.focus(); } catch (_) {} }, 50);
+}
+
+// `force`: cerrar aunque esté trabajando (solo cuando ya ha terminado). Mientras trabaja no se cierra: la cuenta se está borrando.
+function _closeDeleteAccountModal(force) {
+  const overlay = document.getElementById('delAccOverlay');
+  if (!overlay || (overlay.dataset.busy && force !== true)) return;
+  const pwd = overlay.querySelector('#delAccPwd');
+  if (pwd) pwd.value = '';
+  overlay.classList.add('hidden');
+}
+
+/* ══════════════════════════════════════════
    MODAL DE CRÉDITOS — menú ⋮ → ℹ️ Info
    Mismo diseño de ventana que las de ayuda del editor (Atajos de teclado,
    Crear animaciones, Herramientas de dibujo — clase .sc-box, ver
