@@ -5,13 +5,32 @@
 --   · filas 1-3: mira que las dos funciones estén y que solo las cuentas con sesión puedan llamarlas (solo lee).
 --   · filas 4-12: PRUEBA DE VERDAD el borrado con dos cuentas de juguete («cxprueba_a» y «cxprueba_b», con obra, hojas, capas, texto y
 --     biblioteca) y todo se deshace al terminar: ninguna cuenta ni dato real se toca (se usa una copia de una fila real de cada tabla
---     solo para que tengan las mismas columnas). Si algo falla, la fila dice el motivo.
+--     solo para que tengan las mismas columnas; las columnas que calcula la base, como title_search, no se escriben). Si algo falla, la fila dice el motivo.
 -- Si avisa de «consulta destructiva» o de crear tablas/funciones sin RLS: son falsos avisos (todo es temporal y se deshace).
 -- ====================================================================================================================
 
 create or replace function pg_temp.cx_add(p_rows jsonb, p_n int, p_c text, p_r text)
 returns jsonb language sql immutable as $f$
   select p_rows || jsonb_build_array(jsonb_build_object('n', p_n, 'c', p_c, 'r', p_r));
+$f$;
+
+-- Inserta una fila de juguete en una tabla de «public»: parte de una fila real cualquiera de esa tabla (así llevan valor las columnas obligatorias
+-- que no se nombran), le cambia lo indicado y NO escribe las columnas que calcula la base (title_search y author_search de works).
+create or replace function pg_temp.cx_ins(p_tabla text, p_cambios jsonb)
+returns void language plpgsql as $f$
+declare
+  v_reg  regclass := ('public.' || quote_ident(p_tabla))::regclass;
+  v_fila jsonb;
+  v_cols text;
+begin
+  execute format('select to_jsonb(t) from public.%I t limit 1', p_tabla) into v_fila;
+  v_fila := coalesce(v_fila, '{}'::jsonb) || p_cambios;
+  select string_agg(quote_ident(a.attname::text), ', ' order by a.attnum) into v_cols
+    from pg_attribute a
+   where a.attrelid = v_reg and a.attnum > 0 and not a.attisdropped and a.attgenerated::text = ''
+     and (v_fila -> a.attname::text) is not null;
+  execute format('insert into public.%I (%s) select %s from jsonb_populate_record(null::public.%I, $1)', p_tabla, v_cols, v_cols, p_tabla) using v_fila;
+end
 $f$;
 
 create or replace function pg_temp.cx_prueba()
@@ -32,6 +51,7 @@ declare
   v_c1    bigint;  v_c2 bigint;  v_c3 bigint;  v_c4 bigint;
   v_has_bib boolean := false;  v_has_txt boolean := false;
   v_has_quota boolean := false;  v_cq bigint := 0;
+  v_has_auth boolean := false;  v_ca bigint := 0;  v_sa uuid := gen_random_uuid();
   v_url_shared text := 'https://prueba.invalid/gifs/cx-compartido.gif';
   v_url_mine   text := 'https://prueba.invalid/gifs/cx-solo-mio.gif';
   v_url_b_only text := 'https://prueba.invalid/gifs/cx-solo-de-b.gif';
@@ -65,55 +85,44 @@ begin
     insert into auth.users (id, email, raw_user_meta_data) values
       (v_a, 'cx-prueba-a@invalid.example', '{"username":"cxprueba_a","role":"author"}'::jsonb),
       (v_b, 'cx-prueba-b@invalid.example', '{"username":"cxprueba_b","role":"author"}'::jsonb);
-    -- Perfil: si el disparador ya lo creó, se deja; si no, se crea copiando una fila real (mismas columnas)
-    insert into public.authors
-      select * from jsonb_populate_record(null::public.authors, (select to_jsonb(a) from public.authors a limit 1)
-                                           || jsonb_build_object('id', v_a, 'username', 'cxprueba_a', 'email', 'cx-prueba-a@invalid.example', 'role', 'author'))
-    on conflict (id) do nothing;
-    insert into public.authors
-      select * from jsonb_populate_record(null::public.authors, (select to_jsonb(a) from public.authors a limit 1)
-                                           || jsonb_build_object('id', v_b, 'username', 'cxprueba_b', 'email', 'cx-prueba-b@invalid.example', 'role', 'author'))
-    on conflict (id) do nothing;
+    -- Perfil: si el disparador ya lo creó, se deja; si no, se crea
+    if not exists (select 1 from public.authors where id = v_a) then
+      perform pg_temp.cx_ins('authors', jsonb_build_object('id', v_a, 'username', 'cxprueba_a', 'email', 'cx-prueba-a@invalid.example', 'role', 'author'));
+    end if;
+    if not exists (select 1 from public.authors where id = v_b) then
+      perform pg_temp.cx_ins('authors', jsonb_build_object('id', v_b, 'username', 'cxprueba_b', 'email', 'cx-prueba-b@invalid.example', 'role', 'author'));
+    end if;
     -- Obras y hojas (siempre sin publicar)
-    insert into public.works
-      select * from jsonb_populate_record(null::public.works, (select to_jsonb(w) from public.works w limit 1)
-                                           || jsonb_build_object('id', v_wa, 'author_id', v_a, 'title', 'cx prueba A', 'published', false));
-    insert into public.works
-      select * from jsonb_populate_record(null::public.works, (select to_jsonb(w) from public.works w limit 1)
-                                           || jsonb_build_object('id', v_wb, 'author_id', v_b, 'title', 'cx prueba B', 'published', false));
-    insert into public.panels
-      select * from jsonb_populate_record(null::public.panels, (select to_jsonb(p) from public.panels p limit 1)
-                                           || jsonb_build_object('id', v_pa, 'work_id', v_wa, 'nav', null));
-    insert into public.panels
-      select * from jsonb_populate_record(null::public.panels, (select to_jsonb(p) from public.panels p limit 1)
-                                           || jsonb_build_object('id', v_pb, 'work_id', v_wb, 'nav', null));
+    perform pg_temp.cx_ins('works', jsonb_build_object('id', v_wa, 'author_id', v_a, 'title', 'cx prueba A', 'published', false, 'pending_review', false, 'cover_url', null));
+    perform pg_temp.cx_ins('works', jsonb_build_object('id', v_wb, 'author_id', v_b, 'title', 'cx prueba B', 'published', false, 'pending_review', false, 'cover_url', null));
+    perform pg_temp.cx_ins('panels', jsonb_build_object('id', v_pa, 'work_id', v_wa, 'nav', null));
+    perform pg_temp.cx_ins('panels', jsonb_build_object('id', v_pb, 'work_id', v_wb, 'nav', null));
     -- Capas: A tiene dos GIF (uno lo usa también B, el otro solo A); B tiene dos (el compartido y uno que solo usa B)
-    insert into public.panel_layers
-      select * from jsonb_populate_record(null::public.panel_layers, (select to_jsonb(l) from public.panel_layers l limit 1)
-                                           || jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pa, 'layer_order', 0, 'layer_type', 'gif',
-                                                                 'layer_data', 'x', 'gif_url', v_url_shared, 'anim_url', null));
-    insert into public.panel_layers
-      select * from jsonb_populate_record(null::public.panel_layers, (select to_jsonb(l) from public.panel_layers l limit 1)
-                                           || jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pa, 'layer_order', 1, 'layer_type', 'gif',
-                                                                 'layer_data', 'x', 'gif_url', v_url_mine, 'anim_url', null));
-    insert into public.panel_layers
-      select * from jsonb_populate_record(null::public.panel_layers, (select to_jsonb(l) from public.panel_layers l limit 1)
-                                           || jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pb, 'layer_order', 0, 'layer_type', 'gif',
-                                                                 'layer_data', 'x', 'gif_url', v_url_shared, 'anim_url', null));
-    insert into public.panel_layers
-      select * from jsonb_populate_record(null::public.panel_layers, (select to_jsonb(l) from public.panel_layers l limit 1)
-                                           || jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pb, 'layer_order', 1, 'layer_type', 'gif',
-                                                                 'layer_data', 'x', 'gif_url', v_url_b_only, 'anim_url', null));
+    perform pg_temp.cx_ins('panel_layers', jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pa, 'layer_order', 0, 'layer_type', 'gif',
+                                                              'layer_data', 'x', 'gif_url', v_url_shared, 'anim_url', null));
+    perform pg_temp.cx_ins('panel_layers', jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pa, 'layer_order', 1, 'layer_type', 'gif',
+                                                              'layer_data', 'x', 'gif_url', v_url_mine, 'anim_url', null));
+    perform pg_temp.cx_ins('panel_layers', jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pb, 'layer_order', 0, 'layer_type', 'gif',
+                                                              'layer_data', 'x', 'gif_url', v_url_shared, 'anim_url', null));
+    perform pg_temp.cx_ins('panel_layers', jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pb, 'layer_order', 1, 'layer_type', 'gif',
+                                                              'layer_data', 'x', 'gif_url', v_url_b_only, 'anim_url', null));
     if v_has_txt then
-      insert into public.panel_texts
-        select * from jsonb_populate_record(null::public.panel_texts, (select to_jsonb(t) from public.panel_texts t limit 1)
-                                             || jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pa));
+      perform pg_temp.cx_ins('panel_texts', jsonb_build_object('id', gen_random_uuid(), 'panel_id', v_pa));
     end if;
     if v_has_bib then
-      insert into public.biblioteca
-        select * from jsonb_populate_record(null::public.biblioteca, (select to_jsonb(b) from public.biblioteca b limit 1)
-                                             || jsonb_build_object('id', gen_random_uuid(), 'author_id', v_a, 'folder_id', v_wa::text || '::cx', 'anim_url', null));
+      perform pg_temp.cx_ins('biblioteca', jsonb_build_object('id', gen_random_uuid()::text, 'author_id', v_a, 'folder_id', v_wa::text || '::cx', 'anim_url', null));
     end if;
+
+    -- Identidad, sesión y clave de renovación de la cuenta A (como una cuenta real): deben caer con ella. Si esta base las guarda de otra forma, se salta.
+    begin
+      insert into auth.identities (provider_id, user_id, identity_data, provider)
+        values (v_a::text, v_a, jsonb_build_object('sub', v_a::text, 'email', 'cx-prueba-a@invalid.example'), 'email');
+      insert into auth.sessions (id, user_id) values (v_sa, v_a);
+      insert into auth.refresh_tokens (token, user_id, revoked, session_id) values ('cx-prueba-' || v_a::text, v_a::text, false, v_sa);
+      v_has_auth := true;
+    exception when others then
+      v_has_auth := false;
+    end;
 
     -- Cuota concedida de la cuenta A (si existe la tabla de la v42.85): debe caer en cascada con su perfil
     if to_regclass('public.storage_quotas') is not null then
@@ -159,7 +168,13 @@ begin
       execute 'select count(*) from public.storage_quotas where user_id = $1' into v_cq using v_a;
       v_c1 := v_c1 + v_cq;
     end if;
-    v_rows := pg_temp.cx_add(v_rows, 8, 'de la cuenta A no queda nada (perfil, usuario de acceso, obra, hoja, capas, biblioteca, cuota concedida)',
+    if v_has_auth then
+      select (select count(*) from auth.identities where user_id = v_a) + (select count(*) from auth.sessions where user_id = v_a)
+           + (select count(*) from auth.refresh_tokens where session_id = v_sa) into v_ca;
+      v_c1 := v_c1 + v_ca;
+    end if;
+    v_rows := pg_temp.cx_add(v_rows, 8, 'de la cuenta A no queda nada (perfil, usuario de acceso, obra, hoja, capas, biblioteca, cuota concedida'
+                                         || case when v_has_auth then ', identidad, sesión y clave de renovación' else '' end || ')',
       case when v_c1 = 0 then 'ok' else 'NO → quedan ' || v_c1 end);
     -- …y la cuenta B sigue entera
     select (select count(*) from public.authors where id = v_b) + (select count(*) from auth.users where id = v_b)
@@ -214,7 +229,8 @@ begin
 
   -- Comprobar que de verdad se deshizo todo
   select (select count(*) from public.authors where id in (v_a, v_b)) + (select count(*) from auth.users where id in (v_a, v_b))
-       + (select count(*) from public.works where id in (v_wa, v_wb)) into v_c4;
+       + (select count(*) from public.works where id in (v_wa, v_wb))
+       + (select count(*) from auth.identities where user_id in (v_a, v_b)) + (select count(*) from auth.sessions where user_id in (v_a, v_b)) into v_c4;
   v_rows := pg_temp.cx_add(v_rows, 14, 'al terminar no queda ninguna cuenta ni obra de juguete', case when v_c4 = 0 then 'ok' else 'NO → quedan ' || v_c4 end);
 
   return query select (x ->> 'n')::int, x ->> 'c', x ->> 'r' from jsonb_array_elements(v_rows) x order by 1;

@@ -859,7 +859,16 @@ const SupabaseClient = (() => {
   const _xrUrl    = sha => `${WORKER}/blobs/${sha}`;
   let _xrActive = 0;
   const _xrWait  = [];
-  const _xrKnown = new Set();        // hashes que ya sabemos que están en R2 (esta sesión): no se vuelve a preguntar por ellos
+  // v42.88: lo que esta sesión sabe que hay en R2 caduca (1 hora). La limpieza de huérfanos (panel de administración) borra de R2 los archivos que llevan
+  // 7 días sin citar ninguna obra; una pestaña abierta durante días no puede seguir creyendo que un archivo está en R2 y citarlo sin preguntar.
+  const _XR_KNOWN_MS = 3600000;
+  const _xrKnown = new Map();        // huella → cuándo se vio en R2 (esta sesión): dentro de la hora no se vuelve a preguntar por ella
+  function _xrIsKnown(sha) {
+    const t = _xrKnown.get(sha);
+    if (t === undefined) return false;
+    if (Date.now() - t > _XR_KNOWN_MS) { _xrKnown.delete(sha); return false; }
+    return true;
+  }
   const _xrMeta  = new WeakMap();    // fila → { text, sha, len, done }: la fila lleva la referencia; aquí queda el texto hasta subirlo
   let _xrSt = null;                  // contadores de la subida en curso (los enseña el 🩺 del editor)
 
@@ -952,7 +961,7 @@ const SupabaseClient = (() => {
   // Se asegura de que el archivo esté en R2: 'known' (ya visto en esta sesión), 'have' (R2 ya lo tenía) o 'put' (subido ahora).
   // v42.49: con el cortacircuitos abierto lanza al instante (_xrBrk) y cada intento fallido lo acerca a abrirse (ver «CORTACIRCUITOS»).
   async function _xrEnsure(sha, text, fresh) {
-    if (!fresh && _xrKnown.has(sha)) return 'known';       // fresh (v42.50, restaurar): sin fiarse de la memoria de esta sesión; se pregunta a R2
+    if (!fresh && _xrIsKnown(sha)) return 'known';       // fresh (v42.50, restaurar): sin fiarse de la memoria de esta sesión; se pregunta a R2
     if (_xrBrkOpen()) throw _xrPaused();
     await _xrAcquire();
     try {
@@ -966,12 +975,12 @@ const SupabaseClient = (() => {
           if (window._authTryRefresh) await window._authTryRefresh();
           if (n === 1) {                                     // ¿ya está? (los archivos son inmutables: si existe, es ese contenido)
             const h = await _xrFetch('HEAD blob', _xrUrl(sha), { method: 'HEAD' }, 0, 20000);
-            if (h.status === 200) { _xrKnown.add(sha); return 'have'; }
+            if (h.status === 200) { _xrKnown.set(sha, Date.now()); return 'have'; }
           }                                                  // 404 o cualquier otra cosa: se intenta subir
           const r = await _xrFetch('PUT blob', _xrUrl(sha), {
             method: 'PUT', headers: { ..._hdrsWorker(), 'Content-Type': 'text/plain; charset=utf-8' }, body: u8,
           }, u8.length, putMs);
-          if (r.status === 201 || r.status === 200) { _xrKnown.add(sha); _xrBrkOk(); return r.status === 201 ? 'put' : 'have'; }
+          if (r.status === 201 || r.status === 200) { _xrKnown.set(sha, Date.now()); _xrBrkOk(); return r.status === 201 ? 'put' : 'have'; }
           if (r.status === 507) throw Object.assign(await _sbQuotaFrom(r), { _xrFatal: true });   // v42.85: cuota superada — no se reintenta, no cuenta para el cortacircuitos y NO cae a la base (ver _xrFlushRows)
           let why = ''; try { why = (await r.text()).slice(0, 120); } catch (_) {}
           lastErr = new Error('R2 ' + r.status + (why ? ' ' + why : ''));
@@ -3549,6 +3558,29 @@ continue;
     if (!r.ok || !j) throw new Error((j && (j.error || j.message)) || ('HTTP ' + r.status));
     return j;
   }
+  // v42.88 — LIMPIEZA DE HUÉRFANOS (Worker: «Archivos huérfanos de R2»; solo «admin»).
+  //   GET  /admin/orphans → {ok, graceDays, last, tracked, oldest}: lo último que se encontró (no recorre el bucket).
+  //   POST /admin/orphans {mode:'scan'|'delete', confirm, force, cursor} → una tanda; el panel repite con «next» hasta que done sea true.
+  // Si falla, el error lleva e.code (busy, sql_missing, forbidden, db_error, bad_refs, no_works, too_many_orphans, storage_failed, unauthorized,
+  // not_admin, old_worker, cpu_limit, http_NNN…), e.body (la respuesta del Worker, si era JSON) y e.status.
+  async function _orphansCall(method, payload) {
+    if (window._authTryRefresh) await window._authTryRefresh();
+    const init = { method, headers: _hdrsWorker(), cache: 'no-store' };
+    if (payload) { init.headers = { ...init.headers, 'Content-Type': 'application/json' }; init.body = JSON.stringify(payload); }
+    const r = await fetch(`${WORKER}/admin/orphans`, init);
+    let txt = '', j = null; try { txt = await r.text(); j = JSON.parse(txt); } catch (_) {}
+    if (r.ok && j && j.ok) return j;
+    let code = 'http_' + r.status;
+    if (j && j.ok === false && j.error) code = String(j.error);                              // lo que dice este Worker (503 sql_missing, 409 busy…)
+    else if (r.status === 401) code = 'unauthorized';
+    else if (r.status === 403) code = 'not_admin';
+    else if (r.status === 400 && j && j.error === 'Ruta no permitida') code = 'old_worker';   // el Worker anterior no conoce esta ruta
+    else if (!j && /1102|resource limits|exceeded/i.test(txt)) code = 'cpu_limit';            // Cloudflare cortó la petición por gastar demasiada CPU (plan Free: 10 ms)
+    throw Object.assign(new Error(code), { code, status: r.status, body: j, detail: j ? '' : txt.slice(0, 120) });
+  }
+  const _orphansStatus = () => _orphansCall('GET');
+  // mode 'scan' (solo marca y cuenta) o 'delete' (además borra lo que ya cumplió el plazo y se vuelve a comprobar); o = {cursor, force}
+  const _orphansStep = (mode, o) => _orphansCall('POST', { mode, cursor: (o && o.cursor) || null, confirm: mode === 'delete' ? true : undefined, force: o && o.force ? true : undefined });
   // Vuelve a sumar los archivos de cada cuenta recorriendo el bucket (solo «admin»). Devuelve la respuesta del Worker.
   async function _quotaAdminRecount() {
     if (window._authTryRefresh) await window._authTryRefresh();
@@ -3568,5 +3600,7 @@ continue;
       // v42.85 — cuota de almacenamiento online por cuenta
       quotaMine: _quotaMine, quotaAdminLoad: _quotaAdminLoad, quotaAdminSet: _quotaAdminSet, quotaAdminRecount: _quotaAdminRecount,
       // v42.86 — freno global del bucket (medir ahora y bloqueo manual de subidas)
-      quotaAdminMeasure: _quotaAdminMeasure, quotaAdminBrake: _quotaAdminBrake };
+      quotaAdminMeasure: _quotaAdminMeasure, quotaAdminBrake: _quotaAdminBrake,
+      // v42.88 — archivos huérfanos de R2 (buscar y borrar los que ya no usa nadie)
+      orphansStatus: _orphansStatus, orphansStep: _orphansStep };
 })();

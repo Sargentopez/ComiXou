@@ -18,6 +18,11 @@
    botones: «Medir ahora» (hace la medición en el momento; un bucket grande se mide en varias tandas y el panel las encadena) y «Bloquear subidas» /
    «Quitar bloqueo» (el interruptor manual: para todas las cuentas a la vez, también las administradoras). Pasado el tope el Worker responde 507
    reason:'global' a cualquier subida que haga crecer el bucket (js/quota.js enseña «subidas en pausa»).
+
+   v42.88 — ARCHIVOS HUÉRFANOS: debajo del freno, una sección que busca en R2 los archivos que ya no cita nadie (capas pesadas «blobs/», GIF,
+   animaciones y portadas) y borra los que llevan al menos 7 días seguidos sin usarse. «Buscar huérfanos» solo marca y cuenta; «Borrar los que ya
+   toca» pide confirmación y, al terminar, recalcula el uso de cada cuenta. Todo el trabajo y todas las comprobaciones están en el Worker
+   (POST /admin/orphans) y en la función SQL admin_referenced_files(); esta parte solo lo pide por tandas y enseña lo que se encuentra.
    ============================================================ */
 const AdminQuota = (() => {
   'use strict';
@@ -157,6 +162,180 @@ const AdminQuota = (() => {
     } finally { btn.disabled = false; pintarBucket(); }
   }
 
+  // ── Archivos huérfanos de R2 (v42.88) ──
+  const OR = { ui: null, busy: false, status: null, err: null, conf: null };
+  const ORPH_PREFIXES = ['anims/', 'gifs/', 'covers/', 'blobs/'];
+  const isoDeSeg = (s) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOString() : '');
+  const diasTxt = (d) => String(Math.round((Number(d) || 0) * 10) / 10);
+
+  // Mensaje para cada código de error del Worker (lo que dice e.code; ver SupabaseClient.orphansStep)
+  function orMsg(e) {
+    const k = { sql_missing: 'adminOrphErrSql', forbidden: 'adminOrphErrForbidden', db_error: 'adminOrphErrDb', bad_refs: 'adminOrphErrDb', no_works: 'adminOrphErrDb',
+      busy: 'adminOrphErrBusy', storage_failed: 'adminOrphErrStorage', old_worker: 'adminOrphErrOldWorker', cpu_limit: 'adminOrphErrCpu',
+      unauthorized: 'adminOrphErrAuth', not_admin: 'adminOrphErrAuth' }[e && e.code];
+    return k ? T(k) : (T('adminOrphErr') + (e && e.message ? e.message : ''));
+  }
+
+  // Lo que ya se puede borrar = lo que cumplió el plazo en la última pasada menos lo que esa misma pasada ya borró
+  function huerfanosListos() {
+    const l = OR.status && OR.status.last;
+    if (!l || !l.ready) return { n: 0, bytes: 0 };
+    const d = l.deleted || { n: 0, bytes: 0 };
+    return { n: Math.max(0, (l.ready.n || 0) - (d.n || 0)), bytes: Math.max(0, (l.ready.bytes || 0) - (d.bytes || 0)) };
+  }
+
+  function pintarHuerfanos() {
+    const ui = OR.ui;
+    if (!ui) return;
+    const st = OR.status, l = st && st.last;
+    ui.info.textContent = T('adminOrphInfo', { days: diasTxt(st ? st.graceDays : 7) });
+    [ui.bScan, ui.bDel, ui.bYes, ui.bNo].forEach(b => { b.disabled = OR.busy; });
+    ui.det.style.display = 'none'; ui.bDel.style.display = 'none';
+    ui.sum.style.color = ''; ui.sum.style.fontWeight = '';
+    ui.bScan.style.display = '';
+    if (OR.err && !st) {                                                            // ni siquiera se pudo preguntar lo último que se encontró
+      ui.sum.textContent = orMsg(OR.err); ui.sum.style.color = '#b26a00'; ui.sum.style.fontWeight = '700';
+      if (OR.err.code === 'old_worker') ui.bScan.style.display = 'none';
+      return;
+    }
+    if (!st) { ui.sum.textContent = '…'; return; }
+    if (!l) { ui.sum.textContent = T('adminOrphNone'); return; }
+    const pend = huerfanosListos(), dl = l.deleted || { n: 0, bytes: 0 };
+    const ago = hace(l.at);
+    const sinUso = Math.max(0, (l.orph ? l.orph.n : 0) - dl.n), sinUsoB = Math.max(0, (l.orph ? l.orph.bytes : 0) - dl.bytes);
+    // Tras un borrado las cifras son las de lo que queda (la pasada contó también lo que luego quitó)
+    const files = Math.max(0, (Number(l.scanned) || 0) - dl.n), size = Math.max(0, (Number(l.bytes) || 0) - dl.bytes);
+    let txt = !sinUso && !dl.n
+      ? T('adminOrphClean', { ago, files, size: fmt(size) })
+      : T('adminOrphLast', { ago, files, size: fmt(size), used: l.ref ? l.ref.n : 0, orph: sinUso, orphSize: fmt(sinUsoB),
+          ready: pend.n, readySize: fmt(pend.bytes), young: l.young ? l.young.n : 0 });
+    if (dl.n) txt += ' ' + T('adminOrphDeleted', { n: dl.n, size: fmt(dl.bytes) });
+    if (l.untracked) txt += ' ' + T('adminOrphUntracked', { n: l.untracked });
+    // ¿cuándo se podrá borrar lo primero? (desde la marca más antigua + el plazo)
+    if (!pend.n && st.tracked && Number(st.oldest) > 0) {
+      const falta = Math.max(0, Number(st.oldest) * 1000 + (Number(st.graceDays) || 0) * 86400000 - Date.now()), min = Math.ceil(falta / 60000);
+      txt += ' ' + T('adminOrphNext', { when: min < 60 ? T('adminOrphInMin', { n: Math.max(1, min) }) : (min < 1440 ? T('adminOrphInH', { n: Math.round(min / 60) }) : T('adminOrphInD', { n: Math.round(min / 1440) })) });
+    }
+    ui.sum.textContent = txt;
+    // detalle: por carpeta y (tras una búsqueda) los mayores. Tras un borrado no se enseña: describiría lo de antes de borrar (se actualiza buscando de nuevo)
+    const lines = [];
+    if (!dl.n) ORPH_PREFIXES.forEach((p) => { const b = l.by && l.by[p]; if (b) lines.push(T('adminOrphBy', { prefix: p, n: b.n, size: fmt(b.bytes), orph: b.orph, orphSize: fmt(b.orphBytes) })); });
+    if (!dl.n && l.mode === 'scan' && l.top && l.top.length) {
+      lines.push('', T('adminOrphTop'));
+      l.top.forEach((x) => lines.push('· ' + x.k + ' · ' + fmt(x.s) + ' · ' + (x.r ? T('adminOrphTopReady') : T('adminOrphTopWait', { ago: hace(isoDeSeg(x.t)) }))));
+    }
+    ui.detBody.textContent = lines.join('\n');
+    ui.det.style.display = lines.length ? '' : 'none';
+    if (pend.n > 0) { ui.bDel.style.display = ''; ui.bDel.textContent = T('adminOrphDelete', { n: pend.n, size: fmt(pend.bytes) }); }
+  }
+
+  async function cargarHuerfanos() {
+    try { OR.status = await SupabaseClient.orphansStatus(); OR.err = null; }
+    catch (e) { console.warn('[admin] huérfanos (estado)', e); OR.status = null; OR.err = e; }
+    pintarHuerfanos();
+  }
+
+  function mostrarConfirm(texto, force) {
+    const ui = OR.ui;
+    if (!ui) return;
+    OR.conf = { force: !!force };
+    ui.confTxt.textContent = texto;
+    ui.bYes.textContent = T(force ? 'adminOrphForce' : 'adminOrphConfirmYes');
+    ui.conf.style.display = 'flex';
+  }
+  function ocultarConfirm() { OR.conf = null; if (OR.ui) OR.ui.conf.style.display = 'none'; }
+
+  // Buscar: solo marca y cuenta (no borra nada). Un bucket grande va en varias tandas: se repite con «next» hasta que el Worker diga done.
+  async function buscarHuerfanos() {
+    if (OR.busy) return;
+    OR.busy = true; ocultarConfirm(); pintarHuerfanos();
+    const txt0 = T('adminOrphScan');
+    try {
+      let j = await SupabaseClient.orphansStep('scan'), v = 0;
+      while (j && !j.done && v++ < 300) {
+        if (OR.ui) OR.ui.bScan.textContent = T('adminOrphScanning', { n: (j.acc && j.acc.scanned) || 0 });
+        j = await SupabaseClient.orphansStep('scan', { cursor: j.next });
+      }
+      if (!j || !j.done || !j.last) throw Object.assign(new Error('incomplete'), { code: 'incomplete' });
+      toast(T('adminOrphScanOk', { orph: j.last.orph.n, ready: j.last.ready.n }));
+    } catch (e) {
+      console.warn('[admin] huérfanos (buscar)', e);
+      toast(orMsg(e), 7000);
+    } finally {
+      OR.busy = false;
+      if (OR.ui) OR.ui.bScan.textContent = txt0;
+      await cargarHuerfanos();
+    }
+  }
+
+  // Borrar lo que ya cumplió el plazo (el Worker lo vuelve a comprobar uno a uno). force = «borrar de todos modos» tras el aviso de demasiados.
+  async function borrarHuerfanos(force) {
+    if (OR.busy) return;
+    OR.busy = true; ocultarConfirm(); pintarHuerfanos();
+    const tot = { n: 0, bytes: 0 };
+    let tooMany = null, err = null;
+    try {
+      let j = await SupabaseClient.orphansStep('delete', { force }), v = 0;
+      for (;;) {
+        if (j && j.deletedNow) { tot.n += Number(j.deletedNow.n) || 0; tot.bytes += Number(j.deletedNow.bytes) || 0; }
+        if (!j || j.done || v++ >= 300) break;
+        if (OR.ui) OR.ui.bDel.textContent = T('adminOrphDeleting', { n: tot.n });
+        j = await SupabaseClient.orphansStep('delete', { cursor: j.next, force });
+      }
+    } catch (e) {
+      if (e && e.code === 'too_many_orphans') tooMany = e.body;
+      else { err = e; console.warn('[admin] huérfanos (borrar)', e); }
+    }
+    if (tot.n > 0) {
+      toast(T('adminOrphDone', { n: tot.n, size: fmt(tot.bytes) }), 5000);
+      // Lo que se borra aquí no pasa por el contador de cada cuenta (lo lleva el Worker al subir y al borrar una a una): se vuelve a sumar
+      try { await SupabaseClient.quotaAdminRecount(); } catch (e) { console.warn('[admin] huérfanos (recuento)', e); toast(T('adminOrphRecountErr'), 7000); }
+      await cargar();
+    }
+    if (err) toast(orMsg(err), 7000);
+    OR.busy = false;
+    if (OR.ui) OR.ui.bDel.textContent = '';
+    await cargarHuerfanos();
+    if (tooMany && tooMany.acc) {
+      const a = tooMany.acc, pct = Math.round(Math.max(a.scanned ? a.orph.n / a.scanned : 0, a.bytes ? a.orph.bytes / a.bytes : 0) * 100);
+      mostrarConfirm(T('adminOrphTooMany', { orph: a.orph.n, files: a.scanned, pct }), true);
+    }
+  }
+
+  function crearHuerfanos() {
+    const box = el('div', 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--gray-100,#eee);padding-top:8px;');
+    box.id = 'cxOrphBox';
+    box.appendChild(el('p', 'margin:0;font-size:.85rem;font-weight:700;', T('adminOrphTitle')));
+    const info = el('p', 'margin:0;font-size:.76rem;line-height:1.4;color:var(--gray-500,#666);');
+    const sum = el('p', 'margin:0;font-size:.82rem;line-height:1.4;'); sum.id = 'cxOrphSum';
+    const det = el('details', 'font-size:.76rem;line-height:1.4;display:none;');
+    det.appendChild(el('summary', 'cursor:pointer;font-weight:700;', T('adminOrphDetails')));
+    const detBody = el('div', 'white-space:pre-wrap;word-break:break-all;margin-top:4px;');
+    det.appendChild(detBody);
+    const row = el('div', 'display:flex;gap:8px;flex-wrap:wrap;');
+    const bScan = el('button', null, T('adminOrphScan')); bScan.className = 'admin-btn admin-btn-ok'; bScan.type = 'button'; bScan.id = 'cxOrphScan';
+    const bDel = el('button', null, ''); bDel.className = 'admin-btn admin-btn-del'; bDel.type = 'button'; bDel.id = 'cxOrphDel'; bDel.style.display = 'none';
+    row.append(bScan, bDel);
+    const conf = el('div', 'display:none;flex-direction:column;gap:8px;border:2px solid #c62828;border-radius:10px;padding:10px;'); conf.id = 'cxOrphConf';
+    const confTxt = el('p', 'margin:0;font-size:.82rem;line-height:1.4;font-weight:700;');
+    const confRow = el('div', 'display:flex;gap:8px;flex-wrap:wrap;');
+    const bYes = el('button', null, T('adminOrphConfirmYes')); bYes.className = 'admin-btn admin-btn-del'; bYes.type = 'button'; bYes.id = 'cxOrphYes';
+    const bNo = el('button', null, T('cancel')); bNo.className = 'admin-btn'; bNo.type = 'button'; bNo.id = 'cxOrphNo';
+    confRow.append(bYes, bNo);
+    conf.append(confTxt, confRow);
+    box.append(info, sum, det, row, conf);
+    bScan.addEventListener('click', buscarHuerfanos);
+    bDel.addEventListener('click', () => {
+      const pend = huerfanosListos(), st = OR.status;
+      if (!pend.n || OR.busy) return;
+      mostrarConfirm(T('adminOrphConfirm', { n: pend.n, size: fmt(pend.bytes), days: diasTxt(st ? st.graceDays : 7) }), false);
+    });
+    bYes.addEventListener('click', () => { const f = !!(OR.conf && OR.conf.force); borrarHuerfanos(f); });
+    bNo.addEventListener('click', ocultarConfirm);
+    OR.ui = { box, info, sum, det, detBody, bScan, bDel, conf, confTxt, bYes, bNo };
+    return box;
+  }
+
   // ── Ventana «Cuota de …» ──
   function cerrar() { const o = document.getElementById(OV_ID); if (o) o.remove(); document.removeEventListener('keydown', alTeclear, true); }
   function alTeclear(ev) { if (ev.key === 'Escape') { ev.stopPropagation(); cerrar(); } }
@@ -271,6 +450,7 @@ const AdminQuota = (() => {
     bkRow.append(bMed, bBrake);
     bkBox.append(bkLine, bkState, bkStale, bkRow);
     barra.appendChild(bkBox);
+    barra.appendChild(crearHuerfanos());                                           // v42.88: archivos huérfanos de R2
     S.bk = { box: bkBox, line: bkLine, state: bkState, stale: bkStale, row: bkRow, btnMed: bMed, btnBrake: bBrake };
     panel.insertBefore(barra, panel.firstChild);
     users.forEach(u => {
@@ -292,6 +472,7 @@ const AdminQuota = (() => {
       }
     });
     cargar();
+    cargarHuerfanos();
   }
 
   return { attach, esPrincipal };
