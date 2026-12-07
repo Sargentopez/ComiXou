@@ -27,7 +27,7 @@
  *     https://trix-editor.org/  ·  https://github.com/basecamp/trix
  */
 /* ComXow Service Worker — SPA */
-const CACHE = 'comxow-v42-88';
+const CACHE = 'comxow-v42-89';
 
 // Solo cacheamos assets estáticos que no cambian con cada versión (imágenes)
 // v40.54: la hoja de fuentes se llama «typefaces» (antes usaba el nombre genérico «fonts» + «.css»).
@@ -41,7 +41,11 @@ const STATIC_ASSETS = [
   './logo.svg',
   './og-card.png',
   './loading-icon.png?v=36.42',
-  './intro-anim.png?v=36.42',
+  // v42.89: la animación de bienvenida pasó de intro-anim.png (APNG, 1.074 KB) a intro-anim.webp (WebP sin pérdida, 620 KB). Va SIN «?v=»
+  // y con la misma URL que usa index.html: así el precaché sí casa con la petición de la página (cache-first, sin red en cada arranque, también
+  // sin conexión) y no hay que acordarse de tocarla en cada versión (con «?v=42.xx» no casaba nunca: el número se actualizaba solo en index.html).
+  // Si algún día cambia la imagen, cambiarle el nombre. NO quitar el fichero de la lista sin quitarlo de index.html: c.addAll falla si una URL da 404.
+  './intro-anim.webp',
   // Fuentes WOFF2 autoalojadas — precacheadas para funcionar offline/sin conexión
   './fonts/Bangers-Regular.woff2',
   './fonts/BebasNeue-Regular.woff2',
@@ -97,15 +101,24 @@ self.addEventListener('fetch', e => {
   // HTML, JS, CSS y textos legales editables (legal/*.md): network-first
   // siempre — nunca servir versión antigua. Los .md viven en legal/ y Alberto
   // los edita directamente sin pasar por el proceso de versión de la app.
-  // cache:'no-store' es imprescindible aquí: sin él, fetch() puede seguir
-  // resolviéndose contra la caché HTTP normal del navegador (la que respeta
-  // Cache-Control del servidor) sin llegar a tocar la red — GitHub Pages
-  // sirve los ficheros con cabeceras de caché de varios minutos, así que
-  // justo después de subir una versión nueva el navegador podía seguir
-  // devolviendo la copia vieja aunque este código "pidiera red siempre".
+  // El parámetro cache de este fetch() es imprescindible: con el valor por
+  // defecto, fetch() puede seguir resolviéndose contra la caché HTTP normal
+  // del navegador (la que respeta Cache-Control del servidor) sin llegar a
+  // tocar la red — GitHub Pages sirve los ficheros con cabeceras de caché de
+  // varios minutos (max-age=600), así que justo después de subir una versión
+  // nueva el navegador podía seguir devolviendo la copia vieja aunque este
+  // código "pidiera red siempre".
+  // v42.89: 'no-cache' en lugar de 'no-store'. Los dos evitan lo anterior
+  // (ninguno usa la copia de la caché HTTP sin preguntar al servidor), pero
+  // 'no-store' además se salta la caché por completo, y cada arranque volvía
+  // a descargar TODO el JS/CSS (~1,7 MB) aunque no hubiera cambiado nada.
+  // 'no-cache' REVALIDA: envía If-None-Match con el ETag que ya tiene; si el
+  // fichero no ha cambiado el servidor contesta 304 (sin cuerpo) y se usa la
+  // copia guardada; si ha cambiado, llega entero y se usa el nuevo. Medido en
+  // local con un servidor con ETag + max-age=600 (como GitHub Pages).
   if (url.match(/\.(html|js|css|md)(\?|$)/) || e.request.mode === 'navigate') {
     e.respondWith(
-      fetch(e.request, { cache: 'no-store' })
+      fetch(e.request, { cache: 'no-cache' })
         .then(r => {
           if (r.ok) {
             const clone = r.clone();

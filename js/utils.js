@@ -408,6 +408,8 @@ const _CREDITS_LIBS = [
   { name: 'gifuct-js',          descKey: 'credits_gifuctDesc', metaKey: 'credits_gifuctMeta', url: 'https://github.com/matt-way/gifuct-js' },
   { name: 'js-binary-schema-parser', descKey: 'credits_jbspDesc', metaKey: 'credits_jbspMeta', url: 'https://github.com/matt-way/jsBinarySchemaParser' },
   { name: 'jsgif',               descKey: 'credits_jsgifDesc',  metaKey: 'credits_jsgifMeta',  url: 'https://github.com/shachaf/jsgif' },
+  // v42.89 — mp4-muxer (exportación a vídeo): se cargaba del CDN y no constaba; ahora va en js/mp4-muxer.js y consta aquí y en la cabecera de index.html / editor.js.
+  { name: 'mp4-muxer',          descKey: 'credits_mp4muxerDesc', metaKey: 'credits_mp4muxerMeta', url: 'https://github.com/Vanilagy/mp4-muxer' },
   // Tipografías autoalojadas (fonts/typefaces.css lleva el aviso de copyright de cada familia)
   { nameKey: 'credits_fontsName', descKey: 'credits_fontsDesc', metaKey: 'credits_fontsMeta', url: 'https://fonts.google.com/' }
 ];

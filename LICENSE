@@ -72,6 +72,12 @@ por los términos anteriores:
     Licencia: MIT
     https://github.com/shachaf/jsgif
 
+- mp4-muxer (escritor de ficheros MP4, para exportar la animación a vídeo;
+  alojado sin modificar en js/mp4-muxer.js)
+    Autor: Vanilagy — Copyright (c) 2023 Vanilagy
+    Licencia: MIT
+    https://github.com/Vanilagy/mp4-muxer
+
 Texto de la licencia MIT, común a las bibliotecas de terceros anteriores que
 la indican (cada una con su propio aviso de copyright):
 

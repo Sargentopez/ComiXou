@@ -41,6 +41,11 @@
  *     Licencia: MIT
  *     https://github.com/shachaf/jsgif
  *
+ * - mp4-muxer (escritor de ficheros MP4; exportación de la animación a vídeo, _gcpDownloadMp4; alojado sin modificar en js/mp4-muxer.js)
+ *     Autor: Vanilagy
+ *     Licencia: MIT
+ *     https://github.com/Vanilagy/mp4-muxer
+ *
  * Técnicas de referencia usadas en este fichero (IMPLEMENTACIÓN PROPIA: no se ha copiado código de estos proyectos):
  *
  * - Trazo a mano suavizado con curvas Bézier cuadráticas por puntos medios (v41.88)
@@ -1651,6 +1656,10 @@ function _edFCL(msg){
   catch(_e) {}
 }
 function _edFCCanvasInfo(c, ctx){
+  // v42.89 — OK DE DIBUJO LENTO: esta función solo alimenta mensajes de _edFCL(), pero se EVALÚA siempre (es argumento de la llamada, aunque
+  // _edFCL no registre nada): cada OK recorría con getImageData unos 10-30 lienzos de 2700×2340 (25 MB cada uno) para construir un texto que
+  // se tiraba. Medido: ~64 % de lo que tardaba el OK. Sin diagnóstico activado devuelve '' sin tocar el lienzo (todos los usos son de log).
+  if (!_edDgOn()) return '';
   if (!c) return 'sin canvas';
   try {
     const d = (ctx || c.getContext('2d')).getImageData(0, 0, c.width, c.height).data;
@@ -1837,7 +1846,7 @@ function _edTmpComposite() {
   // exactamente el mecanismo de "relleno/acuarela que desaparece tras OK" —
   // guardar el log de esta sesión aunque Alberto no lo note ahora mismo.
   for (const [_lbl, _realLa, _tmpLa] of [['bucket', fl, _edTmp.bucket], ['watercolor', wcL, _edTmp.watercolor], ['pencil', pencilL, _edTmp.pencil]]) {
-    if (!_realLa && _tmpLa?._canvas && _edFCOpaqueCount(_tmpLa._canvas, _tmpLa._ctx) > 0) {
+    if (_edDgOn() && !_realLa && _tmpLa?._canvas && _edFCOpaqueCount(_tmpLa._canvas, _tmpLa._ctx) > 0) {   // v42.89: solo con diagnóstico (el recuento es getImageData de 25 MB)
       _edFCL('*** INCIDENTE: ' + _lbl + ' tenía contenido en _edTmp pero su capa real NO se encontró — se va a perder al congelar ***');
       _edFCFlagIncident('_edTmpComposite: ' + _lbl + ' con contenido sin capa real vinculada');
     }
@@ -27294,7 +27303,7 @@ function _edFreezeDrawLayer(){
     // al bbox union salió vacío — el contenido existía y se perdió AQUÍ, en
     // el paso de recorte/posicionamiento (coords _uX0/_uY0/_uW/_uH mal
     // calculadas respecto a donde está realmente el contenido de esta capa).
-    if (!_hasPixels && !la._preEditCanvas && _edFCOpaqueCount(la._canvas, la._ctx) > 0) {
+    if (_edDgOn() && !_hasPixels && !la._preEditCanvas && _edFCOpaqueCount(la._canvas, la._ctx) > 0) {   // v42.89: solo con diagnóstico
       _edFCL('*** INCIDENTE: ' + _laLabel + ' tenía contenido en la capa real ANTES de recortar, pero el recorte al bbox union salió vacío ***');
       _edFCFlagIncident('_cropGroupLayer(' + _laLabel + '): contenido perdido en el recorte al bbox union');
     }
