@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v42.92</footer>
+    <footer class="app-version">v42.93</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -1152,6 +1152,7 @@ Router.register('editor', {
           <div class="sc-row"><span class="sc-desc" data-i18n="sc_copyObj">Copiar objeto/grupo seleccionado</span><span class="sc-keys"><kbd>Ctrl</kbd><kbd>C</kbd></span></div>
           <div class="sc-row"><span class="sc-desc" data-i18n="ed_paste">Pegar</span><span class="sc-keys"><kbd>Ctrl</kbd><kbd>V</kbd></span></div>
           <div class="sc-row"><span class="sc-desc" data-i18n="sc_deleteObj">Eliminar objeto seleccionado</span><span class="sc-keys"><kbd data-i18n="sc_del">Supr</kbd><kbd>/</kbd><kbd data-i18n="sc_backspace">Retroceso</kbd></span></div>
+          <div class="sc-row"><span class="sc-desc" data-i18n="sc_deleteNodes">Eliminar los nodos seleccionados (con NODOS activado)</span><span class="sc-keys"><kbd data-i18n="sc_del">Supr</kbd><kbd>/</kbd><kbd data-i18n="sc_backspace">Retroceso</kbd></span></div>
           <div class="sc-row"><span class="sc-desc" data-i18n="sc_cancelSelClose">Cancelar selección / cerrar panel</span><span class="sc-keys"><kbd>Esc</kbd></span></div>
           <div class="sc-row"><span class="sc-desc" data-i18n="sc_confirmClose">Confirmar / cerrar panel (OK)</span><span class="sc-keys"><kbd>Enter</kbd></span></div>
 

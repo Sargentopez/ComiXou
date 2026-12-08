@@ -12090,7 +12090,8 @@ function _edSetupPageJumpBar() {
   });
   // Que las flechas del teclado muevan el slider (su comportamiento nativo)
   // y no, además, disparen atajos globales del editor.
-  slider.addEventListener('keydown', e => e.stopPropagation());
+  // v42.93: Ctrl+Z / Ctrl+Y (y Ctrl+Mayús+Z) SÍ llegan al editor (deshacer/rehacer): no mueven nada en un deslizador.
+  slider.addEventListener('keydown', _edKeyStopExceptUndo);
 }
 
 // Regenera solo el thumb de la hoja actual en el nav (sin reconstruir todo el nav)
@@ -20585,6 +20586,59 @@ function _edShapeUpdateUndoRedoBtns(){
   if(bu) bu.style.opacity = canUndo ? '1' : '0.3';
   if(br) br.style.opacity = canRedo ? '1' : '0.3';
   _esbCtxUpdate();   // v42.64: deshacer/rehacer hace aparecer o desaparecer objetos (NODOS, opacidad…)
+}
+
+// ── v42.93 — UN SOLO SITIO decide a qué historial van Ctrl+Z / Ctrl+Y (teclado) y los botones ↶/↷ de la barra superior ──────────
+// Alberto: «quiero que control+z se use para deshacer en todos los historiales y control+y para rehacer».
+// El editor tiene varios historiales INDEPENDIENTES (no se tocan: solo se decide a cuál va cada atajo):
+//   · editor de animaciones (GCP) → _gcpUndo / _gcpRedo
+//   · recorte poligonal           → _edCropUndoHistory / _edCropRedoHistory
+//   · dibujo a mano               → edDrawUndo / edDrawRedo   (pincel, borrador, relleno y «borrar color»)
+//   · sesión vectorial            → edShapeUndo / edShapeRedo
+//   · general de la hoja          → edUndo / edRedo
+// (el editor de textos usa el de Trix, nativo, que ya responde a Ctrl+Z / Ctrl+Y.)
+// Antes el teclado y los botones tenían cada uno su copia del reparto y las dos ignoraban el recorte y la herramienta «borrar color»:
+// iban al historial general, que con el recorte abierto reconstruye la hoja por detrás del recorte.
+function _edHistoryTarget(){
+  if(window._gcpActive) return 'gcp';
+  if(_edCropMode) return 'crop';
+  if(['draw','eraser','fill','color-erase'].includes(edActiveTool) || _edDrawModeActive()) return 'draw';
+  if(_edVecSessionOpen()) return 'vec';   // v41.80: con la sesión vectorial abierta, SIEMPRE su historial propio, nunca el global
+  return 'general';
+}
+function _edHistoryAction(kind){   // kind: 'undo' | 'redo'
+  const undo = kind !== 'redo';
+  switch(_edHistoryTarget()){
+    case 'gcp': if(undo) _gcpUndo(); else _gcpRedo(); break;
+    case 'crop':
+      // El recorte libre tiene historial propio (los ↶/↷ de su panel); rectángulo y elipse no (solo tiradores): ahí no hay nada que deshacer,
+      // y NUNCA se pasa al general mientras el recorte está abierto.
+      if(_edCropShapeType === 'free' && (undo ? _edCropHistIdx > 0 : _edCropHistIdx < _edCropHistory.length - 1)){
+        if(undo) _edCropUndoHistory(); else _edCropRedoHistory();
+      } else edToast(I18n.t(undo ? 'ed_nothingToUndo' : 'ed_nothingToRedo'));
+      break;
+    case 'draw': if(undo) edDrawUndo(); else edDrawRedo(); break;
+    case 'vec':  if(undo) edShapeUndo(); else edShapeRedo(); break;
+    default:     if(undo) edUndo(); else edRedo();
+  }
+}
+// ¿El foco está en un control que NO es de texto (deslizador, casilla, color, selector, botón…)? Ahí Ctrl+Z / Ctrl+Y no tienen ningún
+// deshacer nativo que respetar: han de llegar al historial. Antes los tragaba el guard de «input con foco» (salvo con el dibujo a mano):
+// tras mover un deslizador del panel, el atajo no hacía nada hasta pulsar en otro sitio.
+function _edFocusIsNonTextControl(){
+  const a = document.activeElement; if(!a) return false;
+  const t = (a.tagName || '').toLowerCase();
+  if(t === 'select') return true;
+  if(t !== 'input') return false;
+  return ['range','checkbox','radio','color','button','submit','reset','image','file'].includes((a.type || '').toLowerCase());
+}
+
+// Para los deslizadores de «ir a hoja» / «ir a fotograma»: sus teclas (flechas, Inicio/Fin, Re Pág/Av Pág…) no deben disparar además atajos
+// globales del editor, así que se corta la propagación; salvo Ctrl+Z / Ctrl+Y / Ctrl+Mayús+Z, que son deshacer/rehacer y no mueven nada ahí.
+function _edKeyStopExceptUndo(e){
+  const k = (e.key || '').toLowerCase();
+  if((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) return;
+  e.stopPropagation();
 }
 
 // ── v41.89 — HISTORIAL LOCAL DEL DIBUJO POR BALDOSAS ─────────────────────────────────────────────────────────────────────
@@ -33714,6 +33768,68 @@ function _vsNodeApplyRadius(la, v){
   });
 }
 
+/* ── v42.93 · Supr / Retroceso con NODOS: eliminar de golpe todos los nodos seleccionados ─────────────────────────────────────────
+   Alberto: «ya pueden seleccionarse varios nodos, quiero que también puedan eliminarse todos juntos en PC con la tecla Supr».
+   Es lo estándar de los editores vectoriales (Figma, Illustrator, Inkscape: Supr o Retroceso en edición de nodos quitan los vértices
+   seleccionados, no el objeto). Reglas:
+   · Actúa sobre la selección de nodos vigente: el conjunto (de uno o de VARIOS objetos de la sesión) o el nodo suelto del objeto
+     seleccionado. Sin nodos seleccionados, Supr sigue borrando el objeto, como siempre.
+   · UN solo paso de historial: deshacer devuelve todos los nodos a la vez, rehacer los quita a la vez.
+   · Todo o nada: si algún contorno se quedara con 1 solo nodo, o un objeto sin ningún contorno de ≥ 2 nodos, no se borra NADA y sale el
+     mismo aviso «Mínimo 2 vértices» que ya da el doble toque. Un contorno (p. ej. un hueco de un objeto unido) con TODOS sus nodos
+     seleccionados se elimina entero si el objeto conserva otro contorno válido.
+   · La curvatura (cornerRadii) y las selecciones viajan con SU nodo (_edLineEditNodes), igual que al borrar un nodo suelto. */
+// Selección de nodos borrable: [{la, idxs}] de objetos 'line' con NODOS activo dentro de una sesión vectorial, o [] (sin efectos).
+function _vsNodesDeleteEntries(){
+  if(!_edVecSessionOpen() || !_edCurveModeActive()) return [];
+  return _vsNodeSelEntries().filter(en => en.la && en.la.type === 'line' && Array.isArray(en.la.points) && en.idxs.some(i => en.la.points[i]));
+}
+// Qué quedaría de cada objeto: [{la, drop:Set<índice>}], o null si algún contorno se quedaría con 1 nodo o un objeto sin contorno válido.
+function _vsNodesDeletePlan(entries){
+  const plans = [];
+  for(const en of entries){
+    const pts = en.la.points;
+    const drop = new Set(en.idxs.filter(i => pts[i]));
+    if(!drop.size) continue;
+    const runs = []; let cur = null;                 // contornos = tramos de nodos entre los null
+    pts.forEach((p, i) => { if(p){ if(!cur){ cur = []; runs.push(cur); } cur.push(i); } else cur = null; });
+    let valid = 0;
+    for(const r of runs){
+      const left = r.filter(i => !drop.has(i)).length;
+      if(left === 1 && r.length > 1) return null;   // quedaría un nodo suelto (un contorno que ya era de 1 nodo no se juzga)
+      if(left >= 2) valid++;
+    }
+    if(!valid) return null;                          // el objeto se quedaría sin ningún contorno
+    plans.push({ la: en.la, drop });
+  }
+  return plans;
+}
+// true = tecla gestionada (nodos borrados, o rechazo con aviso); false = no hay nodos seleccionados → sigue el camino normal (borrar objeto).
+function _vsNodesDeleteKey(){
+  const entries = _vsNodesDeleteEntries();
+  if(!entries.length) return false;
+  const main = (edSelectedIdx >= 0 && edSelectedIdx < edLayers.length) ? edLayers[edSelectedIdx] : null;   // el objeto seleccionado (su entrada puede venir vacía si los nodos son de otros)
+  if(main && main.locked){ _edShowLockIcon(main); return true; }   // igual que edDeleteSelected con un objeto bloqueado
+  const plans = _vsNodesDeletePlan(entries);
+  if(!plans){ edToast(I18n.t('ed_minTwoVertices')); return true; }
+  if(!plans.length) return false;
+  _edShapePushHistory();   // el estado de antes, por si queda un gesto sin apuntar (no duplica pasos idénticos)
+  plans.forEach(({ la, drop }) => {
+    _edLineEditNodes(la, () => {
+      la.points = la.points.filter((p, i) => !drop.has(i));
+      // separadores null: ni al principio, ni al final, ni seguidos (un contorno entero eliminado deja dos null contiguos)
+      while(la.points.length > 0 && la.points[0] === null) la.points.shift();
+      while(la.points.length > 0 && la.points[la.points.length - 1] === null) la.points.pop();
+      la.points = la.points.filter((p, j, a) => p !== null || (j > 0 && a[j - 1] !== null));
+    });
+    la._updateBbox();   // DESPUÉS de _edLineEditNodes (recentra y puede recrear los objetos-punto)
+  });
+  _vsNodeSel = null; window._edCurveVertIdx = -1; window._edCurveLastTapTime = 0;   // sin nodos seleccionados tras borrar (como el borrado suelto)
+  _edShapePushHistory();
+  edRedraw();
+  return true;
+}
+
 /* ── v42.62 · NODOS sobre TODOS los objetos de la sesión ───────────────────────────────────────────────────────────────────────────
    Alberto: «Actualmente al activar nodos se visualizan los nodos del objeto seleccionado dentro de la sesión, debe verse y poder
    modificarse los nodos de todos los objetos de la sesión».
@@ -43573,16 +43689,9 @@ function EditorView_init(){
   }
 
   // ── MINIMIZAR ──
-  $('edUndoBtn')?.addEventListener('click', () => {
-    if(['draw','eraser','fill'].includes(edActiveTool)) edDrawUndo();
-    else if(_edVecSessionOpen()) edShapeUndo(); // v41.80: sesión vectorial abierta → su historial propio, nunca el global
-    else edUndo();
-  });
-  $('edRedoBtn')?.addEventListener('click', () => {
-    if(['draw','eraser','fill'].includes(edActiveTool)) edDrawRedo();
-    else if(_edVecSessionOpen()) edShapeRedo();
-    else edRedo();
-  });
+  // v42.93: mismo reparto entre historiales que Ctrl+Z / Ctrl+Y (ver _edHistoryTarget); v41.80: con la sesión vectorial abierta, su historial propio
+  $('edUndoBtn')?.addEventListener('click', () => _edHistoryAction('undo'));
+  $('edRedoBtn')?.addEventListener('click', () => _edHistoryAction('redo'));
   $('edMinimizeBtn')?.addEventListener('click',edMinimize);
   _edSetupPageJumpBar(); // NUEVO: barra flotante "ir a hoja" (ver su cabecera)
   _edShapePushHistory();
@@ -43799,8 +43908,15 @@ function EditorView_init(){
     // Backspace/Delete al escribir ahí no borraba texto: bajaba hasta el borrado
     // de la capa seleccionada del lienzo (línea de "Delete"/"Backspace" más abajo).
     if(tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable){
-      const isDrawTool = ['draw','eraser','fill'].includes(edActiveTool);
+      const isDrawTool = ['draw','eraser','fill','color-erase'].includes(edActiveTool);   // v42.93: «borrar color» también (su historial es el del dibujo)
       const isUndoRedo = ctrl && (e.key.toLowerCase()==='z' || e.key.toLowerCase()==='y');
+      // v42.93: con el foco en un control que NO es de texto (deslizador, casilla, color, selector…) no hay deshacer nativo que respetar:
+      // Ctrl+Z / Ctrl+Y llegan al historial en TODOS los contextos (antes solo con el dibujo a mano), y Supr / Retroceso borran los nodos
+      // seleccionados (tras mover el deslizador de curvatura el foco se queda en él). Los campos de texto/número y el editor de textos
+      // (Trix) siguen con sus atajos nativos.
+      const _nonText = _edFocusIsNonTextControl();
+      const undoRedoFromControl = isUndoRedo && _nonText;
+      const delNodesFromControl = !ctrl && _nonText && (e.key === 'Delete' || e.key === 'Backspace') && _vsNodesDeleteEntries().length > 0;
       // Ctrl+D (duplicar): el panel de propiedades de un objeto o de un grupo
       // tiene sus propios inputs number/range (rotación, opacidad...) — si el
       // usuario los tocó justo antes de pulsar Ctrl+D, el foco del navegador
@@ -43814,7 +43930,7 @@ function EditorView_init(){
       const isDuplicateFromPanelInput = ctrl && e.key.toLowerCase() === 'd'
         && tag === 'input' && (_activeType === 'number' || _activeType === 'range')
         && (edSelectedIdx >= 0 || (edActiveTool === 'multiselect' && edMultiSel.length > 0));   // v42.24: también con una multiselección
-      if(!((isDrawTool && isUndoRedo) || isDuplicateFromPanelInput)) return;
+      if(!((isDrawTool && isUndoRedo) || undoRedoFromControl || delNodesFromControl || isDuplicateFromPanelInput)) return;
     }
     // Enter: cerrar panel de opciones abierto (OK)
     if(e.key === 'Enter' && !ctrl){
@@ -44104,6 +44220,9 @@ function EditorView_init(){
         if(window._gcpSelIdx >= 0) _gcpDeleteSelected();
         return;
       }
+      // v42.93: con NODOS y nodos seleccionados (uno o varios, de uno o de varios objetos) Supr/Retroceso los elimina de golpe, en un solo
+      // paso de historial; sin nodos seleccionados sigue borrando el objeto, como siempre.
+      if(_vsNodesDeleteKey()) return;
       if(edActiveTool==='multiselect' && edMultiSel.length){
         e.preventDefault();
         const page=edPages[edCurrentPage]; if(!page) return;
@@ -44308,23 +44427,15 @@ function EditorView_init(){
     // ("Control+Z no deshace el último cambio, el botón del historial sí lo
     // hace"): este bloque caía siempre a edUndo()/edRedo() sin comprobar antes
     // si el GCP estaba activo.
-    if(window._gcpActive){
-      if(!e.shiftKey && e.key.toLowerCase() === 'z'){ e.preventDefault(); _gcpUndo(); return; }
-      if(e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z')){ e.preventDefault(); _gcpRedo(); return; }
-    }
-    // v41.80: con una sesión vectorial abierta, Ctrl+Z / Ctrl+Y van SIEMPRE a su historial propio (ver _edVecSessionOpen)
-    const _vecActive = _edVecSessionOpen();
+    // v42.93: el reparto entre los historiales (GCP, recorte, dibujo a mano, sesión vectorial, general) vive en _edHistoryTarget, compartido
+    // con los botones ↶/↷ de la barra superior (antes cada uno tenía su copia).
     if(!e.shiftKey && e.key.toLowerCase() === 'z'){
       e.preventDefault();
-      if(['draw','eraser','fill'].includes(edActiveTool)) edDrawUndo();
-      else if(_vecActive) edShapeUndo();
-      else edUndo();
+      _edHistoryAction('undo');
     }
     else if(e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z')){
       e.preventDefault();
-      if(['draw','eraser','fill'].includes(edActiveTool)) edDrawRedo();
-      else if(_vecActive) edShapeRedo();
-      else edRedo();
+      _edHistoryAction('redo');
     }
   };
   document.addEventListener('keydown', window._edKeyFn);
@@ -50501,7 +50612,7 @@ function _gcpSetupFrameJumpBar() {
     clearTimeout(_gcpFrameJumpAutoCloseTimer);
     _gcpFrameJumpAutoCloseTimer = setTimeout(_gcpFrameJumpCloseBar, 1000);
   });
-  slider.addEventListener('keydown', e => e.stopPropagation());
+  slider.addEventListener('keydown', _edKeyStopExceptUndo);   // v42.93: Ctrl+Z / Ctrl+Y llegan al editor (ver _edKeyStopExceptUndo)
 }
 
 
