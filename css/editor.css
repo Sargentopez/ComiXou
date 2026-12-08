@@ -1421,6 +1421,28 @@ body.ed-scale-tablet .ed-modal-sheet {
 .ed-save-choice-text small  { font-size: .75rem; font-weight: 400; color: var(--gray-500); }
 .ed-save-choice-note { font-family: var(--font-body); font-size: .78rem; line-height: 1.4; color: var(--gray-600); text-align: center; margin: 0 0 14px; }
 
+/* v42.92 (Alberto) — obra por encima del máximo de subida a la nube (60 MB de serie, lo cambia «admin»; ver _edSizeCheck en editor.js).
+   Antes: un banner rojo opaco a 52 px del borde tapaba por completo la barra de menús mientras durase, y con ella todo lo que
+   permite reducir la obra. Ahora el estado es la clase «ed-size-over» de #editorShell y se muestra sin cubrir ni interceptar nada:
+   una marca roja «!» en 💾 y en «Proyecto» (donde está el medidor de tamaño) y una nota bajo «Guardar en la nube».
+   Los menús siguen pudiéndose abrir y se puede seguir trabajando y guardando en el dispositivo. */
+#editorShell.ed-size-over #edSaveBtn { position: relative; }
+#editorShell.ed-size-over #edSaveBtn::after,
+#editorShell.ed-size-over .ed-menu-btn[data-menu="project"]::after {
+  content: '!';
+  position: absolute;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: #d00; color: #fff; border: 1.5px solid #fff; box-sizing: border-box;
+  font: 900 .62rem/13px var(--font-body); text-align: center;
+  pointer-events: none;   /* es solo una marca: jamás recoge un toque */
+}
+#editorShell.ed-size-over #edSaveBtn::after { top: -6px; right: -6px; }
+/* «Proyecto ▾» está dentro de #edMenuScroll (overflow-x:auto recorta lo que sobresalga): la marca va DENTRO de la caja del botón */
+#editorShell.ed-size-over .ed-menu-btn[data-menu="project"]::after { top: 3px; right: 0; }
+.ed-save-choice-sizewarn { color: #d00; font-weight: 700; margin: 10px 0 0; }
+/* v42.92: el correo de contacto de la nota es un enlace tocable (mailto con el mensaje ya escrito) */
+.ed-save-choice-sizewarn a { color: #1a5fd0; font-weight: 900; white-space: nowrap; text-decoration: underline; }
+
 /* Modal de confirmación (reemplaza confirm() nativo que rompe fullscreen) */
 .ed-confirm-overlay {
   position: fixed; inset: 0; z-index: 9999;

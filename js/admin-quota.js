@@ -23,6 +23,12 @@
    animaciones y portadas) y borra los que llevan al menos 7 días seguidos sin usarse. «Buscar huérfanos» solo marca y cuenta; «Borrar los que ya
    toca» pide confirmación y, al terminar, recalcula el uso de cada cuenta. Todo el trabajo y todas las comprobaciones están en el Worker
    (POST /admin/orphans) y en la función SQL admin_referenced_files(); esta parte solo lo pide por tandas y enseña lo que se encuentra.
+
+   v42.92 — TAMAÑO MÁXIMO DE OBRA PARA SUBIRLA A LA NUBE (Alberto): debajo de «Recalcular uso», el máximo GENERAL (vale para las cuentas que no
+   tengan uno propio; de serie 60 MB) con el botón «Cambiar el general», y en cada usuario su máximo («Obra máx.: 60 MB», «(propio)» si lo tiene) con
+   el botón «Obra máx.» (también los administradores: las obras de su cuenta pasan por el mismo máximo). El de la cuenta manda sobre el general. Se
+   guarda con las funciones SQL admin_set_work_limit / admin_set_work_limit_default (sql/v42_92_limite_obra_1_instalar.sql), que rechazan a cualquier
+   otra cuenta que no sea «admin»; el editor lo pregunta con my_work_limit_mb() (js/quota.js: Quota.workLimitMb) y lo aplica antes de subir una obra.
    ============================================================ */
 const AdminQuota = (() => {
   'use strict';
@@ -66,7 +72,61 @@ const AdminQuota = (() => {
     r.line.style.color = lleno ? '#c62828' : (casi ? '#b26a00' : '');
     r.line.style.fontWeight = lleno || casi ? '700' : '';
   }
-  function pintarTodo() { S.users.forEach(pintarFila); }
+  function pintarTodo() { S.users.forEach(pintarFila); S.users.forEach(pintarFilaObra); pintarObraGeneral(); }
+
+  // ── Tamaño máximo de obra para subirla a la nube (v42.92) ──
+  const WORK_DEF_MB = 60;                                                         // el de serie: lo que vale si ni la cuenta ni el general tienen uno
+  const mbTxt = (mb) => fmt(mb * MB);
+  // ¿Está instalado el SQL (tablas leídas sin error)? Sin él no se enseña ni se puede cambiar nada
+  const obraOk = () => !!(S.data && S.data.workSqlOk);
+  // MB que valen para una cuenta: el propio → el general → 60
+  function obraDe(user) {
+    const d = S.data;
+    const own = d && d.workLimits ? d.workLimits.get(user.id) : undefined;
+    const general = d && d.workDefault > 0 ? d.workDefault : WORK_DEF_MB;
+    return own > 0 ? { mb: own, custom: true, general } : { mb: general, custom: false, general };
+  }
+  function pintarFilaObra(user) {
+    const r = S.rows.get(user.id);
+    if (!r || !r.line2) return;
+    const ok = obraOk();
+    r.line2.style.display = ok ? '' : 'none';
+    if (r.bObra) r.bObra.style.display = ok ? '' : 'none';
+    if (!ok) return;
+    const o = obraDe(user);
+    r.line2.textContent = T(o.custom ? 'adminWorkRowCustom' : 'adminWorkRow', { mb: mbTxt(o.mb) });
+  }
+  function pintarObraGeneral() {
+    const ui = S.wl;
+    if (!ui) return;
+    const d = S.data;
+    if (obraOk()) {
+      ui.line.textContent = T(d.workDefault > 0 ? 'adminWorkGeneral' : 'adminWorkGeneralDef', { mb: mbTxt(d.workDefault > 0 ? d.workDefault : WORK_DEF_MB) });
+      ui.note.style.display = 'none'; ui.btn.style.display = '';
+      return;
+    }
+    // Sin el SQL: la cuota (v42.85) sí responde → falta instalar el de esta versión; si no responde nada, ya lo dice la nota de arriba
+    const falta = !!(d && d.sqlOk);
+    ui.line.textContent = falta ? T('adminWorkGeneralDef', { mb: mbTxt(WORK_DEF_MB) }) : '…';
+    ui.note.textContent = falta ? T('adminWorkNoSql', { def: mbTxt(WORK_DEF_MB) }) : '';
+    ui.note.style.display = falta ? '' : 'none';
+    ui.btn.style.display = 'none';
+  }
+  function crearObraGeneral() {
+    const box = el('div', 'display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--gray-100,#eee);padding-top:8px;');
+    box.id = 'cxWorkBox';
+    box.appendChild(el('p', 'margin:0;font-size:.85rem;font-weight:700;', T('adminWorkTitle')));
+    box.appendChild(el('p', 'margin:0;font-size:.76rem;line-height:1.4;color:var(--gray-500,#666);', T('adminWorkInfo')));
+    const line = el('p', 'margin:0;font-size:.82rem;line-height:1.4;font-weight:700;', '…'); line.id = 'cxWorkGeneral';
+    const note = el('p', 'margin:0;font-size:.78rem;line-height:1.4;color:#b26a00;font-weight:700;display:none;'); note.id = 'cxWorkNote';
+    const row = el('div', 'display:flex;gap:8px;flex-wrap:wrap;');
+    const btn = el('button', null, T('adminWorkGeneralBtn')); btn.className = 'admin-btn admin-btn-ok'; btn.type = 'button'; btn.id = 'cxWorkGeneralBtn'; btn.style.display = 'none';
+    btn.addEventListener('click', () => abrirVentanaObra(null));
+    row.appendChild(btn);
+    box.append(line, note, row);
+    S.wl = { box, line, note, btn };
+    return box;
+  }
 
   async function cargar() {
     try { S.data = await SupabaseClient.quotaAdminLoad(); }
@@ -405,6 +465,86 @@ const AdminQuota = (() => {
     inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') bOk.click(); });
   }
 
+  // Ventana «Tamaño máximo de obra de …» (user = null → el general). Mismo estilo que la de la cuota.
+  function abrirVentanaObra(user) {
+    cerrar();
+    if (!obraOk()) return;
+    const general = !user, d = S.data;
+    const o = general ? { mb: d.workDefault > 0 ? d.workDefault : WORK_DEF_MB, custom: d.workDefault > 0, general: WORK_DEF_MB } : obraDe(user);
+    const vuelta = o.general;                                           // a lo que vuelve «Volver…» (a los 60 de serie si es el general; al general si es una cuenta)
+    const uname = general ? '' : (user.username || '');
+    const ov = el('div', 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.55);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;');
+    ov.id = OV_ID;
+    ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+    const card = el('div', 'background:#fff;border:2.5px solid #000;border-radius:16px;padding:20px 18px 16px;width:calc(100% - 40px);max-width:380px;max-height:90vh;overflow:auto;box-shadow:4px 4px 0 #000;font-family:sans-serif;color:#000;');
+    card.appendChild(el('h3', 'margin:0 0 8px;font-size:1.05rem;font-weight:900;', general ? T('adminWorkDlgTitleGeneral') : T('adminWorkDlgTitle', { uname })));
+    card.appendChild(el('p', 'margin:0 0 12px;font-size:.88rem;line-height:1.4;', T(general ? 'adminWorkDlgInfoGeneral' : 'adminWorkDlgInfo', { mb: mbTxt(o.mb) })));
+    card.appendChild(el('label', 'display:block;font-size:.8rem;font-weight:700;margin:0 0 4px;', T('adminWorkMbLabel')));
+    const inp = el('input', 'width:100%;box-sizing:border-box;padding:10px;border:2px solid #000;border-radius:8px;font-size:1rem;font-weight:700;');
+    inp.type = 'number'; inp.min = '1'; inp.max = '1048576'; inp.step = '10'; inp.inputMode = 'numeric'; inp.id = 'cxWorkMb';
+    inp.value = String(o.mb);
+    card.appendChild(inp);
+    const chips = el('div', 'display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 12px;');
+    [60, 100, 200, 500, 1024].forEach(mb => {
+      const c = el('button', 'padding:5px 9px;border:1.5px solid #000;border-radius:14px;background:#fff;font-size:.78rem;font-weight:700;cursor:pointer;', mb >= 1024 ? (mb / 1024) + ' GB' : mb + ' MB');
+      c.type = 'button';
+      c.addEventListener('click', () => { inp.value = String(mb); });
+      chips.appendChild(c);
+    });
+    card.appendChild(chips);
+    const msg = el('p', 'margin:0 0 10px;font-size:.8rem;color:#c62828;font-weight:700;min-height:1em;');
+    card.appendChild(msg);
+    const fila = el('div', 'display:flex;gap:8px;flex-wrap:wrap;');
+    const btn = (txt, bg, grow) => { const b = el('button', 'flex:' + (grow || '1 1 120px') + ';padding:11px;border:2px solid #000;border-radius:10px;font-weight:900;font-size:.88rem;cursor:pointer;color:#000;box-shadow:2px 2px 0 #000;background:' + bg + ';', txt); b.type = 'button'; return b; };
+    const bDef = btn(T(general ? 'adminWorkDefBtnGeneral' : 'adminWorkDefBtn', { def: mbTxt(vuelta) }), '#fff', '1 1 100%');
+    bDef.id = 'cxWorkDef';
+    if (!o.custom) bDef.style.display = 'none';
+    const bNo = btn(T('cancel'), '#fff');
+    const bOk = btn(T('adminQuotaSave'), '#ffe566');
+    bOk.id = 'cxWorkSave';
+    fila.append(bDef, bNo, bOk);
+    card.appendChild(fila);
+    ov.appendChild(card);
+    document.body.appendChild(ov);
+    document.addEventListener('keydown', alTeclear, true);
+    try { inp.focus(); inp.select(); } catch (_) {}
+    bNo.addEventListener('click', cerrar);
+
+    const guardar = async (mb) => {                                     // mb = null → vuelve al general (cuenta) o a los 60 de serie (general)
+      [bDef, bNo, bOk].forEach(b => { b.disabled = true; });
+      msg.textContent = '';
+      try {
+        await SupabaseClient.workLimitAdminSet(general ? null : user.id, mb, null);
+        if (general) {
+          d.workDefault = mb;
+          toast(mb === null ? T('adminWorkResetGeneralOk', { def: mbTxt(WORK_DEF_MB) }) : T('adminWorkSavedGeneral', { mb: mbTxt(mb) }));
+        } else if (mb === null) {
+          d.workLimits.delete(user.id);
+          toast(T('adminWorkResetOk', { uname, def: mbTxt(vuelta) }));
+        } else {
+          d.workLimits.set(user.id, mb);
+          toast(T('adminWorkSaved', { uname, mb: mbTxt(mb) }));
+        }
+        pintarObraGeneral(); S.users.forEach(pintarFilaObra);
+        cerrar();
+        // El máximo de esta misma sesión (la de «admin») puede haber cambiado: se vuelve a preguntar, sin esperar y sin que pueda fallar
+        try { if (typeof Quota !== 'undefined' && Quota.refreshWorkLimit) Quota.refreshWorkLimit(true); } catch (_) {}
+      } catch (e) {
+        console.warn('[admin] tamaño máximo de obra', e);
+        msg.textContent = T('adminWorkErr') + (e && e.message ? e.message : '');
+        [bDef, bNo, bOk].forEach(b => { b.disabled = false; });
+      }
+    };
+    bOk.addEventListener('click', () => {
+      const raw = String(inp.value).trim();
+      const mb = Number(raw);
+      if (raw === '' || !Number.isInteger(mb) || mb < 1 || mb > 1048576) { msg.textContent = T('adminWorkBadNum'); return; }
+      guardar(mb);
+    });
+    bDef.addEventListener('click', () => guardar(null));
+    inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') bOk.click(); });
+  }
+
   // Recalcular uso (Worker: POST /admin/recount)
   async function recontar(btn) {
     const txt0 = btn.textContent;
@@ -435,6 +575,7 @@ const AdminQuota = (() => {
     rc.className = 'admin-btn admin-btn-ok'; rc.type = 'button'; rc.style.alignSelf = 'flex-start';
     rc.addEventListener('click', () => recontar(rc));
     barra.appendChild(rc);
+    barra.appendChild(crearObraGeneral());                                         // v42.92: tamaño máximo de obra (general)
     // v42.86 — freno global del bucket: lo que ocupa todo R2, si hay bloqueo de subidas y los dos botones
     const bkBox = el('div', 'display:none;flex-direction:column;gap:6px;border-top:1px solid var(--gray-100,#eee);padding-top:8px;');   // se enseña (display:flex) cuando llegan los datos
     const bkLine = el('p', 'margin:0;font-size:.82rem;line-height:1.4;');
@@ -460,9 +601,20 @@ const AdminQuota = (() => {
       const line = el('span', null, '…');
       line.className = 'admin-row-meta';
       if (info) info.appendChild(line);
-      S.rows.set(u.id, { row, line });
+      // v42.92: segunda línea (tamaño máximo de obra) y su botón; ocultos hasta saber si está instalado el SQL
+      const line2 = el('span', 'display:none;', '');
+      line2.className = 'admin-row-meta';
+      if (info) info.appendChild(line2);
+      const acts = row.querySelector('.admin-row-actions');
+      let bObra = null;
+      if (acts) {
+        bObra = el('button', 'display:none;', T('adminWorkBtn'));
+        bObra.className = 'admin-btn'; bObra.type = 'button';
+        bObra.addEventListener('click', () => abrirVentanaObra(u));
+        acts.insertBefore(bObra, acts.firstChild);
+      }
+      S.rows.set(u.id, { row, line, line2, bObra });
       if (u.role !== 'admin') {
-        const acts = row.querySelector('.admin-row-actions');
         if (acts) {
           const b = el('button', null, T('adminQuotaBtn'));
           b.className = 'admin-btn'; b.type = 'button';

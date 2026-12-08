@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v42.91</footer>
+    <footer class="app-version">v42.92</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -327,12 +327,11 @@ Router.register('editor', {
   html: () => `
     <div id="editorShell">
 
-      <!-- Banner de tamaño máximo superado -->
-      <div id="edSizeBanner" style="display:none;position:absolute;top:52px;left:0;right:0;z-index:9500;
-        background:#d00;color:#fff;font-family:var(--font-body);font-size:.82rem;font-weight:700;
-        padding:8px 14px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none;">
-        ⚠️ Has superado el tamaño máximo permitido para subir tu obra a la nube
-      </div>
+      <!-- v42.92 (Alberto): ya NO hay banner de «tamaño máximo superado» encima de la barra de menús (era un
+           bloque rojo opaco a 52 px del borde que tapaba todos los menús mientras la obra pasara de 60 MB, y con
+           ellos todo lo que permite reducirla). Ahora el estado se marca con la clase «ed-size-over» en #editorShell
+           (ver _edSizeCheck en editor.js): marca roja en 💾 y en «Proyecto» (css/editor.css), aviso emergente al
+           cruzar el límite y una nota en la ventana de guardar. Nada de eso tapa menús ni intercepta toques. -->
 
       <!-- CANVAS (fondo, ocupa todo) -->
       <div id="editorCanvasWrap">
@@ -638,7 +637,7 @@ Router.register('editor', {
                 </div>
                 <div style="display:flex;justify-content:space-between;margin-top:4px;font-size:.68rem;">
                   <span id="dd-project-size-used">— MB</span>
-                  <span data-i18n="ed_maxSize">máx. 60 MB</span>
+                  <span id="dd-project-size-max">máx. 60 MB</span>
                 </div>
               </div>
             </div>
@@ -1121,6 +1120,9 @@ Router.register('editor', {
             <span class="ed-save-choice-icon">☁️</span>
             <span class="ed-save-choice-text"><strong data-i18n="ed_saveToCloud">Guardar en la nube</strong><small data-i18n="ed_syncedToAccount">Sincronizado en tu cuenta</small></span>
           </button>
+          <!-- v42.92: solo se ve si la obra supera el máximo de subida a la nube (ver _edSizeCheck / edOpenSaveChoiceModal).
+               No cambia nada de lo que se puede pulsar: guardar localmente funciona siempre. -->
+          <p class="ed-save-choice-note ed-save-choice-sizewarn" id="edSaveChoiceSizeWarn" style="display:none">⚠️ La obra supera el máximo para subirla a la nube. Reduce su tamaño o solicita la ampliación de tu cuota escribiendo a contacto@comxow.com. También puedes guardarla en el dispositivo.</p>
           <div class="ed-modal-actions">
             <button class="ed-modal-btn cancel" id="edSaveChoiceCancel" data-i18n="cancel">Cancelar</button>
           </div>

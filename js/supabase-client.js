@@ -3516,17 +3516,22 @@ continue;
     await _ensureFreshToken();
     const H = _hdrsUser();
     const one = async (p) => { try { const r = await p; return r.ok ? await r.json() : null; } catch (_) { return null; } };
-    const [usage, blobs, quotas] = await Promise.all([
+    const [usage, blobs, quotas, wLimits, wDefault] = await Promise.all([
       one(fetch(`${WORKER}/admin/usage`, { headers: _hdrsWorker(), cache: 'no-store' })),
       one(fetch(`${BASE}/rpc/admin_storage_blobs`, { method: 'POST', headers: H, body: '{}', cache: 'no-store' })),
       one(fetch(`${BASE}/storage_quotas?select=user_id,quota_mb`, { headers: H, cache: 'no-store' })),
+      one(fetch(`${BASE}/work_size_limits?select=user_id,max_mb`, { headers: H, cache: 'no-store' })),    // v42.92: máximo de obra PROPIO de cada cuenta
+      one(fetch(`${BASE}/work_size_default?select=max_mb`, { headers: H, cache: 'no-store' })),          // v42.92: máximo de obra GENERAL (una fila o ninguna)
     ]);
-    const files = new Map(), bl = new Map(), q = new Map();
+    const files = new Map(), bl = new Map(), q = new Map(), wl = new Map();
     if (usage && Array.isArray(usage.users)) usage.users.forEach(u => files.set(u.uid, Number(u.files) || 0));
     if (Array.isArray(blobs)) blobs.forEach(b => bl.set(b.user_id, Number(b.blob_bytes) || 0));
     if (Array.isArray(quotas)) quotas.forEach(x => q.set(x.user_id, Number(x.quota_mb)));
+    if (Array.isArray(wLimits)) wLimits.forEach(x => wl.set(x.user_id, Number(x.max_mb)));
+    const wd = Array.isArray(wDefault) && wDefault.length ? Number(wDefault[0].max_mb) : null;
     return { files, blobs: bl, quotas: q, defaultQuota: usage && Number(usage.defaultQuota) > 0 ? Number(usage.defaultQuota) : 500 * 1048576,
              workerOk: !!usage, sqlOk: Array.isArray(blobs) && Array.isArray(quotas),
+             workLimits: wl, workDefault: wd > 0 ? wd : null, workSqlOk: Array.isArray(wLimits) && Array.isArray(wDefault),   // v42.92: workSqlOk=false → falta instalar sql/v42_92_limite_obra_1_instalar.sql
              bucket: usage && usage.bucket && typeof usage.bucket === 'object' ? usage.bucket : null };     // v42.86: null = Worker sin el freno global
   }
   // Cuota de una cuenta en MB (mb = null → vuelve a la de serie). Solo «admin»: la función SQL rechaza a cualquier otra cuenta.
@@ -3534,6 +3539,36 @@ continue;
     await _ensureFreshToken();
     const r = await fetch(`${BASE}/rpc/admin_set_quota`, { method: 'POST', headers: _hdrsUser(), cache: 'no-store',
       body: JSON.stringify({ p_user: uid, p_mb: mb, p_note: note || null }) });
+    if (!r.ok) {
+      let m = ''; try { const j = await r.json(); m = (j && (j.message || j.hint)) || ''; } catch (_) {}
+      throw new Error(m || ('HTTP ' + r.status));
+    }
+    return true;
+  }
+  // ── v42.92 — TAMAÑO MÁXIMO DE OBRA QUE SE PUEDE SUBIR A LA NUBE (sql/v42_92_limite_obra_1_instalar.sql; ver js/quota.js y js/admin-quota.js) ──
+  // El máximo que vale para la propia cuenta, en MB: el propio de la cuenta si lo tiene, si no el general, si no 60 (función SQL my_work_limit_mb).
+  // Devuelve {mb} · {missing:true} (la función no existe: SQL sin instalar o deshecho → valen los 60 MB de serie) · null (no se pudo saber: sin red, sin
+  // sesión de nube…; la app sigue con el último valor conocido). Nunca lanza: un aviso informativo no debe romper nada.
+  async function _workLimitMine() {
+    try {
+      await _ensureFreshToken();
+      const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 6000);
+      try {
+        const r = await fetch(`${BASE}/rpc/my_work_limit_mb`, { method: 'POST', headers: _hdrsUser(), body: '{}', cache: 'no-store', signal: ctl.signal });
+        if (r.status === 404) return { missing: true };                       // PostgREST: la función no existe
+        if (!r.ok) return null;
+        const n = Number(await r.json());
+        return Number.isInteger(n) && n >= 1 && n <= 1048576 ? { mb: n } : null;
+      } finally { clearTimeout(tm); }
+    } catch (_) { return null; }
+  }
+  // Fijar el máximo de obra PROPIO de una cuenta (mb = null → vuelve al general) o el GENERAL (uid = null; mb = null → vuelve a 60 MB de serie).
+  // Solo «admin»: las funciones SQL rechazan a cualquier otra cuenta.
+  async function _workLimitAdminSet(uid, mb, note) {
+    await _ensureFreshToken();
+    const general = uid == null;
+    const r = await fetch(`${BASE}/rpc/${general ? 'admin_set_work_limit_default' : 'admin_set_work_limit'}`, { method: 'POST', headers: _hdrsUser(), cache: 'no-store',
+      body: JSON.stringify(general ? { p_mb: mb } : { p_user: uid, p_mb: mb, p_note: note || null }) });
     if (!r.ok) {
       let m = ''; try { const j = await r.json(); m = (j && (j.message || j.hint)) || ''; } catch (_) {}
       throw new Error(m || ('HTTP ' + r.status));
@@ -3599,6 +3634,8 @@ continue;
         worker: WORKER, storage: STORAGE },            // v42.49: la copia de seguridad necesita las URL del Worker de R2 y de Storage de Supabase
       // v42.85 — cuota de almacenamiento online por cuenta
       quotaMine: _quotaMine, quotaAdminLoad: _quotaAdminLoad, quotaAdminSet: _quotaAdminSet, quotaAdminRecount: _quotaAdminRecount,
+      // v42.92 — tamaño máximo de obra que se puede subir a la nube (editable por «admin», en general y por autor)
+      workLimitMine: _workLimitMine, workLimitAdminSet: _workLimitAdminSet,
       // v42.86 — freno global del bucket (medir ahora y bloqueo manual de subidas)
       quotaAdminMeasure: _quotaAdminMeasure, quotaAdminBrake: _quotaAdminBrake,
       // v42.88 — archivos huérfanos de R2 (buscar y borrar los que ya no usa nadie)

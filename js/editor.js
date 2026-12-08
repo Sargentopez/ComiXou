@@ -35200,6 +35200,10 @@ async function _edCloudSaveInner() {
     _chkEarlyP.then(() => { _chkEarlyDone = true; }, () => { _chkEarlyDone = true; });
   }
 
+  // v42.92: el máximo de obra para subir puede haberlo cambiado «admin»: se pregunta al servidor MIENTRAS se guarda en local (no suma espera) y
+  // se recoge justo antes de comprobar el tamaño. Nunca lanza ni se cuelga (6 s como mucho); sin respuesta vale el último valor conocido.
+  const _limP = (typeof Quota !== 'undefined' && Quota.refreshWorkLimit) ? Quota.refreshWorkLimit().catch(() => false) : Promise.resolve(false);
+
   // Guardar localmente primero para asegurar que editorData refleja el estado actual del canvas
   const _tLocal = performance.now();
   const _justSaved = await edSaveProject(true); // _keepOverlay: el overlay lo gestiona edCloudSave
@@ -35207,10 +35211,19 @@ async function _edCloudSaveInner() {
 
   // Comprobar tamaño antes de subir — evita el viaje a la nube si la obra es demasiado grande.
   const _tSize = performance.now();
+  try { await _limP; } catch (_) {}
   const _postSz = await _edCalcProjectBytes(true);
   _tmEnd('sizeCheck', _tSize);
-  if (_postSz >= _ED_MAX_BYTES) {
-    edToast(I18n.t('ed_workTooLarge'), 5000);
+  const _maxB = _edMaxBytes();
+  // v42.92: este es el tamaño más fiable (acaba de recalcularse a la fuerza): se sincroniza la marca del editor con él, sin el aviso
+  // emergente de «has pasado el límite» (el de justo debajo ya lo dice). null = hay un gesto en curso: no se toca el estado.
+  if (_postSz !== null) { _edSizeLastBytes = _postSz; _edSizeSetOver(_postSz >= _maxB, false); _edSizeMaxLabel(); }
+  if (_postSz >= _maxB) {
+    // La obra YA está guardada en el dispositivo (edSaveProject, arriba): solo se rechaza la subida. Se puede seguir editando y guardando en local.
+    // v42.92: ventana (no solo un aviso que se va solo): dice cuánto ocupa y cuánto se admite, recomienda reducir su tamaño o solicitar la
+    // ampliación de la cuota escribiendo a contacto@comxow.com (enlace tocable con el mensaje ya escrito). Sin el módulo de cuota, el aviso de siempre.
+    if (typeof Quota !== 'undefined' && Quota.showWorkLimit) Quota.showWorkLimit({ used: _postSz, quota: _maxB });
+    else edToast(I18n.t('ed_workTooLarge', { max: _edMaxLabel() }), 8000);
     return;
   }
   _edSaveOverlayUpdate(I18n.t('ed_uploadingToCloud'));
@@ -35623,7 +35636,37 @@ async function _edCloudSaveInner() {
 }
 
 // ── Monitor de tamaño de obra ────────────────────────────────────────────
-const _ED_MAX_BYTES = 60 * 1024 * 1024; // 60 MB
+// v42.92 (Alberto): el máximo de obra para subirla a la nube ya no es fijo (60 MB): lo fija la cuenta «admin», en general o por autor
+// (js/quota.js → Quota.workLimitBytes(); sql/v42_92_limite_obra_*.sql). Sin el módulo, o si el servidor no lo sabe decir, 60 MB como siempre.
+const _ED_MAX_BYTES_DEFAULT = 60 * 1024 * 1024;
+function _edMaxBytes() {
+  try { if (typeof Quota !== 'undefined' && Quota.workLimitBytes) { const n = Quota.workLimitBytes(); if (n > 0) return n; } } catch (_) {}
+  return _ED_MAX_BYTES_DEFAULT;
+}
+function _edMaxLabel() {     // «60 MB», «1,5 GB»…: el mismo formato que las ventanas de cuota
+  try { if (typeof Quota !== 'undefined' && Quota.fmt) return Quota.fmt(_edMaxBytes()); } catch (_) {}
+  return Math.round(_edMaxBytes() / 1048576) + ' MB';
+}
+let _edSizeLastBytes = null; // última medida válida de la obra (bytes): para el mensaje de «ampliar» y para el aviso
+// «máx. N MB» del menú Proyecto (sin data-i18n: el número es dinámico). Se pone al abrir el editor y cuando cambia el máximo.
+function _edSizeMaxLabel() {
+  const e = document.getElementById('dd-project-size-max');
+  if (e) e.textContent = I18n.t('ed_maxSize', { max: _edMaxLabel() });
+}
+// Pone `text` en `el` y convierte en enlace tocable el correo de contacto que lleve dentro (mailto con asunto y mensaje ya escritos, con lo
+// que ocupa la obra y lo que se admite). Se construye con nodos (nunca innerHTML): el texto viene de las traducciones, pero así no hay sorpresas.
+function _edSetNoteWithMail(el, text) {
+  el.textContent = '';
+  const mail = (typeof Quota !== 'undefined' && Quota.MAIL) || 'contacto@comxow.com';
+  const i = text.indexOf(mail);
+  if (i < 0) { el.textContent = text; return; }
+  el.appendChild(document.createTextNode(text.slice(0, i)));
+  const a = document.createElement('a');
+  a.href = (typeof Quota !== 'undefined' && Quota.workMailto) ? Quota.workMailto({ used: _edSizeLastBytes, quota: _edMaxBytes() }) : 'mailto:' + mail;
+  a.textContent = mail;
+  el.appendChild(a);
+  el.appendChild(document.createTextNode(text.slice(i + mail.length)));
+}
 let _edSizeMonitorTimer = null;
 
 window._edSizeCacheBytes = null;
@@ -35775,14 +35818,43 @@ function _edIsGestureActive() {
   return !!(edPainting || edIsDragging || edIsResizing || edIsRotating ||
             edIsTailDragging || edPinching || edMultiDragging || edMultiResizing || edMultiRotating);
 }
+// v42.92 (Alberto): «al alcanzar el tamaño máximo de la obra se abre un aviso que queda sobre los menús, impidiendo hacer nada que
+// permita reducir el tamaño de la obra; además se debe poder seguir trabajando aunque se sobrepase el tamaño, ya que nada impide que
+// se pueda crear una obra mayor si se guarda localmente».
+// ANTES: un banner rojo opaco (#edSizeBanner, z-index 9500, pegado a la barra superior, 55 px de alto en un móvil de 412 px) cubría
+// por completo la barra de menús mientras la obra pasara de 60 MB. Tenía pointer-events:none (los toques lo atravesaban), pero no se
+// veía ningún menú: en la práctica no se podía hacer nada de lo que reduce la obra (eliminar capas u hojas, vaciar la biblioteca…).
+// AHORA: el máximo (60 MB de serie; lo cambia «admin», ver _edMaxBytes) solo condiciona la SUBIDA a la nube (_edCloudSaveInner); editar y guardar en el dispositivo no dependen de él.
+// El estado se refleja SIN tapar nada ni interceptar toques:
+//   · clase «ed-size-over» en #editorShell → marca roja en 💾 y en «Proyecto» (css/editor.css) y nota en la ventana de guardar;
+//   · aviso emergente (edToast, pointer-events:none) UNA vez al pasar de por-debajo a por-encima del límite, y al abrir una obra ya grande.
+// Si se vuelve a poner algo persistente aquí: nunca encima de #edMenuBar/#edTopbar/los desplegables ni con pointer-events activos.
+let _edSizeOver = null;   // null = aún sin medir en esta apertura del editor; true/false = último estado medido
+let _edSizeGen  = 0;      // se incrementa al parar el monitor: una medición a medias de un editor ya cerrado no debe tocar el siguiente
+let _edSizeAnnounced = false;   // ya se avisó (emergente) de este «por encima del máximo»; vuelve a false al bajar del máximo o al cerrar el editor
+// v42.92: el máximo de la cuenta puede haber cambiado (lo fija «admin») desde la última vez que se abrió el editor en este dispositivo, o no
+// conocerse aún (primera vez). Hasta que el servidor responde (o pasan 3 s, o no hay con quién hablar) no se enseña NINGÚN resultado de
+// tamaño: avisar de «supera los 60 MB» a una cuenta cuyo máximo real es 200 MB sería un aviso falso. Lo normal: unos cientos de ms.
+let _edLimitSettled = true;
+function _edSizeSetOver(over, announce) {
+  const shell = document.getElementById('editorShell');
+  if (!shell) return;
+  shell.classList.toggle('ed-size-over', over);
+  if (!over) _edSizeAnnounced = false;
+  if (over && announce && !_edSizeAnnounced) { _edSizeAnnounced = true; edToast(I18n.t('ed_sizeOverNotice', { max: _edMaxLabel() }), 10000); }   // largo (lleva la recomendación y el correo): más tiempo en pantalla
+  _edSizeOver = over;
+}
 async function _edSizeCheck() {
   // No serializar durante un gesto activo: bloquearía el hilo JS
   if (_edIsGestureActive()) return;
-  const banner = document.getElementById('edSizeBanner');
-  if (!banner) return;
+  if (!document.getElementById('editorShell')) return;
+  const gen = _edSizeGen;
   const bytes = await _edCalcProjectBytes();
   if (bytes === null) return; // abortado a mitad por un gesto nuevo — se reintentará solo
-  banner.style.display = bytes >= _ED_MAX_BYTES ? 'block' : 'none';
+  if (gen !== _edSizeGen) return; // el editor se cerró (o se reabrió) mientras se medía
+  _edSizeLastBytes = bytes;
+  if (!_edLimitSettled) return;     // aún no se sabe el máximo de la cuenta: ver _edLimitSettled
+  _edSizeSetOver(bytes >= _edMaxBytes(), true);
 }
 
 function _edSizeMonitorStart() {
@@ -35806,14 +35878,33 @@ function _edSizeMonitorStart() {
     document.removeEventListener('visibilitychange', window._edVisibilityFn);
     window._edVisibilityFn = null;
   }
+  _edSizeMaxLabel();                  // «máx. N MB» del menú Proyecto con el último valor conocido (sin esperar a la red)
+  // v42.92: «admin» puede haber cambiado el máximo desde la última vez: se pregunta al servidor sin esperar. Mientras tanto se mide (la medición
+  // queda memoizada 3 s) pero no se enseña el resultado (_edLimitSettled); al responder —o a los 3 s, o si no hay con quién hablar— se enseña el
+  // de la primera medición y, si el máximo cambió, se vuelve a comprobar. Nunca lanza.
+  const _g = _edSizeGen;
+  _edLimitSettled = !(typeof Quota !== 'undefined' && Quota.refreshWorkLimit);
+  const _settle = (ch) => {
+    if (_g !== _edSizeGen) return;                              // el editor se cerró (o se reabrió) entretanto
+    const first = !_edLimitSettled;
+    _edLimitSettled = true;
+    if (first || ch) { _edSizeMaxLabel(); _edSizeCheck(); }
+  };
   _edSizeCheck(); // comprobación inmediata
   _edSizeMonitorTimer = setInterval(_edSizeCheck, 15000); // cada 15 segundos
+  if (!_edLimitSettled) {
+    Quota.refreshWorkLimit(true).then(_settle, () => _settle(false));
+    setTimeout(() => _settle(false), 3000);
+  }
 }
 
 function _edSizeMonitorStop() {
   if (_edSizeMonitorTimer) { clearInterval(_edSizeMonitorTimer); _edSizeMonitorTimer = null; }
-  const banner = document.getElementById('edSizeBanner');
-  if (banner) banner.style.display = 'none';
+  _edSizeGen++;        // v42.92: invalida cualquier _edSizeCheck que siga midiendo
+  _edSizeOver = null;  // la próxima apertura vuelve a avisar si la obra ya está por encima
+  _edSizeAnnounced = false;
+  _edLimitSettled = true;
+  document.getElementById('editorShell')?.classList.remove('ed-size-over');
 }
 
 let _edLocalSaving = false; // true mientras edSaveProject() está en curso — guard de reentrada
@@ -41197,7 +41288,18 @@ function _edEnsureProjectData(onReady, onCancel){
   edOpenProjectModal({ onDone: onReady, onCancel: onCancel || null });
 }
 
-function edOpenSaveChoiceModal(){ $('edSaveChoiceModal')?.classList.add('open'); }
+function edOpenSaveChoiceModal(){
+  // v42.92: con la obra por encima del máximo de subida a la nube, la ventana lo explica (nota bajo «Guardar en la nube»).
+  // Solo informa: las dos opciones siguen pudiéndose pulsar y guardar en el dispositivo funciona siempre.
+  // v42.92: la nota lleva el máximo real de la cuenta, la recomendación (reducir la obra o pedir más cuota) y el correo como enlace tocable.
+  const _w = $('edSaveChoiceSizeWarn');
+  if (_w) {
+    const _over = !!$('editorShell')?.classList.contains('ed-size-over');
+    if (_over) _edSetNoteWithMail(_w, I18n.t('ed_sizeOverSaveNote', { max: _edMaxLabel() }));
+    _w.style.display = _over ? '' : 'none';
+  }
+  $('edSaveChoiceModal')?.classList.add('open');
+}
 function edCloseSaveChoiceModal(){ $('edSaveChoiceModal')?.classList.remove('open'); }
 
 /* ── Destruir vista: eliminar todos los listeners de document/window ── */
@@ -43412,7 +43514,9 @@ function EditorView_init(){
       if (!pct || !bar || !used) return;
       const bytes   = await _edCalcProjectBytes();
       if (bytes === null) return; // abortado por gesto activo (raro aquí, el usuario acaba de tocar un menú)
-      const MAX     = 60 * 1024 * 1024;
+      const MAX     = _edMaxBytes();      // v42.92: el de la cuenta (ya no siempre 60 MB)
+      _edSizeLastBytes = bytes;
+      _edSizeMaxLabel();
       const pctVal  = Math.min(100, Math.round(bytes / MAX * 100));
       const mbUsed  = (bytes / 1024 / 1024).toFixed(1);
       pct.textContent  = pctVal + '%';
