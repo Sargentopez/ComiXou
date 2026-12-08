@@ -5822,8 +5822,9 @@ function _pageNavUpdate() {
   const toggleBtn = document.getElementById('pageNavToggle');
   // Hoja de recorrido dirigido (Alberto: botón de autor "ir a hoja...") — la
   // barra tampoco debe poder usarse como atajo para saltarse esa restricción.
-  // v42.90: también mientras la hoja tiene animaciones con final sin terminar (la barra sería un atajo para saltárselas).
-  const restricted = _panelHasNavButton(RS.panels[RS.idx]) || _rAnimBlockFwd();
+  // v42.91 (Alberto): las animaciones con final sin terminar (_rAnimBlockFwd, v42.90) NO restringen la barra: es un salto deliberado,
+  // como los botones del autor; el cierre solo afecta al avance normal de lectura (toque, teclas, deslizar, rueda).
+  const restricted = _panelHasNavButton(RS.panels[RS.idx]);
   if (toggleBtn) {
     toggleBtn.textContent = current + '/' + total;
     toggleBtn.disabled = restricted;
@@ -5842,7 +5843,7 @@ function _pageNavOpenBar() {
   // Defensa adicional: aunque el botón esté deshabilitado (lo normal), no
   // abrir si por lo que sea se llega a llamar igualmente en una hoja
   // restringida.
-  if (_panelHasNavButton(RS.panels[RS.idx]) || _rAnimBlockFwd()) return;
+  if (_panelHasNavButton(RS.panels[RS.idx])) return;   // v42.91: _rAnimBlockFwd no cuenta aquí (ver _pageNavUpdate)
   const bar    = document.getElementById('pageNavBar');
   const scrim  = document.getElementById('pageNavScrim');
   const slider = document.getElementById('pageNavSlider');
@@ -7506,9 +7507,12 @@ function _resetPanelAnims(idx) {
 //  · Cuándo se calcula: al llegar a la hoja, en _resetPanelAnims — el único punto por el que pasa toda llegada (avanzar, retroceder,
 //    arrastrar, botón del autor, barra de hojas, giro de pantalla, hoja que acaba de cargarse) —, justo después de reiniciar el
 //    estado de cada capa. Queda RS._animGate = { idx, until } con el mismo reloj que el motor (Date.now()).
-//  · Qué se bloquea: SOLO el cambio de hoja hacia ADELANTE por el avance normal: toque o clic a la derecha, deslizar, teclas, rueda,
-//    barra de desplazamiento y la barra de hojas (se atenúa, como en una hoja con botón propio). Siguen funcionando: revelar el
-//    siguiente texto de la hoja, retroceder, los botones «ir a hoja» del autor (salto deliberado), los enlaces y el zoom.
+//  · Qué se bloquea: SOLO el cambio de hoja hacia ADELANTE por el avance normal: toque o clic a la derecha, deslizar, teclas, rueda y
+//    barra de desplazamiento. Siguen funcionando: revelar el siguiente texto de la hoja, retroceder, los enlaces y el zoom.
+//  · Qué NO se bloquea (v42.91, Alberto): ningún salto DELIBERADO. La barra de hojas (el slider), los botones «ir a hoja» del autor
+//    y «Volver a leer» pasan por _navGoToPanelLocked → _rGoToPanel, que no consultan este cierre (y el listener de scroll no deshace
+//    un salto marcado con _navLocked). Regla para el futuro: un control de navegación nuevo (botón, flecha…) debe saltar con
+//    _navGoToPanelLocked, NO con advance()/_vsForward(), que son el avance de lectura y sí están cerrados.
 //  · Seguridad: el bloqueo se levanta SOLO por tiempo (no depende de que el reloj de animaciones corra, ni de una bandera que alguien
 //    olvide poner), nunca dura más de _RD_ANIM_GATE_MAX_MS, y la espera de giro de pantalla (_RO.hold) tiene su propio máximo
 //    (js/orient-lock.js). Quien lea una hoja ya vista no espera más que la primera vez: cada llegada reinicia sus animaciones.
@@ -7548,10 +7552,9 @@ function _rAnimGateRelease() {
 }
 function _rAnimGateRefreshUI() {
   try { if (RS._scroll) _updateContainerTouchAction(); } catch (_) {}   // touch-action del contenedor (modos horizontal/vertical)
-  try { _pageNavUpdate(); } catch (_) {}                                 // el contador de hojas se atenúa mientras dura
 }
 // El navegador frena los temporizadores de una pestaña oculta: si al volver ya pasó la hora, el bloqueo se levanta al momento
-// (y con él el contador de hojas y el touch-action), sin esperar a que el temporizador salte tarde.
+// (y con él el touch-action), sin esperar a que el temporizador salte tarde.
 document.addEventListener('visibilitychange', () => {
   const g = RS._animGate;
   if (!document.hidden && g && Date.now() >= g.until) { clearTimeout(RS._animGateT); _rAnimGateRelease(); }
