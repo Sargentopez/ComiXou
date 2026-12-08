@@ -88,6 +88,12 @@
         // Comprobar updates periódicamente (cada 60s)
         setInterval(() => { reg.update().catch(() => {}); }, 60000);
 
+        // v42.94 — librerías pesadas que sólo usa el editor al importar PSD/TIFF (js/vendor/): con la app ya cargada y en reposo, el service worker las baja UNA vez
+        // a su caché propia (sobrevive a las actualizaciones), para que importar también funcione sin conexión. Sin red o sin SW activo no hace nada.
+        setTimeout(() => {
+          try { if (navigator.onLine !== false && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: 'PRECACHE_OPTIONAL' }); } catch (_) {}
+        }, 20000);
+
         // Al volver al foco: comprobar updates, activar si no editamos
         document.addEventListener('visibilitychange', () => {
           if (document.visibilityState === 'visible') {

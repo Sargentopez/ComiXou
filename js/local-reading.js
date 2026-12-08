@@ -118,11 +118,17 @@
     else _openReaderTab(url);
   }
 
+  async function _readerStoredOffline() {
+    try { return !!(window.caches && await caches.match(new URL('reader/index.html', location.href).href)); } catch (_) { return false; }
+  }
+
   async function withOverlay(job) {
     if (_busy) return;
     _busy = true;
     try {
-      if (navigator.onLine === false) { appAlert(T('local_needNet')); return; } // el lector se carga de la web
+      // v42.94: sin red, la lectura local funciona si el service worker tiene guardado el lector (sw.js lo precachea al instalar la app);
+      // si no (primera visita, navegador sin service worker…) el lector se carga de la web y hace falta conexión.
+      if (navigator.onLine === false && !(await _readerStoredOffline())) { appAlert(T('local_needNet')); return; }
       _cxLoadOverlayShow(T('local_preparing'));
       let done;
       try { done = await job(); }

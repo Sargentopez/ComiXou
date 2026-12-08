@@ -410,6 +410,9 @@ const _CREDITS_LIBS = [
   { name: 'jsgif',               descKey: 'credits_jsgifDesc',  metaKey: 'credits_jsgifMeta',  url: 'https://github.com/shachaf/jsgif' },
   // v42.89 — mp4-muxer (exportación a vídeo): se cargaba del CDN y no constaba; ahora va en js/mp4-muxer.js y consta aquí y en la cabecera de index.html / editor.js.
   { name: 'mp4-muxer',          descKey: 'credits_mp4muxerDesc', metaKey: 'credits_mp4muxerMeta', url: 'https://github.com/Vanilagy/mp4-muxer' },
+  // v42.94 — ag-psd (importar PSD) y UTIF.js (importar TIFF): se cargaban de un CDN; ahora van en js/vendor/ (funcionan sin conexión) y constan aquí, en la cabecera de index.html / editor.js y en la de cada fichero.
+  { name: 'ag-psd',             descKey: 'credits_agpsdDesc',  metaKey: 'credits_agpsdMeta',  url: 'https://github.com/Agamnentzar/ag-psd' },
+  { name: 'UTIF.js',            descKey: 'credits_utifDesc',   metaKey: 'credits_utifMeta',   url: 'https://github.com/photopea/UTIF.js' },
   // Tipografías autoalojadas (fonts/typefaces.css lleva el aviso de copyright de cada familia)
   { nameKey: 'credits_fontsName', descKey: 'credits_fontsDesc', metaKey: 'credits_fontsMeta', url: 'https://fonts.google.com/' }
 ];

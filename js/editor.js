@@ -46,6 +46,16 @@
  *     Licencia: MIT
  *     https://github.com/Vanilagy/mp4-muxer
  *
+ * - ag-psd (lector de ficheros PSD de Photoshop; importar con capas, edImportLayers; alojado sin modificar en js/vendor/ag-psd-20.0.0.js)
+ *     Autor: Agamnentzar
+ *     Licencia: MIT
+ *     https://github.com/Agamnentzar/ag-psd
+ *
+ * - UTIF.js (decodificador de TIFF; importar, edImportLayers; alojado sin modificar en js/vendor/UTIF-3.1.0.js)
+ *     Autor: Photopea (Ivan Kutskir)
+ *     Licencia: MIT
+ *     https://github.com/photopea/UTIF.js
+ *
  * Técnicas de referencia usadas en este fichero (IMPLEMENTACIÓN PROPIA: no se ha copiado código de estos proyectos):
  *
  * - Trazo a mano suavizado con curvas Bézier cuadráticas por puntos medios (v41.88)
@@ -21517,6 +21527,10 @@ function _edFillSeedOnInk(wx, wy, inkCanvases) {
   return g.getImageData(0, 0, 1, 1).data[3] > 10;
 }
 
+// v42.94 — relleno por VENTANA (ver edFloodFill): mitad del lado de la ventana inicial (→ ~1281×1281 px) y margen mínimo, en px, entre el relleno y un
+// borde de la ventana que no sea borde del lienzo; con menos margen se repite con el lienzo entero. El margen ha de ser ≥ _ED_FILL_UNDER_INK_PX + 1.
+const _ED_FILL_WIN_HALF = 640;
+const _ED_FILL_WIN_MARGIN = 4;
 function edFloodFill(nx, ny){
   const page = edPages[edCurrentPage]; if(!page) return;
   _edFCL('edFloodFill: invocado (nx=' + nx.toFixed(3) + ', ny=' + ny.toFixed(3) + ')');
@@ -21552,30 +21566,23 @@ function edFloodFill(nx, ny){
     return;
   }
 
-  // Trabajar siempre sobre el canvas completo para que el fill
-  // cruce la frontera lienzo/margen sin restricciones
+  // v42.94 — RELLENO RÁPIDO (Alberto: «tardanza excesiva al aplicarse un relleno en un espacio»). El RESULTADO ES IDÉNTICO al de la v42.93 (se
+  // comprueba píxel a píxel con pruebas diferenciales, ver V42_94); lo que cambia es CUÁNTO lienzo se recorre. Medido sobre el lienzo de trabajo
+  // (2700×2340 = 6,3 millones de píxeles, 25 MB por lectura): cada relleno, por pequeño que fuera el hueco, componía el lienzo entero en otro
+  // nuevo, lo leía, hacía una copia binarizada, una imagen de resultado que sólo usa la ruta de emergencia, leía la tinta entera, leía y reescribía
+  // la capa del bote entera y recorría el lienzo ~6 veces desde JS: ≈ 0,3 s en un PC y ≈ 1,2 s con la CPU de un móvil, casi todo trabajo FIJO (no
+  // proporcional al hueco) y ~150 MB de memoria temporal por relleno. Ahora:
+  //   1. VENTANA: se rellena primero sobre una ventana de ~1281×1281 px centrada en el punto pulsado. Una región conexa que no se acerca a menos de
+  //      _ED_FILL_WIN_MARGIN px de un borde de la ventana (que no sea borde del propio lienzo) cabe entera en ella, y entonces el resultado es
+  //      EXACTAMENTE el del lienzo entero (mismo algoritmo, mismo orden). Si llega al borde se aborta y se repite con el lienzo entero, como antes.
+  //   2. Sin copia binarizada (se binariza al comparar), sin imagen de resultado (sólo se crea en la ruta de emergencia), con la cuenta de píxeles y
+  //      el rectángulo que ocupa el relleno llevados dentro del propio recorrido.
+  //   3. El relleno bajo la tinta (_edFillUnderInk) y la escritura en la capa del bote leen y escriben SÓLO el rectángulo afectado (+ la extensión bajo
+  //      la tinta, ≤ _ED_FILL_UNDER_INK_PX px). Fuera de ese rectángulo no se toca ni un píxel.
+  // El historial (_edDrawPushHistory) y el cierre virtual de huecos (_edFillRetryVirtual, sólo en fugas) NO se tocan.
+  const _ffT0 = performance.now();
   const x0 = 0, y0 = 0;
   const fw = W, fh = H;
-
-  // Componer FillLayer + DrawLayer para la referencia de semilla y barreras.
-  // SF: el canvas del FillLayer es pw×ph en espacio local — renderizarlo via draw()
-  // sobre un canvas workspace temporal para obtener su representación en coords absolutas.
-  const _compRef = document.createElement('canvas');
-  _compRef.width = fw; _compRef.height = fh;
-  const _compCtx = _compRef.getContext('2d');
-  // En sesión con capas temporales: componer todos los canvases como referencia
-  if (_edTmp.bucket?._canvas)    _compCtx.drawImage(_edTmp.bucket._canvas,     0, 0);
-  if (_edTmp.watercolor?._canvas)_compCtx.drawImage(_edTmp.watercolor._canvas, 0, 0);
-  if (_edTmp.pencil?._canvas)    _compCtx.drawImage(_edTmp.pencil._canvas,     0, 0);
-  if (_edTmp.pen?._canvas)       _compCtx.drawImage(_edTmp.pen._canvas,        0, 0);
-  // Si no hay temporales, usar el FillLayer/DrawLayer reales (compatibilidad)
-  if (!_edTmp.bucket && !_edTmp.pen) {
-    const _flFillRef = page.layers.find(l => l.type==='fill' && l._drawLayerId===dl._fillLayerId);
-    if (_flFillRef) _edDrawSharp(_flFillRef, _compCtx);   // v42.51: referencia del bote = píxeles reales, sin desenfoque
-    _compCtx.drawImage(dl._canvas, x0, y0, fw, fh, 0, 0, fw, fh);
-  }
-  const origImageData = _compCtx.getImageData(0, 0, fw, fh);
-  const orig = origImageData.data;
 
   // Color de relleno
   const fc = edDrawColor;
@@ -21585,142 +21592,183 @@ function edFloodFill(nx, ny){
         fA = Math.round((edDrawOpacity/100) * 255);
 
   // ── TÉCNICA DOS CAPAS (como Krita/Photoshop) ─────────────────────────────
-  // 1. Canvas de RELLENO: binarizar semitransparentes, hacer flood fill.
-  // 2. Canvas de LINE ART: el original sin modificar.
-  // 3. Composicionar: fill debajo, line art original encima (source-over).
+  // 1. Relleno por tramos sobre la referencia BINARIZADA (semitransparentes con alfa > 10 → opacos).
+  // 2. El line art original queda intacto: el relleno se escribe en SU capa (la del bote) y la tinta va encima.
   //    El antialiasing del trazo composiciona sobre el nuevo fill naturalmente.
-
-  // Canvas de relleno con datos binarizados
-  const fillCanvas = document.createElement('canvas');
-  fillCanvas.width = fw; fillCanvas.height = fh;
-  const fillCtx = fillCanvas.getContext('2d');
-  const fillImageData = fillCtx.createImageData(fw, fh);
-  const fd = fillImageData.data;
-
-  // v41.07 — BUGFIX Alberto: umbral bajado de 128 (50% opacidad) a 10 — la
-  // tinta debe limitar el relleno con independencia de su opacidad, mientras
-  // sea visible. Ver comentario completo en _edFloodFillOnLayer (mismo bug,
-  // mismo criterio de fix).
-  for(let i=0; i<fw*fh; i++){
-    const pi=i*4, a=orig[pi+3];
-    if(a===255){ fd[pi]=orig[pi]; fd[pi+1]=orig[pi+1]; fd[pi+2]=orig[pi+2]; fd[pi+3]=255; }
-    else if(a>10){ fd[pi]=orig[pi]; fd[pi+1]=orig[pi+1]; fd[pi+2]=orig[pi+2]; fd[pi+3]=255; }
-    else { fd[pi]=0; fd[pi+1]=0; fd[pi+2]=0; fd[pi+3]=0; }
-  }
-
-  // Semilla desde canvas binarizado
-  const lx = wx-x0, ly = wy-y0;
-  const si0 = (ly*fw+lx)*4;
-  const tR=fd[si0], tG=fd[si0+1], tB=fd[si0+2], tA=fd[si0+3];
-  if(tR===fR && tG===fG && tB===fB && tA===fA) return;
-
-  // Flood fill sobre canvas binarizado.
-  // La semilla viene de la composición FillLayer+DrawLayer, por lo que
-  // los trazos son barreras por color diferente, y el fill se expande
-  // solo por píxeles del mismo color — sin restricciones adicionales.
+  const lxF = wx - x0, lyF = wy - y0;                       // semilla en coordenadas del lienzo de trabajo
+  const _ffSess = !!_edTmp.bucket?._canvas;                 // ruta normal: sesión de dibujo con capa temporal del bote (la única con ventana)
+  const _ffTmpCvs = [_edTmp.bucket?._canvas, _edTmp.watercolor?._canvas, _edTmp.pencil?._canvas, _edTmp.pen?._canvas];
+  const _ffSameSize = _ffTmpCvs.every(c => !c || (c.width === fw && c.height === fh));
   const TOL = 15;
-  function match(i){
-    return Math.abs(fd[i  ]-tR)<=TOL && Math.abs(fd[i+1]-tG)<=TOL &&
-           Math.abs(fd[i+2]-tB)<=TOL && Math.abs(fd[i+3]-tA)<=TOL;
-  }
-  let filled = new Uint8Array(fw*fh);   // let: el cierre virtual (v41.98) puede sustituirlo
-  const stack = [];
-  stack.push({y:ly, left:lx, right:lx, dy:1});
-  stack.push({y:ly, left:lx, right:lx, dy:-1});
-  filled[ly*fw+lx]=1;
-  fd[si0]=fR; fd[si0+1]=fG; fd[si0+2]=fB; fd[si0+3]=fA;
 
-  while(stack.length){
-    const {y, left, right, dy} = stack.pop();
-    const ny2 = y+dy;
-    if(ny2<0||ny2>=fh) continue;
-    let x=left;
-    while(x>0 && !filled[ny2*fw+(x-1)] && match((ny2*fw+(x-1))*4)) x--;
-    let rx=right;
-    while(rx<fw-1 && !filled[ny2*fw+(rx+1)] && match((ny2*fw+(rx+1))*4)) rx++;
-    let segStart=-1;
-    for(let sx=x;sx<=rx;sx++){
-      const idx=ny2*fw+sx;
-      if(!filled[idx] && match(idx*4)){
-        if(segStart===-1) segStart=sx;
-        filled[idx]=1;
-        const pi=idx*4;
-        fd[pi]=fR; fd[pi+1]=fG; fd[pi+2]=fB; fd[pi+3]=fA;
-      } else if(segStart!==-1){
-        stack.push({y:ny2,left:segStart,right:sx-1,dy:dy});
-        stack.push({y:ny2,left:segStart,right:sx-1,dy:-dy});
-        segStart=-1;
+  // Compone FillLayer + DrawLayer de la zona (rx0,ry0,rw,rh) y hace el relleno por tramos. abortLim: si el relleno se acerca a esos límites (ventana)
+  // devuelve {abort:true} sin acabar. Devuelve {same:true} si la semilla ya tiene el color de relleno (no hay nada que hacer).
+  function _ffRun(rx0, ry0, rw, rh, abortLim) {
+    const _compRef = document.createElement('canvas');
+    _compRef.width = rw; _compRef.height = rh;
+    const _compCtx = _compRef.getContext('2d', { willReadFrequently: true });   // se va a LEER entera: sin GPU de por medio
+    const _whole = (rx0 === 0 && ry0 === 0 && rw === fw && rh === fh);
+    const _cp = (cv) => { if (_whole) _compCtx.drawImage(cv, 0, 0); else _compCtx.drawImage(cv, rx0, ry0, rw, rh, 0, 0, rw, rh); };
+    // En sesión con capas temporales: componer todos los canvases como referencia
+    if (_edTmp.bucket?._canvas)    _cp(_edTmp.bucket._canvas);
+    if (_edTmp.watercolor?._canvas)_cp(_edTmp.watercolor._canvas);
+    if (_edTmp.pencil?._canvas)    _cp(_edTmp.pencil._canvas);
+    if (_edTmp.pen?._canvas)       _cp(_edTmp.pen._canvas);
+    // Si no hay temporales, usar el FillLayer/DrawLayer reales (compatibilidad; sólo en la pasada de lienzo entero)
+    if (!_edTmp.bucket && !_edTmp.pen) {
+      const _flFillRef = page.layers.find(l => l.type==='fill' && l._drawLayerId===dl._fillLayerId);
+      if (_flFillRef) _edDrawSharp(_flFillRef, _compCtx);   // v42.51: referencia del bote = píxeles reales, sin desenfoque
+      _compCtx.drawImage(dl._canvas, x0, y0, fw, fh, 0, 0, fw, fh);
+    }
+    const orig = _compCtx.getImageData(0, 0, rw, rh).data;
+
+    // Semilla binarizada. v41.07 — BUGFIX Alberto: umbral bajado de 128 (50% opacidad) a 10 — la tinta debe limitar el relleno con independencia de
+    // su opacidad, mientras sea visible (ver _edFloodFillOnLayer, mismo criterio). Binarizado: alfa > 10 → (R,G,B,255) · si no → (0,0,0,0).
+    const lx = lxF - rx0, ly = lyF - ry0;
+    const si0 = (ly*rw+lx)*4;
+    let tR = 0, tG = 0, tB = 0, tA = 0;
+    if (orig[si0+3] > 10) { tR = orig[si0]; tG = orig[si0+1]; tB = orig[si0+2]; tA = 255; }
+    if (tR===fR && tG===fG && tB===fB && tA===fA) return { same: true };
+
+    // Flood fill sobre la referencia binarizada. La semilla viene de la composición FillLayer+DrawLayer, por lo que los trazos son barreras por
+    // color diferente, y el fill se expande sólo por píxeles del mismo color — sin restricciones adicionales.
+    const _mT  = (tR <= TOL && tG <= TOL && tB <= TOL && tA <= TOL);   // píxel binarizado transparente (0,0,0,0) coincide con la semilla
+    const _mAo = ((255 - tA) <= TOL);                                   // alfa 255 del píxel binarizado opaco coincide con la semilla
+    function match(i){
+      if (orig[i+3] > 10) return _mAo && Math.abs(orig[i]-tR)<=TOL && Math.abs(orig[i+1]-tG)<=TOL && Math.abs(orig[i+2]-tB)<=TOL;
+      return _mT;
+    }
+    const filled = new Uint8Array(rw*rh);
+    const stack = [];
+    let count = 1, minX = lx, maxX = lx, minY = ly, maxY = ly;
+    stack.push({y:ly, left:lx, right:lx, dy:1});
+    stack.push({y:ly, left:lx, right:lx, dy:-1});
+    filled[ly*rw+lx]=1;
+
+    while(stack.length){
+      if (abortLim && (minX < abortLim.l || maxX > abortLim.r || minY < abortLim.t || maxY > abortLim.b)) return { abort: true };
+      const {y, left, right, dy} = stack.pop();
+      const ny2 = y+dy;
+      if(ny2<0||ny2>=rh) continue;
+      let x=left;
+      while(x>0 && !filled[ny2*rw+(x-1)] && match((ny2*rw+(x-1))*4)) x--;
+      let rx=right;
+      while(rx<rw-1 && !filled[ny2*rw+(rx+1)] && match((ny2*rw+(rx+1))*4)) rx++;
+      let segStart=-1;
+      for(let sx=x;sx<=rx;sx++){
+        const idx=ny2*rw+sx;
+        if(!filled[idx] && match(idx*4)){
+          if(segStart===-1) segStart=sx;
+          filled[idx]=1; count++;
+          if(sx<minX) minX=sx; if(sx>maxX) maxX=sx; if(ny2<minY) minY=ny2; if(ny2>maxY) maxY=ny2;
+        } else if(segStart!==-1){
+          stack.push({y:ny2,left:segStart,right:sx-1,dy:dy});
+          stack.push({y:ny2,left:segStart,right:sx-1,dy:-dy});
+          segStart=-1;
+        }
+      }
+      if(segStart!==-1){
+        stack.push({y:ny2,left:segStart,right:rx,dy:dy});
+        stack.push({y:ny2,left:segStart,right:rx,dy:-dy});
       }
     }
-    if(segStart!==-1){
-      stack.push({y:ny2,left:segStart,right:rx,dy:dy});
-      stack.push({y:ny2,left:segStart,right:rx,dy:-dy});
+    if (abortLim && (minX < abortLim.l || maxX > abortLim.r || minY < abortLim.t || maxY > abortLim.b)) return { abort: true };
+    return { orig, filled, count, minX, maxX, minY, maxY, lx, ly, tA, rx0, ry0, rw, rh };
+  }
+
+  // Pasada 1 (ventana alrededor de la semilla) → pasada 2 (lienzo entero) si el relleno llega al borde de la ventana.
+  let R = null, _ffTries = 0;
+  if (_ffSess && _ffSameSize) {
+    const rx0 = Math.max(0, lxF - _ED_FILL_WIN_HALF), ry0 = Math.max(0, lyF - _ED_FILL_WIN_HALF);
+    const rx1 = Math.min(fw, lxF + _ED_FILL_WIN_HALF + 1), ry1 = Math.min(fh, lyF + _ED_FILL_WIN_HALF + 1);
+    const rw = rx1 - rx0, rh = ry1 - ry0;
+    if (rw * rh < fw * fh * 0.5) {
+      const M = _ED_FILL_WIN_MARGIN;
+      _ffTries++;
+      R = _ffRun(rx0, ry0, rw, rh, {
+        l: rx0 > 0 ? M : -1, t: ry0 > 0 ? M : -1,
+        r: rx1 < fw ? rw - 1 - M : Infinity, b: ry1 < fh ? rh - 1 - M : Infinity
+      });
+      if (R.same) return;
+      if (R.abort) R = null;
     }
   }
+  if (!R) { _ffTries++; R = _ffRun(0, 0, fw, fh, null); if (R.same) return; }
+  const tA = R.tA, lx = R.lx, ly = R.ly;
+  const orig = R.orig, rx0 = R.rx0, ry0 = R.ry0, rw = R.rw, rh = R.rh;
+  let filled = R.filled;                // let: el cierre virtual (v41.98) puede sustituirlo
+  let _ffCount = R.count;
+  let gMinX = R.minX, gMaxX = R.maxX, gMinY = R.minY, gMaxY = R.maxY;   // rectángulo del relleno (coordenadas locales de la zona leída)
 
   // ── Detección de fuga: si el relleno ha alcanzado casi todo el lienzo de
   // trabajo, es señal de que se ha colado por un hueco de tinta. En vez de
   // pintarlo todo se aplica el cierre VIRTUAL de huecos (v41.98), que trabaja
   // sólo sobre la máscara de barrera. v41.100 — el antiguo cierre que escribía
   // tinta en el dibujo y reintentaba el relleno se retiró: la tinta no se toca nunca.
-  let _ffFilledCount = 0;
-  for (let _fci = 0; _fci < fw*fh; _fci++) if (filled[_fci]) _ffFilledCount++;
-  const _ffLeak = (_ffFilledCount / (fw*fh)) >= 0.9;
-  _edFCL('edFloodFill: filled=' + _ffFilledCount + '/' + (fw*fh) + ' (' + (_ffFilledCount/(fw*fh)*100).toFixed(1) + '%) — ¿fuga? ' + (_ffLeak ? 'SÍ' : 'no'));
+  // (Una ventana ocupa < 50 % del lienzo: sólo la pasada de lienzo entero puede tener fuga.)
+  const _ffLeak = (_ffCount / (fw*fh)) >= 0.9;
+  _edFCL('edFloodFill: filled=' + _ffCount + '/' + (fw*fh) + ' (' + (_ffCount/(fw*fh)*100).toFixed(1) + '%) — ¿fuga? ' + (_ffLeak ? 'SÍ' : 'no') +
+    ' · zona leída ' + rw + '×' + rh + ' (' + _ffTries + (_ffTries > 1 ? ' pasadas' : ' pasada') + ')');
   // Cierre VIRTUAL de huecos de hasta 2 px (con cualquier opacidad de tinta; lápiz suave incluido): ver _edFillRetryVirtual.
   if (_ffLeak && tA === 0) {
     let _vr = null;
     try { _vr = _edFillRetryVirtual(orig, fw, fh, lx, ly); } catch (_e) { console.warn('[fill] cierre virtual:', _e); }
     _edFCL('edFloodFill: cierre virtual de huecos — ' + (_vr ? 'SÍ (radio ' + _vr.r + ' px, relleno ' + _vr.count + ' px)' : 'no aplicable'));
-    if (_vr) filled = _vr.filled;
+    if (_vr) {
+      filled = _vr.filled;
+      _ffCount = 0; for (let _fi = 0; _fi < fw*fh; _fi++) if (filled[_fi]) _ffCount++;
+      gMinX = 0; gMaxX = fw - 1; gMinY = 0; gMaxY = fh - 1;   // el cierre virtual puede cambiar el relleno por cualquier parte: rectángulo = lienzo entero
+    }
   }
 
-  // ── Relleno bajo la tinta, acotado a unos px (ver _edFillUnderInk) ──────
-  let _extAlpha = null;
-  {
+  // Escribir el resultado. Para preservar la editabilidad futura el relleno se escribe en SU capa (la del bote) y la tinta queda intacta:
+  //   · Píxeles rellenados (filled=1): color fill
+  //   · Extensión bajo la tinta (_edFillUnderInk): color fill con alfa fA, acotada a unos px
+  //   · Resto: valor EXACTO que ya tenía la capa (nunca se compone con drawImage: mezclaría semitransparentes del trazo con el fill).
+  const _ffDest = _edTmp.bucket;
+  if (_ffSess) {
+    // Rectángulo afectado = rectángulo del relleno + extensión bajo la tinta (≤ cap px), recortado a la zona leída
+    const cap = _ED_FILL_UNDER_INK_PX;
+    const sx0 = Math.max(0, gMinX - cap), sy0 = Math.max(0, gMinY - cap), sx1 = Math.min(rw - 1, gMaxX + cap), sy1 = Math.min(rh - 1, gMaxY + cap);   // locales
+    const sw = sx1 - sx0 + 1, sh = sy1 - sy0 + 1;
+    const cx0 = rx0 + sx0, cy0 = ry0 + sy0;                                                                                                          // en el lienzo
+    // Relleno bajo la tinta, acotado a unos px (ver _edFillUnderInk) — sólo sobre ese rectángulo
+    let _extAlpha = null;
     const _inkRef = _edTmp.pen || dl;
     if (_inkRef?._canvas && _inkRef._canvas.width === fw && _inkRef._canvas.height === fh) {
       const _inkCtx = _inkRef._ctx || _inkRef._canvas.getContext('2d');
-      _extAlpha = _edFillUnderInk(filled, _inkCtx.getImageData(0, 0, fw, fh).data, fw, fh, fA);
+      const _fSub = new Uint8Array(sw * sh);
+      for (let yy = 0; yy < sh; yy++) _fSub.set(filled.subarray((sy0 + yy) * rw + sx0, (sy0 + yy) * rw + sx0 + sw), yy * sw);
+      _extAlpha = _edFillUnderInk(_fSub, _inkCtx.getImageData(cx0, cy0, sw, sh).data, sw, sh, fA);
     }
-  }
-
-  // Escribir resultado al DrawLayer combinando a nivel de píxel
-  // Para preservar la editabilidad futura, el DrawLayer queda con:
-  //   · Píxeles rellenados (filled=1): color fill opaco
-  //   · Resto: valor EXACTO de origData (semitransparentes del trazo intactos)
-  // NO usar ctx.drawImage() para composicionar — mezcla semitransparentes
-  // con el fill convirtiéndolos en opacos y rompiendo futuros rellenos.
-  const resultImageData = ctx.createImageData(fw, fh);
-  const rd = resultImageData.data;
-  for(let i=0; i<fw*fh; i++){
-    const pi=i*4;
-    if(filled[i]){
-      rd[pi]=fR; rd[pi+1]=fG; rd[pi+2]=fB; rd[pi+3]=fA;
-    } else {
-      rd[pi]=orig[pi]; rd[pi+1]=orig[pi+1]; rd[pi+2]=orig[pi+2]; rd[pi+3]=orig[pi+3];
-    }
-  }
-
-  // Escribir resultado en _edTmp.bucket (capa temporal del bote) si existe
-  const _ffDest = _edTmp.bucket;
-  let _filledCount = 0; for (let _fi=0;_fi<fw*fh;_fi++) if (filled[_fi]) _filledCount++;
-  if (_ffDest?._canvas) {
     const _ffCtx = _ffDest._ctx;
-    const _ffPrev = _ffCtx.getImageData(0, 0, fw, fh);
+    const _ffPrev = _ffCtx.getImageData(cx0, cy0, sw, sh);
     const _ffPrevD = _ffPrev.data;
-    for (let _fi = 0; _fi < fw * fh; _fi++) {
-      const _pi = _fi * 4;
-      if (filled[_fi]) {
-        _ffPrevD[_pi]=fR; _ffPrevD[_pi+1]=fG; _ffPrevD[_pi+2]=fB; _ffPrevD[_pi+3]=fA;
-      } else if (_extAlpha && _extAlpha[_fi] > 0) {
-        _ffPrevD[_pi]=fR; _ffPrevD[_pi+1]=fG; _ffPrevD[_pi+2]=fB; _ffPrevD[_pi+3]=_extAlpha[_fi];
+    for (let yy = 0; yy < sh; yy++) {
+      const fi0 = (sy0 + yy) * rw + sx0, pi0 = yy * sw;
+      for (let xx = 0; xx < sw; xx++) {
+        const _pi = (pi0 + xx) * 4;
+        if (filled[fi0 + xx]) {
+          _ffPrevD[_pi]=fR; _ffPrevD[_pi+1]=fG; _ffPrevD[_pi+2]=fB; _ffPrevD[_pi+3]=fA;
+        } else if (_extAlpha && _extAlpha[pi0 + xx] > 0) {
+          _ffPrevD[_pi]=fR; _ffPrevD[_pi+1]=fG; _ffPrevD[_pi+2]=fB; _ffPrevD[_pi+3]=_extAlpha[pi0 + xx];
+        }
       }
     }
-    _ffCtx.putImageData(_ffPrev, 0, 0);
-    _edFCL('edFloodFill: escrito en _edTmp.bucket (sesión activa) — filled=' + _filledCount +
-      ' px | bucket tras escribir: ' + _edFCCanvasInfo(_ffDest._canvas, _ffCtx));
+    _ffCtx.putImageData(_ffPrev, cx0, cy0);
+    _edFCL('edFloodFill: escrito en _edTmp.bucket (sesión activa) — filled=' + _ffCount + ' px · rectángulo escrito ' + sw + '×' + sh + ' · ' + (performance.now() - _ffT0).toFixed(1) +
+      ' ms | bucket tras escribir: ' + _edFCCanvasInfo(_ffDest._canvas, _ffCtx));
   } else {
+    // Fuera de sesión de dibujo (rutas de emergencia): siempre sobre el lienzo entero, como en la v42.93.
+    let _extAlpha = null;
+    {
+      const _inkRef = _edTmp.pen || dl;
+      if (_inkRef?._canvas && _inkRef._canvas.width === fw && _inkRef._canvas.height === fh) {
+        const _inkCtx = _inkRef._ctx || _inkRef._canvas.getContext('2d');
+        _extAlpha = _edFillUnderInk(filled, _inkCtx.getImageData(0, 0, fw, fh).data, fw, fh, fA);
+      }
+    }
+    const _filledCount = _ffCount;
     // Fallback: escribir en FillLayer real (fuera de sesión de dibujo)
     const _flFill = page.layers.find(l => l.type==='fill' && l._drawLayerId === dl._fillLayerId);
     if (_flFill) {
@@ -21740,6 +21788,17 @@ function edFloodFill(nx, ny){
       _flFill._ctx.putImageData(_flPrev, 0, 0);
       _edFCL('edFloodFill: FALLBACK — escrito directamente en FillLayer real (fuera de sesión) — filled=' + _filledCount + ' px');
     } else {
+      // Imagen de resultado (sólo aquí): rellenados = color fill · resto = valor EXACTO de la tinta (orig)
+      const resultImageData = ctx.createImageData(fw, fh);
+      const rd = resultImageData.data;
+      for(let i=0; i<fw*fh; i++){
+        const pi=i*4;
+        if(filled[i]){
+          rd[pi]=fR; rd[pi+1]=fG; rd[pi+2]=fB; rd[pi+3]=fA;
+        } else {
+          rd[pi]=orig[pi]; rd[pi+1]=orig[pi+1]; rd[pi+2]=orig[pi+2]; rd[pi+3]=orig[pi+3];
+        }
+      }
       ctx.putImageData(resultImageData, x0, y0);
       _edFCL('edFloodFill: FALLBACK EXTREMO — sin _edTmp.bucket NI FillLayer vinculado — escrito DIRECTAMENTE en la capa de tinta (dl._ctx) — filled=' + _filledCount + ' px');
     }
@@ -41736,7 +41795,8 @@ function edOpenCamera(onCapture) {
 
 /* ── T15: Importar archivo con capas (PSD / XCF / TIFF) ──
    Cada capa visible se convierte en un ImageLayer independiente en el editor.
-   Las librerías se cargan dinámicamente desde CDN solo cuando se necesitan. */
+   Las librerías se cargan dinámicamente solo cuando se necesitan. v42.94: PSD (ag-psd) y TIFF (UTIF) van con la app, en js/vendor/ (funcionan sin
+   conexión; sw.js las guarda aparte); XCF (xcfreader) sigue pidiéndose a jsDelivr: el paquete npm no trae ese fichero de navegador (ver V42_94). */
 
 async function _edLoadScript(url) {
   return new Promise((resolve, reject) => {
@@ -41763,7 +41823,7 @@ async function edImportLayers(file) {
   try {
     if(ext === 'psd') {
       // Cargar bundle UMD de ag-psd (expone window.agPsd)
-      await _edLoadScript('https://unpkg.com/ag-psd@20.0.0/dist/bundle.js');
+      await _edLoadScript('js/vendor/ag-psd-20.0.0.js');   // v42.94: copia LOCAL (antes https://unpkg.com/ag-psd@20.0.0/dist/bundle.js): funciona sin conexión
       // Inicializar el canvas factory para browser (obligatorio antes de readPsd)
       if(!window._agPsdInit) {
         window.agPsd.initializeCanvas(
@@ -41894,7 +41954,7 @@ async function edImportLayers(file) {
       rawLayers.reverse();
 
     } else if(ext === 'tif' || ext === 'tiff') {
-      await _edLoadScript('https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.min.js');
+      await _edLoadScript('js/vendor/UTIF-3.1.0.js');   // v42.94: copia LOCAL (antes jsDelivr, utif@3.1.0/UTIF.min.js): funciona sin conexión
       const ifds = UTIF.decode(buf);
       // Un TIFF multipágina son imágenes INDEPENDIENTES (páginas escaneadas,
       // no capas de una misma composición) — no hay ninguna posición relativa
