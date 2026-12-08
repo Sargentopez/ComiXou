@@ -42,7 +42,7 @@
 //     sin descargar de nuevo lo que no cambió).
 //   · El lector pasa por aquí (antes se excluía): funciona sin conexión con las obras descargadas o preparadas en el dispositivo.
 //   · Librerías pesadas de terceros (js/vendor/: importar PSD/TIFF) en su propia caché, que NO se borra al actualizar la app (se bajan una vez).
-const CACHE = 'comxow-v42-94';
+const CACHE = 'comxow-v42-95';
 const LIBS_CACHE = 'comxow-libs-1';   // js/vendor/*: nunca cambia con la versión de la app (el nombre del fichero lleva la versión de la librería)
 const NET_TIMEOUT = 5000;             // ms que se espera a la red antes de servir lo guardado
 const FETCH_TIMEOUT = 40000;          // ms por fichero en la instalación

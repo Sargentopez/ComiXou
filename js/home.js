@@ -656,6 +656,16 @@ function setupPageNav() {
     if (!_homeFacets) _homeLoadFacets();
   });
 
+  // v42.95 — BUG reportado por Alberto: «la casilla junto a la lupa [del buscador] no permite escribir dentro, se cierra la ventana».
+  // Causa: header.js cierra TODOS los .dropdown-menu con cualquier clic en cualquier parte de la página, sin mirar dónde cae, y el
+  // clic de tocar la casilla —igual que el del relleno de su fila o el del mensaje «No hay…»— llegaba hasta allí burbujeando: el
+  // desplegable pasaba a display:none con la casilla dentro, el navegador la desenfocaba y el teclado se bajaba, así que no se podía
+  // escribir. Los elementos de la lista ya paraban su propio clic (buildFilterItem) y la lupa también; la casilla no.
+  // Estándar en desplegables con campos de texto (Bootstrap ignora los clics que nacen en un input dentro del menú): un clic DENTRO del
+  // menú no es un «clic fuera». Se corta aquí, en el propio menú, y así nada de lo que se toque dentro lo cierra; lo cierran el botón
+  // «Buscador», elegir o ejecutar una búsqueda (applyFilter / applyPrefixFilter) o tocar fuera (listener de document, más abajo).
+  filtrosMenu?.addEventListener('click', (e) => e.stopPropagation());
+
   // Cierre solo al ejecutar la búsqueda (applyFilter ya cierra el menú) o al
   // tocar/clicar fuera (listener de document más abajo) — ya NO se cierra al
   // salir con el ratón: eso cerraba el buscador mientras aún se estaba
