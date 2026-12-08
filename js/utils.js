@@ -846,6 +846,74 @@ function appConfirm(msg, onOk, okLabel, onCancel) {  // onCancel (opcional, v40.
 }
 
 /* ══════════════════════════════════════════
+   CONDICIONES DE USO — primera aceptación (v42.90)
+   Hasta la v42.89 se pedían al abrir la app, en la ventana de bienvenida (index.html, #cxIntro). Petición de Alberto: ahora no
+   salen al acceder, sino la PRIMERA vez que se toca «✚ Nueva obra» (my-works.js, _mcCreateBlankWork): leer y navegar no
+   obliga a aceptar nada, crear sí. Se usa la misma marca de siempre (localStorage cx_terms_accepted_v1), así que quien ya las
+   había aceptado no vuelve a verlas. Sin la casilla marcada «Continuar» no se activa; «Cancelar», tocar fuera o Escape cierran
+   sin aceptar (y sin crear la obra). El enlace abre las condiciones en una pestaña nueva (vista #terms, views.js).
+   ══════════════════════════════════════════ */
+const CX_TERMS_KEY = 'cx_terms_accepted_v1';
+let _cxTermsMem     = false;   // aceptadas en esta sesión aunque el navegador no deje escribir en localStorage
+let _cxTermsPending = null;    // promesa del diálogo abierto: un segundo toque no abre otro encima
+
+function cxTermsAccepted() {
+  if (_cxTermsMem) return true;
+  try { return !!localStorage.getItem(CX_TERMS_KEY); } catch (_) { return false; }
+}
+
+// Resuelve true si las condiciones ya estaban aceptadas o se aceptan ahora; false si se cancela.
+function cxAskTerms() {
+  if (cxTermsAccepted()) return Promise.resolve(true);
+  if (_cxTermsPending) return _cxTermsPending;
+  _cxTermsPending = new Promise(resolve => {
+    const ov = document.createElement('div');
+    ov.id = 'cxTermsModal';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.setAttribute('aria-labelledby', 'cxTermsTitle');
+    ov.innerHTML = `
+      <div class="cx-terms-card">
+        <p class="cx-terms-title" id="cxTermsTitle">${I18n.t('intro_termsAskTitle')}</p>
+        <label class="cx-terms-check">
+          <input type="checkbox" id="cxTermsCheck">
+          <span>${I18n.t('intro_acceptPrefix')}</span>
+          <a href="#terms" target="_blank" rel="noopener">${I18n.t('intro_termsLink')}</a>
+        </label>
+        <div class="cx-terms-actions">
+          <button type="button" class="btn btn-outline" id="cxTermsCancel">${I18n.t('cancel')}</button>
+          <button type="button" class="btn btn-primary" id="cxTermsOk" disabled>${I18n.t('intro_continue')}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+    const chk = ov.querySelector('#cxTermsCheck'), ok = ov.querySelector('#cxTermsOk'), cancel = ov.querySelector('#cxTermsCancel');
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(false); } };
+    function close(accepted) {
+      document.removeEventListener('keydown', onKey, true);
+      ov.remove();
+      _cxTermsPending = null;
+      if (accepted) {
+        _cxTermsMem = true;
+        try { localStorage.setItem(CX_TERMS_KEY, '1'); } catch (_) {}
+      }
+      resolve(accepted);
+    }
+    chk.addEventListener('change', () => { ok.disabled = !chk.checked; });
+    ok.addEventListener('click', () => { if (chk.checked) close(true); });
+    cancel.addEventListener('click', () => close(false));
+    // Tocar fuera cierra, pero en el CLIC (no al empezar el toque): si se quitara el diálogo en el pointerdown, el clic que el
+    // navegador genera justo después caería sobre lo que haya debajo (un botón de la cabecera, p. ej.) y lo activaría.
+    // Solo cuenta si el toque empezó Y terminó fuera de la tarjeta (arrastrar desde dentro del texto no lo cierra).
+    let _down = false;
+    ov.addEventListener('pointerdown', e => { _down = (e.target === ov); });
+    ov.addEventListener('click', e => { const d = _down; _down = false; if (d && e.target === ov) close(false); });
+    document.addEventListener('keydown', onKey, true);
+    try { chk.focus({ preventScroll: true }); } catch (_) {}   // teclado en PC: Espacio marca, Tab llega a los botones
+  });
+  return _cxTermsPending;
+}
+
+/* ══════════════════════════════════════════
    CONTADOR DE CARGA BLOQUEANTE — my-works → editor
    Se inicia al tocar "editar" sobre cualquier obra (ver my-works.js) y
    bloquea toda interacción con la app hasta que el editor general confirma

@@ -1568,8 +1568,9 @@ const TRANSLATIONS = {
     gcp_typeObject:         "📦 Objeto",
     gcp_positionLabel:      "Posición",
     gcp_mirrorHorizTitle:   "Reflejar horizontalmente",
-    // Ventana de bienvenida / condiciones de uso (index.html, #cxIntro) y
-    // vista placeholder de condiciones de uso (views.js, 'terms').
+    // Condiciones de uso: diálogo que sale al tocar «Nueva obra» por primera vez (cxAskTerms, js/utils.js; hasta la v42.89
+    // salía en la ventana de bienvenida, index.html #cxIntro) y vista de condiciones de uso (views.js, 'terms').
+    intro_termsAskTitle:    "Antes de crear tu primera obra",
     intro_acceptPrefix:     "He leído y acepto las",
     intro_termsLink:        "condiciones de uso",
     intro_continue:         "Continuar",
@@ -3190,8 +3191,9 @@ const TRANSLATIONS = {
     gcp_typeObject:         "📦 Object",
     gcp_positionLabel:      "Position",
     gcp_mirrorHorizTitle:   "Mirror horizontally",
-    // Welcome / terms-of-use window (index.html, #cxIntro) and placeholder
-    // terms-of-use view (views.js, 'terms').
+    // Terms of use: dialog shown the first time «New work» is tapped (cxAskTerms, js/utils.js; up to v42.89 it was shown in the
+    // welcome window, index.html #cxIntro) and terms-of-use view (views.js, 'terms').
+    intro_termsAskTitle:    "Before you create your first work",
     intro_acceptPrefix:     "I have read and accept the",
     intro_termsLink:        "terms of use",
     intro_continue:         "Continue",

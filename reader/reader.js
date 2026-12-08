@@ -5302,7 +5302,7 @@ function _startScrollReader() {
     // navegador nunca llega a mover nada, así que no hay nada que corregir
     // ni que pueda confundir al touchend que detecta el botón.
     const _odx = e.touches[0].clientX - _osx, _ody = e.touches[0].clientY - _osy;
-    if (_panelHasNavButton(RS.panels[RS.idx])) {
+    if (_panelHasNavButton(RS.panels[RS.idx]) || _rAnimBlockFwd()) {   // v42.90: también con animaciones con final sin terminar
       const goingFwd = isH ? _odx < 0 : _ody < 0;
       if (goingFwd) e.preventDefault();
     }
@@ -5368,6 +5368,7 @@ function _startScrollReader() {
       _render();
       _updateOverlay();
     } else if (RS.idx < RS.panels.length - 1) {
+      if (_rAnimBlockFwd()) return; // v42.90: animaciones con final sin terminar (revelar textos, arriba, sí funciona)
       if (_plGateClosed(RS.idx + 1)) { _plGateNotify(); return; } // v41.78: la siguiente aún se está cargando
       _snapTo(RS.idx + 1);
     }
@@ -5436,7 +5437,8 @@ function _startScrollReader() {
         // discretos, así que se colaba igual sin esto.
         // BUG CORREGIDO — Alberto: "permite el desplazamiento de hoja con
         // gestos" en una hoja con botón propio.
-        if (_goingFwdNow && _panelHasNavButton(RS.panels[_prevSI])) {
+        // v42.90: lo mismo si la hoja que se abandona tiene animaciones con final sin terminar (_rAnimBlockFwd).
+        if (_goingFwdNow && (_panelHasNavButton(RS.panels[_prevSI]) || _rAnimBlockFwd(_prevSI))) {
           container.scrollTo({ left: isH ? _prevSI * size : 0, top: isH ? 0 : _prevSI * size, behavior: 'instant' });
           return;
         }
@@ -5561,7 +5563,7 @@ function _startScrollReader() {
     // criterio y mismo bug corregido que en el touchmove gemelo de overlay,
     // ver su comentario para el detalle completo.
     const _cdx = e.touches[0].clientX - _csx, _cdy = e.touches[0].clientY - _csy;
-    if (_panelHasNavButton(RS.panels[RS.idx])) {
+    if (_panelHasNavButton(RS.panels[RS.idx]) || _rAnimBlockFwd()) {   // v42.90: también con animaciones con final sin terminar
       const goingFwd = isH ? _cdx < 0 : _cdy < 0;
       if (goingFwd) e.preventDefault();
     }
@@ -5614,8 +5616,11 @@ function _startScrollReader() {
     _rzWheelZoom(e, RS.canvas);
     // v41.78 — la rueda hacia una hoja contigua que aún se está cargando se cancela ANTES de que el navegador empiece a desplazar
     // (corregir el scroll después peleaba con la animación de la rueda y el ajuste a las hojas: la vista se quedaba a medio camino).
-    if (e.ctrlKey || e.defaultPrevented || !_plGateOn()) return;
+    // v42.90 — lo mismo con la rueda hacia delante mientras la hoja tiene animaciones con final sin terminar.
+    if (e.ctrlKey || e.defaultPrevented) return;
     const d = isH ? (e.deltaX || (e.shiftKey ? e.deltaY : 0)) : e.deltaY;
+    if (d > 0 && _rAnimBlockFwd()) { e.preventDefault(); return; }
+    if (!_plGateOn()) return;
     if (d && _plGateClosed(RS.idx + (d > 0 ? 1 : -1))) { e.preventDefault(); _plGateNotify(); }
   }, { passive: false });
 
@@ -5817,7 +5822,8 @@ function _pageNavUpdate() {
   const toggleBtn = document.getElementById('pageNavToggle');
   // Hoja de recorrido dirigido (Alberto: botón de autor "ir a hoja...") — la
   // barra tampoco debe poder usarse como atajo para saltarse esa restricción.
-  const restricted = _panelHasNavButton(RS.panels[RS.idx]);
+  // v42.90: también mientras la hoja tiene animaciones con final sin terminar (la barra sería un atajo para saltárselas).
+  const restricted = _panelHasNavButton(RS.panels[RS.idx]) || _rAnimBlockFwd();
   if (toggleBtn) {
     toggleBtn.textContent = current + '/' + total;
     toggleBtn.disabled = restricted;
@@ -5836,7 +5842,7 @@ function _pageNavOpenBar() {
   // Defensa adicional: aunque el botón esté deshabilitado (lo normal), no
   // abrir si por lo que sea se llega a llamar igualmente en una hoja
   // restringida.
-  if (_panelHasNavButton(RS.panels[RS.idx])) return;
+  if (_panelHasNavButton(RS.panels[RS.idx]) || _rAnimBlockFwd()) return;
   const bar    = document.getElementById('pageNavBar');
   const scrim  = document.getElementById('pageNavScrim');
   const slider = document.getElementById('pageNavSlider');
@@ -7486,6 +7492,75 @@ function _resetPanelAnims(idx) {
       delete layer._pathCurRotDeg;
     }
   });
+  _rAnimGateArm(idx); // v42.90: ¿tiene la hoja animaciones con final? Entonces no se avanza hasta que terminen
+}
+
+// ── v42.90 · Una hoja con animaciones que TIENEN FINAL no se puede pasar hasta que terminan ─────────────────────────────────
+// Petición de Alberto: «a menudo durante la lectura se pasan hojas antes de que las animaciones se hayan reproducido. Debe
+// detectarse si en la hoja hay animaciones que no tengan reproducción infinita y en tales casos, que el avance no funcione hasta
+// finalizada la reproducción de las animaciones».
+//  · Qué cuenta como «con final»: lo que decide AnimClock.finiteRemainingMs (js/anim-clock.js, con sus pruebas): animación con
+//    repeticiones finitas o «detener al final», recorrido que se detiene al final, «ejecutar una sola vez» y, en esos casos, su retardo
+//    de inicio. NO bloquea: lo infinito (repetir «∞»), los GIF (se repiten sin fin en el lector), los recorridos que reinician o
+//    rebobinan y lo que se reinicia solo («reiniciar tras N s»).
+//  · Cuándo se calcula: al llegar a la hoja, en _resetPanelAnims — el único punto por el que pasa toda llegada (avanzar, retroceder,
+//    arrastrar, botón del autor, barra de hojas, giro de pantalla, hoja que acaba de cargarse) —, justo después de reiniciar el
+//    estado de cada capa. Queda RS._animGate = { idx, until } con el mismo reloj que el motor (Date.now()).
+//  · Qué se bloquea: SOLO el cambio de hoja hacia ADELANTE por el avance normal: toque o clic a la derecha, deslizar, teclas, rueda,
+//    barra de desplazamiento y la barra de hojas (se atenúa, como en una hoja con botón propio). Siguen funcionando: revelar el
+//    siguiente texto de la hoja, retroceder, los botones «ir a hoja» del autor (salto deliberado), los enlaces y el zoom.
+//  · Seguridad: el bloqueo se levanta SOLO por tiempo (no depende de que el reloj de animaciones corra, ni de una bandera que alguien
+//    olvide poner), nunca dura más de _RD_ANIM_GATE_MAX_MS, y la espera de giro de pantalla (_RO.hold) tiene su propio máximo
+//    (js/orient-lock.js). Quien lea una hoja ya vista no espera más que la primera vez: cada llegada reinicia sus animaciones.
+const _RD_ANIM_GATE_MAX_MS = 60000;
+function _rAnimGateArm(idx) {
+  const was = !!RS._animGate;
+  clearTimeout(RS._animGateT); RS._animGateT = 0;
+  RS._animGate = null;
+  const panel = RS.panels[idx];
+  if (panel && idx === RS.idx && !panel.isCredits && typeof AnimClock !== 'undefined' && AnimClock.finiteRemainingMs) {
+    const now = Date.now(), d = _panelDims(idx), c = { now, pw: d.pw, ph: d.ph };
+    let ms = 0;
+    (panel.layers || []).forEach(l => {
+      if (!l || l.hidden) return;   // una capa oculta no se ve: lo suyo no se espera
+      ms = Math.max(ms, AnimClock.finiteRemainingMs(l, c));
+      // animaciones dentro de un flujo de texto: las mueve el mismo motor (_animTickOne) y, con su propio estado, no se reinician al llegar
+      if (Array.isArray(l.richLines)) l.richLines.forEach(rl => { if (rl) ms = Math.max(ms, AnimClock.finiteRemainingMs(rl, c)); });
+    });
+    if (ms > 0) {
+      ms = Math.min(ms, _RD_ANIM_GATE_MAX_MS);
+      RS._animGate = { idx, until: now + ms };
+      RS._animGateT = setTimeout(_rAnimGateRelease, ms + 30);
+    }
+  }
+  if (was || RS._animGate) _rAnimGateRefreshUI();
+}
+// El temporizador salta ~30 ms después del final: se levanta el bloqueo y se actualiza lo que dependía de él.
+function _rAnimGateRelease() {
+  RS._animGateT = 0;
+  const g = RS._animGate;
+  if (!g) return;
+  const left = g.until - Date.now();
+  if (left > 0) { RS._animGateT = setTimeout(_rAnimGateRelease, left + 20); return; }   // saltó antes de tiempo: se vuelve a mirar
+  if (_RO.hold) return;   // sigue la espera de giro: _resetPanelAnims lo recalculará al soltarse (y el bloqueo sigue mientras tanto)
+  RS._animGate = null;
+  _rAnimGateRefreshUI();
+}
+function _rAnimGateRefreshUI() {
+  try { if (RS._scroll) _updateContainerTouchAction(); } catch (_) {}   // touch-action del contenedor (modos horizontal/vertical)
+  try { _pageNavUpdate(); } catch (_) {}                                 // el contador de hojas se atenúa mientras dura
+}
+// El navegador frena los temporizadores de una pestaña oculta: si al volver ya pasó la hora, el bloqueo se levanta al momento
+// (y con él el contador de hojas y el touch-action), sin esperar a que el temporizador salte tarde.
+document.addEventListener('visibilitychange', () => {
+  const g = RS._animGate;
+  if (!document.hidden && g && Date.now() >= g.until) { clearTimeout(RS._animGateT); _rAnimGateRelease(); }
+});
+// ¿Está cerrado el avance hacia delante desde la hoja idx (por defecto la actual) porque sus animaciones con final no han terminado?
+function _rAnimBlockFwd(idx) {
+  const g = RS._animGate;
+  if (!g || g.idx !== (idx === undefined ? RS.idx : idx)) return false;
+  return !!_RO.hold || Date.now() < g.until;
 }
 
 // ── Hit test de botones de capa ──────────────────────────────────────────────
@@ -7703,7 +7778,8 @@ function _updateContainerTouchAction() {
   if (!container) return;
   const isH = RS.navMode === 'horizontal';
   // v41.78: además, no se puede arrastrar hacia una hoja contigua que aún se está cargando (ver _plGateClosed).
-  const blockFwd  = _panelHasNavButton(RS.panels[RS.idx]) || _plGateClosed(RS.idx + 1);
+  // v42.90: ni hacia una hoja que aún se está cargando ni mientras la actual tenga animaciones con final sin terminar (_rAnimBlockFwd).
+  const blockFwd  = _panelHasNavButton(RS.panels[RS.idx]) || _rAnimBlockFwd() || _plGateClosed(RS.idx + 1);
   const blockBack = _panelIsJumpTarget(RS.idx) || _plGateClosed(RS.idx - 1);
   if (blockFwd && blockBack) {
     container.style.touchAction = 'none';
@@ -7811,6 +7887,7 @@ function advance() {
     _startFade(); RS.textStep++; _render(); return;
   }
   if (RS.idx < RS.panels.length - 1) {
+    if (_rAnimBlockFwd()) return; // v42.90: la hoja tiene animaciones con final que aún no han terminado (los textos de arriba sí se revelan)
     if (_plGateClosed(RS.idx + 1)) { _plGateNotify(); return; } // v41.78: la siguiente aún se está cargando: no se pasa a ella
     RS.idx++; RS.textStep = _initTextStep(RS.idx); RS.fadeAlpha = 0;
     _resetPanelAnims(RS.idx); // reiniciar animaciones desde frame 0

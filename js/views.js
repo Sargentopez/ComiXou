@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v42.89</footer>
+    <footer class="app-version">v42.90</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -246,20 +246,23 @@ async function _termsViewInit() {
   // (ver _winFitTitlePill en auth-pages.js), reutilizada aquí sin cambios.
   if (typeof _winFitTitlePill === 'function') _winFitTitlePill();
 
-  // Botón "Volver": si las condiciones YA estaban aceptadas (se llegó aquí
-  // desde el menú ⋮ de dentro de la app), vuelve a la app con normalidad.
-  // Si NO estaban aceptadas (se llegó desde el enlace de la ventana de
-  // bienvenida, en pestaña nueva — ver #cxIntro en index.html), no debe
-  // dar acceso directo a la app sin haber marcado el check antes: se limita
-  // a intentar cerrar esta pestaña, dejando la ventana de aceptación
-  // esperando en la pestaña original.
+  // Botón "Volver". Se llega a esta vista de dos maneras:
+  //  · desde el menú ⋮ de dentro de la app (Router.go('terms'), header.js): ya hay historial (Router.go usa pushState) y
+  //    volver a la app es lo normal;
+  //  · desde el enlace del diálogo «Antes de crear tu primera obra» (cxAskTerms, js/utils.js), que la abre en PESTAÑA NUEVA
+  //    (target=_blank): esa pestaña solo tiene esta entrada de historial y no hay a dónde volver en ella — la persona debe seguir
+  //    en la pestaña original, donde el diálogo espera a que marque la casilla.
+  // v42.90: hasta la v42.89 el segundo caso era el enlace de la ventana de bienvenida y, sin condiciones aceptadas, «Volver»
+  // solo intentaba cerrar la pestaña. Ahora las condiciones no se piden al abrir la app, así que «sin aceptar» también puede
+  // llegar desde el menú ⋮ (dentro de la app instalada, donde cerrar la ventana sería un error): solo se intenta cerrar cuando
+  // la pestaña no tiene más historial (history.length <= 1), y si el navegador no la cierra se vuelve a la app tras un instante.
   const backBtn = document.getElementById('termsBackBtn');
   if (backBtn) {
-    const alreadyAccepted = !!localStorage.getItem('cx_terms_accepted_v1');
     backBtn.addEventListener('click', (e) => {
       e.preventDefault();
-      if (alreadyAccepted) Router.go('home');
-      else window.close();
+      if ((typeof cxTermsAccepted === 'function' && cxTermsAccepted()) || history.length > 1) { Router.go('home'); return; }
+      try { window.close(); } catch (_) {}
+      setTimeout(() => { if (!window.closed) Router.go('home'); }, 250);
     });
   }
 

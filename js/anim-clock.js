@@ -517,10 +517,82 @@ const AnimClock = (() => {
     return true;
   }
 
+  // ── v42.90 — Bloqueo de avance del lector: ¿cuánto falta para que TERMINE lo que anima una capa? ──────────────────────
+  // Petición de Alberto: durante la lectura se pasaban hojas antes de que sus animaciones se hubieran reproducido; si la hoja tiene
+  // animaciones que NO son infinitas, no se debe poder avanzar hasta que acaben (reader/reader.js, _rAnimGateArm). Esta función decide,
+  // para UNA capa, cuántos ms faltan (contados desde ctx.now) hasta que acabe todo lo que tiene final; 0 = nada con final (sin
+  // animación, o infinita) → esa capa no bloquea. Es matemática pura: lee los campos de la capa y no escribe nada. Replica los criterios
+  // del propio motor del lector (_animTickOne y el bloque de trayectorias de _readerGifTick), que son los que deciden cuándo termina de verdad:
+  //   · Animación de fotogramas (APNG / GCP «por instrucciones» / animación dentro de un texto) que NO va gobernada por una trayectoria
+  //     sincronizada: termina tras «detener al final» (1 pasada) o tras N repeticiones (_gcpRepeatCount > 0); con 0 (infinito) no termina
+  //     nunca. Si además tiene «reiniciar tras N s» (_gcpRestartDelay) vuelve a empezar sola → tampoco. Antes de empezar espera su
+  //     retardo de inicio (_animStartAt). Un GIF importado se repite sin fin en el lector (no tiene repeticiones): no termina.
+  //   · Trayectoria (_motionPath): solo termina con «Al final: detener» (_motionPathEnd 'stop'); «reiniciar» y «rebobinar» son bucles.
+  //     Dura longitud ÷ velocidad (px/s) o, sincronizada con la animación (_motionCycles), ciclos × duración de un ciclo.
+  //   · Trayectoria sincronizada + «Ejecutar una sola vez» (_motionAnimOnce): la animación se reproduce sus ciclos y se queda quieta
+  //     aunque el recorrido siga en bucle; esa parte sí tiene final.
+  //   · Si la capa tiene varias cosas con final, termina cuando acaba la última.
+  // ctx: { now (ms, el mismo reloj que usa el motor: Date.now()), pw, ph (dimensiones de la hoja en px, para la longitud del recorrido) }.
+  // El estado que lee (_animIdx, _animPlayCount, _animStartAt, _pathStartTime, _pathStopped…) es el que deja _resetPanelAnims al llegar a
+  // la hoja (recién reiniciado); leerlo en vez de suponerlo permite también las animaciones de un texto, que NO se reinician al llegar.
+  function finiteRemainingMs(la, ctx) {
+    if (!la) return 0;
+    const now = (ctx && ctx.now) || Date.now();
+    const pw = (ctx && ctx.pw) || 360, ph = (ctx && ctx.ph) || 780;
+    const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
+    const sumTo = (arr, n) => { let t = 0; for (let i = 0; i < n && i < arr.length; i++) t += arr[i]; return t; };
+
+    const nFr       = (la._animFrames && la._animFrames.length) || 0;
+    const frameAnim = !!la._animReady && nFr > 1;                       // motor _animTickOne
+    const hasPath   = !!(la._motionPath && la._motionPath.length >= 2);
+    const stopAtEnd = !!la._gcpStopAtEnd;
+    const rep       = Math.max(0, Math.floor(num(la._gcpRepeatCount, 0)));
+    const rd        = num(la._gcpRestartDelay, 0);
+    const totalF    = layerTotalFrames(la);
+    const cycleMs   = totalF > 0 ? layerCumTimeMs(la, totalF)[totalF] : 0;
+    const cycles    = num(la._motionCycles, NaN);
+    const sync      = hasPath && cycleMs > 0 && la._motionCycles != null;  // el recorrido manda sobre los fotogramas
+    const pathEnd   = la._motionPathEnd || 'restart';
+    let end = 0;
+
+    // — Animación de fotogramas libre (no gobernada por una trayectoria sincronizada) —
+    if (frameAnim && !sync && (stopAtEnd || rep > 0)) {
+      if (rd > 0) return 0;                          // al terminar vuelve a empezar sola (y arrastra la trayectoria): no acaba nunca
+      const def = num(la._gcpFrameDelay, 0) || 100;
+      const d   = Array.from(la._animFrames, f => (f && f.delay) || def);   // el mismo retardo que usa el motor por fotograma
+      const one = sumTo(d, d.length);
+      const passes = stopAtEnd ? 1 : rep;
+      const idx = Math.min(Math.max(0, la._animIdx | 0), d.length);
+      const left = passes * one - ((la._animPlayCount | 0) * one + sumTo(d, idx));
+      const wait = la._animStartAt ? Math.max(0, la._animStartAt - now) : 0;
+      if (left > 0) end = Math.max(end, wait + left);
+    }
+
+    // — Trayectoria —
+    if (hasPath && !la._pathStopped) {
+      let durMs = 0;
+      if (sync) {
+        if (pathEnd === 'stop' && rd > 0) return 0;  // tras detenerse el motor la reinicia (FIX6): bucle
+        if (pathEnd === 'stop' && cycles > 0) durMs = Math.max(durMs, cycles * cycleMs);
+        if (la._motionAnimOnce && cycles > 0) durMs = Math.max(durMs, animOnceCap(cycles, stopAtEnd, rep) * cycleMs);
+      } else if (pathEnd === 'stop') {
+        const speed = num(la._motionSpeed, 0) || 100;                         // el motor usa «|| 100»
+        if (speed > 0) durMs = pathArcLengthPx(la._motionPath, !!la._motionPathClosed, pw, ph) / speed * 1000;
+      }
+      if (durMs > 0) {
+        // Arranque: _pathStartTime (puede estar en el futuro: temporizador de la trayectoria) o, mientras vale null, el retardo de
+        // inicio de la animación (_animStartAt) o ya.
+        const startAt = (la._pathStartTime != null) ? la._pathStartTime : (la._animStartAt || now);
+        end = Math.max(end, startAt + durMs - now);
+      }
+    }
+    return (isFinite(end) && end > 0) ? end : 0;
+  }
+
   return {
     bezierSampleClosed, pinOrigin, pathPositionAt, pathTangentDeg, pathOrientDelta, pathArcLengthPx,
     easeT, layerCumTimeMs, getCycleDurationMs, layerTotalFrames, frameProgressAt,
-    applyHoldFreeze, mpSyncFrame, animOnceCap, onceWarpRawT, pathPhaseAt, applyPathOffset
+    applyHoldFreeze, mpSyncFrame, animOnceCap, onceWarpRawT, pathPhaseAt, applyPathOffset, finiteRemainingMs
   };
 })();
 

@@ -68,8 +68,8 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <link rel="manifest" href="manifest.json">
-  <link rel="stylesheet" href="css/main.css?v=42.89">
-  <link rel="stylesheet" href="css/home.css?v=42.89">
+  <link rel="stylesheet" href="css/main.css?v=42.90">
+  <link rel="stylesheet" href="css/home.css?v=42.90">
   <!-- Fuentes autoalojadas (WOFF2) — sin dependencia de conectividad, sin llamadas a terceros -->
   <link rel="stylesheet" href="fonts/typefaces.css">
   <!-- Ventana de bienvenida/condiciones de uso (ver #cxIntro más abajo, justo tras
@@ -101,107 +101,55 @@
       padding: 0;
       box-shadow: none;
     }
-    /* Mismo ancho para la animación y el botón (la línea del checkbox se centra
-       por su propio ancho natural, ver más abajo — forzarla a 220px hacía que
-       el texto envolviera línea a línea ocupando todo el ancho, y entonces
-       "centrado" no tenía ningún efecto visible). */
-    /* Ancho de la animación: 220px. El botón mide 167px — el ancho REAL
-       pintado del conjunto checkbox+texto (medido con Playwright/Chromium
-       sobre el render real: range.getBoundingClientRect() de todo el
-       contenido del label, no la caja de 220px que lo contiene — el texto
-       envuelve a 2 líneas centradas y ninguna llega a ocupar los 220px). */
+    /* Ancho de la animación: 220px. (v42.90: hasta la v42.89 la ventana llevaba debajo la casilla «He leído y acepto las
+       condiciones de uso» y el botón «Continuar»; ahora las condiciones se piden al tocar «Nueva obra» por primera vez —
+       ver cxAskTerms en js/utils.js— y aquí solo queda la animación.) */
     #cxIntroCard img {
       width: 220px;
       height: auto; margin-bottom: 7px;
       border-radius: var(--radius, 12px);
     }
-    #cxIntroGate { display: flex; flex-direction: column; align-items: center; }
-    #cxIntroGate label {
-      display: block;
-      width: 220px;
-      text-align: center; font-family: var(--font-body, sans-serif);
-      color: var(--ink, #2C1810); font-size: .92rem; line-height: 1.5;
-      margin: 2px 0 9px;
-      cursor: pointer;
-    }
-    /* Checkbox dibujado a medida (no el nativo del navegador): el control
-       nativo reserva relleno interno invisible propio de cada navegador
-       alrededor de su marca visible. Se coloca como contenido EN LÍNEA junto
-       al texto (no como columna de una fila flex) para que, si el texto
-       envuelve a varias líneas, cada línea —incluida la primera, con el
-       checkbox— se centre como un único bloque de párrafo, en vez de
-       centrarse el checkbox y el texto por separado en columnas distintas. */
-    #cxIntroGate input[type="checkbox"] {
-      -webkit-appearance: none; appearance: none;
-      vertical-align: middle;
-      margin: 0 6px 2px 0;
-      cursor: pointer;
-      width: 18px; height: 18px;
-      border: 2px solid var(--black, #1A1A1A);
-      border-radius: 4px;
-      background: #fff;
-      position: relative;
-    }
-    #cxIntroGate input[type="checkbox"]:checked { background: var(--black, #1A1A1A); }
-    #cxIntroGate input[type="checkbox"]:checked::after {
-      content: '';
-      position: absolute; left: 5px; top: 1px;
-      width: 4px; height: 9px;
-      border: solid #fff; border-width: 0 2px 2px 0;
-      transform: rotate(45deg);
-    }
-    #cxIntroGate a { color: var(--blue, #0046CC); font-weight: 700; text-decoration: underline; }
-    #cxIntroBtn { width: 167px; justify-content: center; }
-    #cxIntroBtn:disabled { opacity: .45; cursor: not-allowed; }
   </style>
 </head>
 <body>
 
-  <!-- Ventana de bienvenida / condiciones de uso — bloqueante en primera visita,
-       solo animación mientras cargan las obras en visitas posteriores.
+  <!-- Ventana de bienvenida — solo la animación mientras cargan las obras (v42.90: ya no pide aquí las condiciones de uso;
+       se piden la primera vez que se toca «Nueva obra», ver cxAskTerms en js/utils.js).
        Vive fuera de #appView (igual que _cxLoadOverlay en utils.js) y se pinta
        con el primer parseo del HTML, antes de que se ejecute ningún script. -->
   <div id="cxIntro">
-    <div id="cxIntroCard">
+    <div id="cxIntroCard" class="cx-no-frame">
       <img src="intro-anim.webp" alt="Comxow — IDEA Y COMPARTE">   <!-- v42.89: WebP animado sin pérdida (antes intro-anim.png, APNG). Sin «?v=» a propósito: sw.js la precachea con esta misma URL -->
-      <div id="cxIntroGate">
-        <label>
-          <input type="checkbox" id="cxIntroCheck">
-          <span data-i18n="intro_acceptPrefix">He leído y acepto las</span>
-          <a href="#terms" target="_blank" rel="noopener" data-i18n="intro_termsLink">condiciones de uso</a>
-        </label>
-        <button type="button" id="cxIntroBtn" class="btn btn-primary" disabled data-i18n="intro_continue">Continuar</button>
-      </div>
     </div>
   </div>
   <script>
     (function () {
-      var KEY = 'cx_terms_accepted_v1';
       var ov   = document.getElementById('cxIntro');
-      var gate = document.getElementById('cxIntroGate');
-      var chk  = document.getElementById('cxIntroCheck');
-      var btn  = document.getElementById('cxIntroBtn');
       var hash = window.location.hash.replace('#', '');
 
-      // La propia página de condiciones de uso nunca debe quedar bloqueada por
-      // esta ventana (si no, sería imposible leerlas para poder aceptarlas) —
-      // se abre en pestaña nueva desde el enlace de abajo, así que aquí basta
+      // La propia página de condiciones de uso nunca debe quedar tapada por
+      // esta ventana — se abre en pestaña nueva desde el diálogo «Antes de
+      // crear tu primera obra» (cxAskTerms, js/utils.js), así que aquí basta
       // con no pintar nada encima cuando se entra directamente a #terms.
       if (hash === 'terms') { ov.style.display = 'none'; return; }
 
-      var already = !!localStorage.getItem(KEY);
+      // v42.90 · Esta ventana ya no pide aceptar las condiciones de uso: para todo el mundo, hayan aceptado o no, es solo la
+      // animación mientras cargan las obras. La primera aceptación se pide al tocar «✚ Nueva obra» por primera vez
+      // (cxAskTerms / cxTermsAccepted en js/utils.js; misma marca cx_terms_accepted_v1 en localStorage, así que quien ya
+      // las había aceptado no vuelve a verlas).
 
       // v42.58 · Vuelta desde el lector en la app instalada de Android. Allí el lector se abre en la MISMA ventana (ver
       // _openReaderTab en js/utils.js), así que al cerrarlo «atrás» recarga esta página cuando el navegador no puede
-      // restaurarla de la bfcache — y la animación de bienvenida se repetiría cada vez. Se omite solo si ya se aceptaron
-      // las condiciones, la marca cx_from_reader es reciente y esta carga es de verdad una navegación atrás/adelante
-      // (abrir la app de nuevo o refrescar sí la muestran). La marca se gasta al leerla.
+      // restaurarla de la bfcache — y la animación de bienvenida se repetiría cada vez. Se omite solo si la marca
+      // cx_from_reader es reciente y esta carga es de verdad una navegación atrás/adelante (abrir la app de nuevo o
+      // refrescar sí la muestran). La marca se gasta al leerla. (Hasta la v42.89 exigía además «ya aceptadas las
+      // condiciones»; sin puerta de condiciones aquí ya no hace falta.)
       var fromReader = false;
       try {
         var rdStamp = parseInt(sessionStorage.getItem('cx_from_reader') || '0', 10) || 0;
         if (rdStamp) sessionStorage.removeItem('cx_from_reader');
         var navEntry = performance.getEntriesByType('navigation')[0];
-        fromReader = already && rdStamp > 0 && (Date.now() - rdStamp) < 12 * 3600e3 && !!navEntry && navEntry.type === 'back_forward';
+        fromReader = rdStamp > 0 && (Date.now() - rdStamp) < 12 * 3600e3 && !!navEntry && navEntry.type === 'back_forward';
       } catch (e) {}
       if (fromReader) {
         ov.style.display = 'none';
@@ -250,73 +198,55 @@
       }
 
       // Oculta respetando el mínimo anterior — si ya se ha cumplido, oculta ya;
-      // si no, espera lo que falte. Solo se usa en el caso "ya aceptado antes"
-      // (ver window._cxSplashReady más abajo); la ventana de aceptación de
-      // condiciones nunca se oculta sola, la cierra la propia persona.
+      // si no, espera lo que falte (ver window._cxSplashReady más abajo).
       function hideRespectingMinimum() {
         var remaining = MIN_SHOW_MS - (Date.now() - startedAt);
         if (remaining > 0) setTimeout(hide, remaining);
         else hide();
       }
 
-      if (already) {
-        // Sin marco blanco cuando ya se habían aceptado las condiciones —
-        // solo la animación flotando sobre el fondo oscuro.
-        document.getElementById('cxIntroCard').classList.add('cx-no-frame');
-        gate.style.display = 'none';
-        // Red de SEGURIDAD, último recurso: si por lo que sea ninguna vista
-        // llama a _cxSplashReady (ver router.js / home.js), no dejar la app
-        // bloqueada para siempre.
-        //
-        // BUG QUE ESTO CORRIGE (reportado por Alberto: la animación
-        // desaparecía sin que las obras estuvieran cargadas, dejando ver
-        // "Aún no hay obras publicadas" aunque sí las hubiera): esta red de
-        // seguridad estaba fijada a MIN_SHOW_MS + 3000 = 7482ms — un número
-        // MENOR que el tiempo que _loadPublishedWorks (home.js) puede tardar
-        // de verdad en darse por vencida ante un fallo de red. Con conexión
-        // lenta o sin conexión, esta red de seguridad se disparaba ANTES de
-        // que esa carga real hubiera tenido ocasión de terminar (con éxito o
-        // con error) y llamar a _cxSplashReady() por sí misma — la animación
-        // desaparecía antes de tiempo, dejando debajo lo que hubiera en ese
-        // instante (típicamente nada aún pintado), y encima con el mensaje
-        // de "no hay obras" tal cual — del todo INCORRECTO cuando la causa
-        // real es que la carga no ha terminado o ha fallado por conexión
-        // (ver home.js, _homeLoadError).
-        //
-        // Por eso este número tiene que ser MAYOR que el presupuesto TOTAL
-        // que se le da a esa carga real antes de darla por fallida — no un
-        // valor suelto: si esos números cambian algún día en home.js, este
-        // de aquí también hay que revisarlo.
-        //
-        // ACTUALIZADO: la carga inicial ya no hace un único intento, ahora
-        // reintenta automáticamente (ver _homeStartInitialLoad en home.js —
-        // petición explícita de Alberto: no darse por vencido tras un solo
-        // intento fallido, reintentar como si se tocara "Publicados" varias
-        // veces, y solo rendirse tras un tiempo racional o al confirmar que
-        // de verdad no hay conexión). El presupuesto total de esos
-        // reintentos (_HOME_INITIAL_RETRY_BUDGET_MS) es bastante mayor que
-        // el límite de un único intento (_HOME_LOAD_TIMEOUT_MS) — esta red
-        // de seguridad tiene que cubrir la suma de ambos, con margen, o
-        // volvería a dispararse a mitad de los reintentos.
-        var HOME_LOAD_TIMEOUT_MS = 10000;    // debe coincidir con _HOME_LOAD_TIMEOUT_MS en home.js
-        var HOME_RETRY_BUDGET_MS = 45000;    // debe coincidir con _HOME_INITIAL_RETRY_BUDGET_MS en home.js
-        setTimeout(hide, Math.max(MIN_SHOW_MS, HOME_RETRY_BUDGET_MS + HOME_LOAD_TIMEOUT_MS) + 3000);
-      } else {
-        chk.addEventListener('change', function () { btn.disabled = !chk.checked; });
-        btn.addEventListener('click', function () {
-          if (!chk.checked) return;
-          localStorage.setItem(KEY, '1');
-          hide();
-        });
-      }
+      // Red de SEGURIDAD, último recurso: si por lo que sea ninguna vista
+      // llama a _cxSplashReady (ver router.js / home.js), no dejar la app
+      // bloqueada para siempre.
+      //
+      // BUG QUE ESTO CORRIGE (reportado por Alberto: la animación
+      // desaparecía sin que las obras estuvieran cargadas, dejando ver
+      // "Aún no hay obras publicadas" aunque sí las hubiera): esta red de
+      // seguridad estaba fijada a MIN_SHOW_MS + 3000 = 7482ms — un número
+      // MENOR que el tiempo que _loadPublishedWorks (home.js) puede tardar
+      // de verdad en darse por vencida ante un fallo de red. Con conexión
+      // lenta o sin conexión, esta red de seguridad se disparaba ANTES de
+      // que esa carga real hubiera tenido ocasión de terminar (con éxito o
+      // con error) y llamar a _cxSplashReady() por sí misma — la animación
+      // desaparecía antes de tiempo, dejando debajo lo que hubiera en ese
+      // instante (típicamente nada aún pintado), y encima con el mensaje
+      // de "no hay obras" tal cual — del todo INCORRECTO cuando la causa
+      // real es que la carga no ha terminado o ha fallado por conexión
+      // (ver home.js, _homeLoadError).
+      //
+      // Por eso este número tiene que ser MAYOR que el presupuesto TOTAL
+      // que se le da a esa carga real antes de darla por fallida — no un
+      // valor suelto: si esos números cambian algún día en home.js, este
+      // de aquí también hay que revisarlo.
+      //
+      // ACTUALIZADO: la carga inicial ya no hace un único intento, ahora
+      // reintenta automáticamente (ver _homeStartInitialLoad en home.js —
+      // petición explícita de Alberto: no darse por vencido tras un solo
+      // intento fallido, reintentar como si se tocara "Publicados" varias
+      // veces, y solo rendirse tras un tiempo racional o al confirmar que
+      // de verdad no hay conexión). El presupuesto total de esos
+      // reintentos (_HOME_INITIAL_RETRY_BUDGET_MS) es bastante mayor que
+      // el límite de un único intento (_HOME_LOAD_TIMEOUT_MS) — esta red
+      // de seguridad tiene que cubrir la suma de ambos, con margen, o
+      // volvería a dispararse a mitad de los reintentos.
+      var HOME_LOAD_TIMEOUT_MS = 10000;    // debe coincidir con _HOME_LOAD_TIMEOUT_MS en home.js
+      var HOME_RETRY_BUDGET_MS = 45000;    // debe coincidir con _HOME_INITIAL_RETRY_BUDGET_MS en home.js
+      setTimeout(hide, Math.max(MIN_SHOW_MS, HOME_RETRY_BUDGET_MS + HOME_LOAD_TIMEOUT_MS) + 3000);
 
       // Señal que llaman router.js (resto de vistas) y home.js (_loadPublishedWorks,
-      // solo en la vista home): "ya se puede ocultar la ventana". Si la persona
-      // aún no ha aceptado, la ventana debe permanecer — es intencionalmente
-      // bloqueante — así que esta señal se ignora hasta que acepte. Si ya había
-      // aceptado, se respeta igualmente el mínimo de MIN_SHOW_MS de arriba.
+      // solo en la vista home): "ya se puede ocultar la ventana", respetando el
+      // mínimo de MIN_SHOW_MS de arriba.
       window._cxSplashReady = function () {
-        if (!already) return;
         hideRespectingMinimum();
       };
     })();
@@ -330,66 +260,66 @@
   <!-- Core -->
   <!-- v42.54: interruptor de diagnóstico de ESTE dispositivo (botones y registros de diagnóstico, apagado de serie). Primero de todos:
        supabase-client.js, editor.js y el resto lo consultan al cargar. -->
-  <script src="js/diag.js?v=42.89"></script>
-  <script src="js/utils.js?v=42.89"></script>
-  <script src="js/anim-clock.js?v=42.89"></script>
-  <script src="js/defocus.js?v=42.89"></script>
-  <script src="js/orient-lock.js?v=42.89"></script>
-  <script src="js/editor-animctl.js?v=42.89"></script>
-  <script src="js/i18n.js?v=42.89"></script>
+  <script src="js/diag.js?v=42.90"></script>
+  <script src="js/utils.js?v=42.90"></script>
+  <script src="js/anim-clock.js?v=42.90"></script>
+  <script src="js/defocus.js?v=42.90"></script>
+  <script src="js/orient-lock.js?v=42.90"></script>
+  <script src="js/editor-animctl.js?v=42.90"></script>
+  <script src="js/i18n.js?v=42.90"></script>
   <!-- v42.81: reglas de la lectura (capas ocultas y enlaces de botones), comunes con el lector externo -->
-  <script src="js/read-rules.js?v=42.89"></script>
+  <script src="js/read-rules.js?v=42.90"></script>
   <!-- v42.82: leer y compartir obras del dispositivo sin subirlas, común con el lector externo -->
-  <script src="js/local-reading.js?v=42.89"></script>
-  <script src="js/auth.js?v=42.89"></script>
-  <script src="js/storage.js?v=42.89"></script>
-  <script src="js/pako.min.js?v=42.89"></script>
-  <script src="js/trix.umd.min.js?v=42.89"></script>
-  <script src="js/supabase-client.js?v=42.89"></script>
+  <script src="js/local-reading.js?v=42.90"></script>
+  <script src="js/auth.js?v=42.90"></script>
+  <script src="js/storage.js?v=42.90"></script>
+  <script src="js/pako.min.js?v=42.90"></script>
+  <script src="js/trix.umd.min.js?v=42.90"></script>
+  <script src="js/supabase-client.js?v=42.90"></script>
   <!-- v42.85: cuota de almacenamiento online por cuenta (aviso al superarla; ver también admin-quota.js) -->
-  <script src="js/quota.js?v=42.89"></script>
-  <script src="js/genres.js?v=42.89"></script>
+  <script src="js/quota.js?v=42.90"></script>
+  <script src="js/genres.js?v=42.90"></script>
   <!-- seed.js desactivado — solo para desarrollo local -->
-  <!-- <script src="js/seed.js?v=42.89"></script> -->
+  <!-- <script src="js/seed.js?v=42.90"></script> -->
 
   <!-- Router SPA -->
-  <script src="js/router.js?v=42.89"></script>
+  <script src="js/router.js?v=42.90"></script>
 
   <!-- Lógica de cada vista -->
-  <script src="js/home.js?v=42.89"></script>
-  <script src="js/auth-pages.js?v=42.89"></script>
-  <script src="js/editor-layers.js?v=42.89"></script>
-  <script src="js/editor-pages.js?v=42.89"></script>
-  <script src="js/editor-textdoc.js?v=42.89"></script>
-  <script src="js/omggif.js?v=42.89"></script>
-  <script src="js/UPNG.js?v=42.89"></script>
+  <script src="js/home.js?v=42.90"></script>
+  <script src="js/auth-pages.js?v=42.90"></script>
+  <script src="js/editor-layers.js?v=42.90"></script>
+  <script src="js/editor-pages.js?v=42.90"></script>
+  <script src="js/editor-textdoc.js?v=42.90"></script>
+  <script src="js/omggif.js?v=42.90"></script>
+  <script src="js/UPNG.js?v=42.90"></script>
   <!-- v42.89: mp4-muxer (MIT, Vanilagy) alojado en js/. Antes se cargaba del CDN jsDelivr y, sin conexión, el SW devolvía index.html en su lugar (error de sintaxis). -->
-  <script src="js/mp4-muxer.js?v=42.89"></script>
-  <script src="js/vector-fit.js?v=42.89"></script>
-  <script src="js/editor.js?v=42.89"></script>
-  <script src="js/logo-data.js?v=42.89"></script>
-  <script src="js/icon-data.js?v=42.89"></script>
-  <script src="js/reader.js?v=42.89"></script>
-  <script src="js/admin.js?v=42.89"></script>
-  <script src="js/admin-backup.js?v=42.89"></script>
-  <script src="js/admin-restore.js?v=42.89"></script>
-  <script src="js/admin-r2.js?v=42.89"></script>
-  <script src="js/admin-quota.js?v=42.89"></script>
+  <script src="js/mp4-muxer.js?v=42.90"></script>
+  <script src="js/vector-fit.js?v=42.90"></script>
+  <script src="js/editor.js?v=42.90"></script>
+  <script src="js/logo-data.js?v=42.90"></script>
+  <script src="js/icon-data.js?v=42.90"></script>
+  <script src="js/reader.js?v=42.90"></script>
+  <script src="js/admin.js?v=42.90"></script>
+  <script src="js/admin-backup.js?v=42.90"></script>
+  <script src="js/admin-restore.js?v=42.90"></script>
+  <script src="js/admin-r2.js?v=42.90"></script>
+  <script src="js/admin-quota.js?v=42.90"></script>
 
   <!-- Fullscreen -->
-  <script src="js/fullscreen.js?v=42.89"></script>
+  <script src="js/fullscreen.js?v=42.90"></script>
 
   <!-- My comics view -->
-  <script src="js/my-works.js?v=42.89"></script>
+  <script src="js/my-works.js?v=42.90"></script>
 
   <!-- Registro de vistas -->
-  <script src="js/views.js?v=42.89"></script>
+  <script src="js/views.js?v=42.90"></script>
 
   <!-- Header persistente -->
-  <script src="js/header.js?v=42.89"></script>
+  <script src="js/header.js?v=42.90"></script>
 
   <!-- PWA -->
-  <script src="js/pwa.js?v=42.89"></script>
+  <script src="js/pwa.js?v=42.90"></script>
 
   <!-- Arrancar -->
   <script>

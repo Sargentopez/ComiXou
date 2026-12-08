@@ -260,9 +260,9 @@ const Header = (() => {
       });
     }
 
-    /* ── Condiciones de uso — accedida ya dentro de la app (condiciones
-       necesariamente ya aceptadas), así que "Volver" en esa vista sí debe
-       llevar de vuelta a la app; ver _termsViewInit / botón Volver. ── */
+    /* ── Condiciones de uso — accedida ya dentro de la app. Desde la v42.90 las condiciones se aceptan al crear la primera
+       obra (cxAskTerms, js/utils.js), así que aquí pueden estar aceptadas o no; "Volver" en esa vista lo resuelve
+       (_termsViewInit): aceptadas → vuelve a la app; sin aceptar → intenta cerrar la pestaña y, si no puede, vuelve. ── */
     var termsBtn = document.getElementById('dotsTerms');
     if (termsBtn) {
       termsBtn.addEventListener('click', function(e) {

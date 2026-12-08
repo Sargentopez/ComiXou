@@ -2072,6 +2072,13 @@ function _mcNextUntitledTitle(user, base, skipBase, reserved) {
 }
 
 function _mcCreateBlankWork() {
+  // v42.90 · Condiciones de uso: se aceptan aquí, la primera vez que se crea una obra (antes se pedían al abrir la app).
+  // Sin aceptar no se crea nada; al aceptar se continúa con esta misma función. Va ANTES del guard de doble toque: el diálogo
+  // no es una creación, y el guard no debe quedar armado mientras la persona lee o cancela.
+  if (!cxTermsAccepted()) {
+    cxAskTerms().then(ok => { if (ok) _mcCreateBlankWork(); });
+    return;
+  }
   // Doble toque: una sola obra (el cambio de vista no es instantáneo del todo).
   if (window._mcCreatingWork) return;
   window._mcCreatingWork = true;

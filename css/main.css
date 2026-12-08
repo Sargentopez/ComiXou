@@ -753,3 +753,35 @@ body.editor-page { padding-top: 0; }
    Todo botón de diagnóstico (🩺 del editor, del editor de textos y de la matriz de animación…) lleva la clase «cx-diag-only» y solo se ve si
    este dispositivo tiene el diagnóstico activado (Administración → Diagnóstico; js/diag.js pone la clase «cx-diag-on» en <html>). Apagado de serie. */
 html:not(.cx-diag-on) .cx-diag-only { display: none !important; }
+
+/* ── v42.90 · Diálogo de condiciones de uso al crear la primera obra (cxAskTerms, js/utils.js) ──────────────────────────────
+   Mismo aspecto que tenía la casilla de la ventana de bienvenida (casilla dibujada a medida, enlace azul subrayado, botón amarillo);
+   se pinta por encima de todo (z-index) porque sale desde «Mis obras». */
+#cxTermsModal {
+  position: fixed; inset: 0; z-index: 99999;
+  background: rgba(0,0,0,.55); backdrop-filter: blur(3px);
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px; box-sizing: border-box;
+}
+.cx-terms-card {
+  width: 100%; max-width: 340px; box-sizing: border-box;
+  background: #fff; border: 2.5px solid var(--black); border-radius: 16px;
+  padding: 22px 20px 16px; box-shadow: 4px 4px 0 var(--black);
+  text-align: center; font-family: var(--font-body, sans-serif); color: var(--ink, #2C1810);
+}
+.cx-terms-title { margin: 0 0 14px; font-size: 1rem; font-weight: 800; line-height: 1.35; color: var(--black); }
+.cx-terms-check { display: block; margin: 0 0 18px; font-size: .95rem; line-height: 1.5; cursor: pointer; }
+.cx-terms-check input[type="checkbox"] {
+  -webkit-appearance: none; appearance: none;
+  vertical-align: middle; margin: 0 6px 2px 0; cursor: pointer;
+  width: 18px; height: 18px; border: 2px solid var(--black); border-radius: 4px; background: #fff; position: relative;
+}
+.cx-terms-check input[type="checkbox"]:checked { background: var(--black); }
+.cx-terms-check input[type="checkbox"]:checked::after {
+  content: ''; position: absolute; left: 5px; top: 1px; width: 4px; height: 9px;
+  border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.cx-terms-check a { color: var(--blue); font-weight: 700; text-decoration: underline; white-space: nowrap; }
+.cx-terms-actions { display: flex; gap: 8px; }
+.cx-terms-actions .btn { flex: 1; justify-content: center; }
+.cx-terms-actions .btn:disabled { opacity: .45; cursor: not-allowed; }
