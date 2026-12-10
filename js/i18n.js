@@ -613,6 +613,9 @@ const TRANSLATIONS = {
     header_openAppTitle:    "Abrir app",
     header_offlineTitle:    "Sin sesión en la nube: trabajas con las obras guardadas en este dispositivo",
     header_installTip:      "Pulsa Compartir ↑ y luego \"Añadir a inicio\"",
+    pwa_updateMsg:          "Hay una versión nueva de Comxow (v{v}).",
+    pwa_updateNow:          "Actualizar",
+    pwa_updateLater:        "Más tarde",
 
     // Mis Creaciones — my-works.js + toolbar en views.js
     mc_backToHome:       "← Publicados",
@@ -2277,6 +2280,9 @@ const TRANSLATIONS = {
     header_openAppTitle:    "Open app",
     header_offlineTitle:    "Not signed in to the cloud: you are working with the works saved on this device",
     header_installTip:      "Tap Share ↑ then \"Add to Home Screen\"",
+    pwa_updateMsg:          "A new version of Comxow is available (v{v}).",
+    pwa_updateNow:          "Update",
+    pwa_updateLater:        "Later",
 
     // My Works — my-works.js + toolbar in views.js
     mc_backToHome:       "← Published",

@@ -514,6 +514,44 @@ body.editor-page { padding-top: 0; }
   transform: translateX(-50%) translateY(0);
 }
 
+/* ── AVISO «HAY UNA VERSIÓN NUEVA» (v42.96; js/pwa.js) ──
+   Los botones reutilizan .install-btn / .install-btn-ok / .install-btn-dismiss del banner de instalación.
+   En móvil el mensaje ocupa la primera línea y los botones van debajo, a la derecha. */
+.update-toast {
+  position: fixed;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%) translateY(16px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  padding: 12px 14px 12px 18px;
+  background: var(--black);
+  color: var(--white);
+  border-radius: 10px;
+  font-family: var(--font-body);
+  font-size: 0.88rem;
+  font-weight: 700;
+  box-shadow: 0 4px 20px rgba(0,0,0,.25);
+  z-index: 10000;
+  opacity: 0;
+  transition: opacity .3s, transform .3s;
+}
+.update-toast.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.update-toast-msg {
+  flex: 1 1 220px;
+  line-height: 1.35;
+  text-align: left;
+}
+
 /* ══════════════════════════════════════════
    INPUTS: evitar zoom automático en iOS (font-size ≥ 16px)
    y garantizar tamaño táctil cómodo en Android
