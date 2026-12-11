@@ -56981,6 +56981,7 @@ async function _edRunDiag() {
     L('  cloudOnly: ' + _me.cloudOnly + ' | hasLegacyStrokes: ' + _me.hasLegacyStrokes + ' | hasLocalSaved: ' + _me.hasLocalSaved);
     L('  localSavedAt: ' + (_me.localSavedAt || 'NULL — usando updatedAt: ' + _me.updatedAt));
     L('  cloudNewer: ' + _me.cloudNewer + ' | needsDownload: ' + _me.needsDownload);
+    L('  v42.97 — red: ' + (_me.onLine === false ? 'SIN RED' : 'con red') + ' | sesión: ' + (_me.identity || '?') + ' | versión local: ' + (_me.hasLocalVersion ? 'sí' : 'NO'));
     L('  nube consultada: ' + (_me.cloudChecked ? 'sí' : 'NO') + (_me.cloudCheckError ? ' — ERROR: ' + _me.cloudCheckError : '') +
       ' | updated_at nube: ' + (_me.cloudUpdatedAt || '∅') + ' | cloudRev local: ' + (_me.cloudRev || '∅') +
       (_me.revAdopted ? ' (anotada ahora: obra anterior a v40.49)' : ''));

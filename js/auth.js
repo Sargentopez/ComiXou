@@ -173,8 +173,20 @@ const Auth = (() => {
   }
 
   function getSession()    { return JSON.parse(localStorage.getItem(KEY_SESSION) || 'null'); }
+  // v42.97 — Última cuenta que tuvo sesión en este dispositivo (solo id y nombre). Si la sesión desaparece, deviceIdentity() elige ESTA
+  // cuenta antes que la dueña de la obra guardada más recientemente (que con varias cuentas en el dispositivo puede ser otra).
+  const KEY_LASTACC = 'cs_last_account';
+  function _rememberAccount(s) {
+    try {
+      if (s && typeof s.id === 'string' && s.id) {
+        const cur = JSON.parse(localStorage.getItem(KEY_LASTACC) || 'null');
+        if (!cur || cur.id !== s.id || (s.username && cur.username !== s.username)) localStorage.setItem(KEY_LASTACC, JSON.stringify({ id: s.id, username: s.username || (cur && cur.id === s.id ? cur.username : '') || '' }));
+      }
+    } catch (_) {}
+  }
   function _saveSession(s) {
     localStorage.setItem(KEY_SESSION, JSON.stringify(s));
+    _rememberAccount(s);
     // Una sesión de verdad (no la identidad local sin conexión) anula la marca de «cerré sesión a propósito».
     if (!s || !s.offline) { try { localStorage.removeItem(KEY_LOGGEDOUT); } catch (_) {} }
   }
@@ -217,6 +229,12 @@ const Auth = (() => {
       });
       let best = null;
       by.forEach(e => { if (!best || e.t > best.t) best = e; });
+      // v42.97: la última cuenta que tuvo sesión aquí, si tiene obras en el dispositivo, gana a «la de la obra más reciente»
+      try {
+        const last = JSON.parse(localStorage.getItem(KEY_LASTACC) || 'null');
+        const e = last && by.get(last.id);
+        if (e) return { id: e.id, username: e.username || last.username || '—', count: e.count };
+      } catch (_) {}
       return best ? { id: best.id, username: best.username || '—', count: best.count } : null;
     } catch (_) { return null; }
   }
@@ -247,6 +265,30 @@ const Auth = (() => {
       _claimWhenReady(dev);
       return s;
     } catch (_) { return null; }
+  }
+  // v42.97 — La sesión de nube ya no sirve (token caducado sin refresh token, o el servidor la rechaza) pero SIGUE SIENDO LA MISMA
+  // CUENTA: pasa a ser la identidad local de ESA cuenta (misma id y nombre) en vez de borrarse y «adivinar» una por la obra guardada
+  // más recientemente (deviceIdentity). Con varias cuentas en el dispositivo la adivinanza podía dar OTRA: sus obras quedaban ocultas y
+  // la carpeta OPFS de los datos pesados —que se elige por cs_session.id, ver storage.js— cambiaba, así que sin red «Editar» no
+  // encontraba la copia local. Solo si la cuenta tiene obras en el dispositivo; si no, queda lo de antes (sin sesión / adivinar).
+  function _hasDeviceWorksOf(id) {
+    try {
+      const raw = JSON.parse(localStorage.getItem('cs_comics') || '[]');
+      return Object.values(raw || {}).some(c => c && c.cloudOnly !== true && c.userId === id);
+    } catch (_) { return false; }
+  }
+  function _keepAccountOffline(prev) {
+    try {
+      if (localStorage.getItem(KEY_LOGGEDOUT) === '1') { _clearSession(); return null; }
+      if (prev && typeof prev.id === 'string' && prev.id && _hasDeviceWorksOf(prev.id)) {
+        const s = _offlineSession({ id: prev.id, username: prev.username || '' });
+        _saveSession(s);
+        _claimWhenReady({ id: s.id, username: s.username });
+        return s;
+      }
+    } catch (_) {}
+    _clearSession();
+    return _adoptDeviceIdentity();
   }
   // La misma recuperación, pedida a mano («Abrir sin conexión» en Mis creaciones): también tras cerrar sesión a propósito.
   async function useDeviceIdentity() {
@@ -678,9 +720,8 @@ const Auth = (() => {
 
     // Token caducado — intentar refresh
     if(!refresh) {
-      // Sin refresh token y token caducado → sesión inválida, limpiar
-      _clearSession();
-      _adoptDeviceIdentity();   // v42.26: las obras locales de la cuenta siguen siendo accesibles (sin nube)
+      // Sin refresh token y token caducado → ya no hay sesión de nube
+      _keepAccountOffline(session);   // v42.26/v42.97: las obras locales de la MISMA cuenta siguen siendo accesibles (sin nube)
       if(typeof Header !== 'undefined') Header.refresh();
       return;
     }
@@ -703,8 +744,8 @@ const Auth = (() => {
         let body = null;
         try { body = await res.json(); } catch (_) {}
         if (_isAuthRejection(res.status, body)) {
-          _clearSession(); localStorage.removeItem('cs_refresh');
-          _adoptDeviceIdentity();   // v42.26: sin sesión de nube, pero las obras locales de la cuenta siguen ahí
+          localStorage.removeItem('cs_refresh');
+          _keepAccountOffline(session);   // v42.26/v42.97: sin sesión de nube, pero las obras locales de la misma cuenta siguen ahí
           if(typeof Header!=='undefined') Header.refresh();
         }
         return;
@@ -719,8 +760,8 @@ const Auth = (() => {
         if (typeof Header !== 'undefined') Header.refresh();
       } else {
         // Respuesta sin access_token → refresh inválido
-        _clearSession(); localStorage.removeItem('cs_refresh');
-        _adoptDeviceIdentity();
+        localStorage.removeItem('cs_refresh');
+        _keepAccountOffline(session);
         if(typeof Header !== 'undefined') Header.refresh();
       }
     } catch (_) {}
@@ -734,6 +775,7 @@ const Auth = (() => {
   // supabase-client.js). _authStartupDone permite no esperar nada una vez terminada.
   // v42.26 — sin sesión al arrancar (p. ej. la perdió una versión anterior cuando el servidor devolvió un error) pero con obras
   // de una cuenta en el dispositivo: se recupera la identidad local ANTES del primer pintado (cabecera, «Mis creaciones»…).
+  try { const _s0 = getSession(); if (_s0) _rememberAccount(_s0); } catch (_) {}   // v42.97: instalaciones anteriores aún no la tienen anotada
   if (!getSession()) _adoptDeviceIdentity();
 
   const _startupRefresh = _tryRefresh();
@@ -754,9 +796,8 @@ const Auth = (() => {
         headers: { 'apikey': SB_KEY, 'Authorization': `Bearer ${session.token}` }
       });
       if (res.status === 401 || res.status === 403) {
-        _clearSession();
         localStorage.removeItem('cs_refresh');
-        _adoptDeviceIdentity();   // v42.26: sin sesión de nube, pero las obras locales de la cuenta siguen ahí
+        _keepAccountOffline(session);   // v42.26/v42.97: sin sesión de nube, pero las obras locales de la misma cuenta siguen ahí
         if (typeof Header !== 'undefined') Header.refresh();
         return;
       }
@@ -807,8 +848,7 @@ const Auth = (() => {
     if(s.offline) return s;
     // Si el token está caducado y no hay refresh, sesión inválida
     if(_tokenExpired(s.token) && !localStorage.getItem('cs_refresh')) {
-      _clearSession();
-      return _adoptDeviceIdentity();   // v42.26: null si salió a propósito o no hay obras de cuenta en el dispositivo
+      return _keepAccountOffline(s);   // v42.26/v42.97: identidad local de la misma cuenta; null si salió a propósito o no hay obras suyas aquí
     }
     return s;
   }

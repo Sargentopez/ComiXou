@@ -68,6 +68,33 @@ function _mcOwns(comic) {
   return comic.userId === _user.id || comic.username === _user.username;
 }
 
+// v42.97 — TRABAJAR SIN NUBE. «Sin nube» = el aparato avisa de que no hay red (Wi-Fi y datos apagados…) o se usa la identidad local
+// (sin sesión de nube, ver auth.js). Devuelve '' si hay nube que consultar, o el motivo. Ni abrir una obra para leerla ni para editarla
+// debe depender de la sesión ni de la red cuando sus hojas ya están guardadas en este dispositivo.
+function _mcNoCloudReason() {
+  try {
+    if (navigator.onLine === false) return 'sin-red';
+    if (typeof Auth !== 'undefined' && Auth.currentUser?.()?.offline) return 'sin-sesion-de-nube';
+  } catch (_) {}
+  return '';
+}
+// ¿Tiene la obra sus hojas (editorData) guardadas en ESTE dispositivo? Se lee el archivo pesado (OPFS), no solo el índice ligero.
+async function _mcHasDeviceSheets(comic) {
+  try {
+    const full = await WorkStore.getByIdFull(comic.id);
+    return !!(full && full.editorData && full.editorData.pages && full.editorData.pages.length);
+  } catch (_) { return false; }
+}
+// Detalle técnico corto para los avisos de «no se puede abrir»: si algo falla, basta con leerlo para saber en qué estado estaba la
+// app (red, sesión, datos locales) sin tener que adivinarlo.
+function _mcOpenDetail(hasLocal) {
+  try {
+    const u = (typeof Auth !== 'undefined') ? Auth.currentUser?.() : null;
+    return '[net: ' + (navigator.onLine === false ? 'off' : 'on') + ' · session: ' + (u ? (u.offline ? 'local' : 'cloud') : 'none') +
+           ' · device data: ' + (hasLocal ? 'yes' : 'no') + ']';
+  } catch (_) { return ''; }
+}
+
 /* ── MINIATURAS DE «MIS OBRAS» (v42.11) ───────────────────────────────────────────────────────────────────────────
    Petición de Alberto: las miniaturas deben verse en TODOS los casos —también si la obra no está subida a la nube— y
    «Mis obras» debe ponerse al día en CADA acceso (antes solo lo hacía al volver a entrar / pulsar «☁️ Mis obras» otra vez).
@@ -1368,6 +1395,14 @@ async function _mcOnListClick(e) {
     if (action === 'read') {
       const comic = WorkStore.getById(id);
       if (!comic || !_mcOwns(comic)) return;
+      // v42.97 — SIN NUBE, una obra con hojas guardadas en el dispositivo se lee de ESA copia (como las obras solo locales). Antes, con
+      // copia en la nube se abría siempre el lector de la nube (…?id= / …?draft=): sin red o sin sesión pedía la obra al servidor y enseñaba
+      // «Obra no disponible» aunque estuviera entera en el dispositivo. Con red, una obra PUBLICADA se sigue leyendo de la nube (la lectura
+      // pública no necesita sesión) y no se retrasa el gesto: la comprobación solo se espera si no hay red / sesión de nube.
+      if (comic.supabaseId && (navigator.onLine === false || (!comic.published && _mcNoCloudReason())) && await _mcHasDeviceSheets(comic)) {
+        CxLocal.openWork(id, false);
+        return;
+      }
       if (comic.supabaseId && comic.published) {
         // Obra publicada: usar el reproductor externo (anon key puede leer)
         const _isFs2 = !!(document.fullscreenElement || document.webkitFullscreenElement);
@@ -1659,9 +1694,12 @@ async function _mcOpenWorkForEdit(id) {
     if (typeof _cxLoadOverlayHide === 'function') _cxLoadOverlayHide();
     return;
   }
-  const comicToEdit = WorkStore.getByIdFull
+  // v42.97: si el archivo pesado no se puede leer (getByIdFull devuelve null), se sigue con el registro ligero: sin hojas locales, y
+  // las ramas de más abajo lo explican con un aviso — antes, `comicToEdit.editorData` lanzaba una excepción y el contador de carga
+  // se quedaba esperando a su red de seguridad (25 s) sin decir nada.
+  const comicToEdit = (WorkStore.getByIdFull
     ? (await WorkStore.getByIdFull(id))
-    : WorkStore.getById(id);
+    : WorkStore.getById(id)) || _comicMeta;
   _pk();
   // Si es cloudOnly (descargada de la nube sin editorData local), descargar primero.
   // También re-descargar si hay strokes en formato antiguo (sin x/y/width/height) —
@@ -1704,8 +1742,11 @@ async function _mcOpenWorkForEdit(id) {
   // esperar un tiempo agotado ni preguntar cada vez («la versión local puede no estar actualizada»): ya se sabe, y la persona
   // lo ve en el aviso de «Mis creaciones» y en la cabecera (📴).
   const _mcOfflineId = !!(typeof Auth !== 'undefined' && Auth.currentUser?.()?.offline);
-  if (comicToEdit.supabaseId && typeof SupabaseClient !== 'undefined' && _mcOfflineId) {
-    _cloudCheckFailed = new Error('Sin sesión de nube (identidad local)');
+  // v42.97: igual con el aparato SIN RED (navigator.onLine === false: Wi-Fi y datos apagados). No hay nada que esperar: antes se
+  // intentaba renovar la sesión y consultar la nube (hasta 12 s) para fallar al final y preguntar lo mismo.
+  const _mcNoNet = navigator.onLine === false;
+  if (comicToEdit.supabaseId && typeof SupabaseClient !== 'undefined' && (_mcOfflineId || _mcNoNet)) {
+    _cloudCheckFailed = new Error(_mcOfflineId ? 'Sin sesión de nube (identidad local)' : 'Sin conexión');
   } else if (comicToEdit.supabaseId && typeof SupabaseClient !== 'undefined') {
     if (typeof _cxLoadOverlayUpdate === 'function') _cxLoadOverlayUpdate(I18n.t('mc_checkingCloud'));
     // v42.27: el sondeo ligero de la biblioteca (ver _mcResolveBiblioteca) sale YA, a la vez que esta comprobación y que la descarga de
@@ -1769,6 +1810,10 @@ async function _mcOpenWorkForEdit(id) {
     updatedAt: comicToEdit.updatedAt || null,
     hasLegacyStrokes: _hasLegacyStrokes,
     hasLocalSaved: _hasLocalSaved,
+    // v42.97 (botón 🩺): estado de red y de sesión en el momento de pulsar «Editar»
+    onLine: navigator.onLine !== false,
+    identity: (() => { try { const _u = Auth.currentUser?.(); return _u ? (_u.offline ? 'local' : 'nube') : 'ninguna'; } catch (_) { return '?'; } })(),
+    hasLocalVersion: _hasLocalVersion,
     // v40.49 (botón 🩺: «Última decisión al pulsar Editar»)
     hasTemp: !!_asPending,
     tempTs: _asPending ? _asPending.ts : null,
@@ -1800,17 +1845,20 @@ async function _mcOpenWorkForEdit(id) {
   // (nunca se sirve una versión cacheada a ciegas). Con versión local se
   // avisa de que puede estar desactualizada y se pregunta; si acepta, sigue
   // como siempre (con cambios sin guardar, edLoadProject pregunta si
-  // recuperarlos). Con trazos en formato antiguo la copia local se ve mal y
-  // hace falta la de la nube, así que tampoco se ofrece.
+  // recuperarlos). v42.97: con trazos en formato antiguo la copia local puede verse
+  // mal: se avisa con un texto propio y se deja elegir (sin nube, bloquearlo era
+  // quedarse sin poder abrir la obra).
   if (_cloudCheckFailed) {
-    if (!_hasLocalVersion || _hasLegacyStrokes) {
+    if (!_hasLocalVersion) {
       window._mcEditLock = false;
       if (typeof _cxLoadOverlayHide === 'function') _cxLoadOverlayHide();
-      if (_hasLocalVersion) _mcToast(I18n.t('mc_errDownloadCloud') + (_cloudCheckFailed.message || ''));
-      else appAlert(I18n.t('mc_cloudUnreachableNoLocal'));
+      // v42.97: el aviso lleva el estado (red / sesión / datos en el dispositivo) para saber por qué no hay copia local si debería haberla
+      appAlert(I18n.t('mc_cloudUnreachableNoLocal') + ' ' + _mcOpenDetail(false));
       return;
     }
-    if (_mcOfflineId) {
+    // v42.97: con trazos en formato antiguo ya no se bloquea la apertura (sin red era quedarse sin poder trabajar con esa obra): se
+    // avisa de que pueden verse mal y se deja elegir, igual que con cualquier versión local no comprobada.
+    if (_mcOfflineId && !_hasLegacyStrokes) {
       // v42.26: identidad local → se abre lo del dispositivo sin preguntar (ver arriba)
       window._mcLastEditDecision.openedLocalUnverified = true;
       window._mcLastEditDecision.offlineIdentity = true;
@@ -1818,7 +1866,7 @@ async function _mcOpenWorkForEdit(id) {
       // El contador bloqueante (z-index mayor) taparía el diálogo: ocultarlo.
       if (typeof _cxLoadOverlayHide === 'function') _cxLoadOverlayHide();
       const _openAnyway = await new Promise(res => {
-        appConfirm(I18n.t('mc_cloudUnreachableLocal'), () => res(true),
+        appConfirm(I18n.t(_hasLegacyStrokes ? 'mc_cloudUnreachableLegacy' : 'mc_cloudUnreachableLocal'), () => res(true),
                    I18n.t('mc_cloudUnreachableYes'), () => res(false));
       });
       if (!_openAnyway) { window._mcEditLock = false; return; }
