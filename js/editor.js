@@ -49407,67 +49407,10 @@ function _gcpOpenPropsPanel(la, laIdx) {
     _gcpDuplicateSelected(laIdx);
   });
 
-  // Reflejar — crea objeto nuevo reflejado, el original no cambia
+  // Reflejar — v43.02: refleja el PROPIO objeto (antes creaba una copia reflejada y el original seguía visible; ver _gcpMirrorSelected)
   document.getElementById('gcppp-mirror')?.addEventListener('click', () => {
-    const newLa = edDeserLayer(edSerLayer(la, true), edOrientation);
-    if (!newLa) return;
-    newLa._gcpName = (la._gcpName || '') + ' reflejo';
-    // Aplicar reflejo sobre la copia según su tipo
-    if (newLa.type === 'image') {
-      const img = newLa.img;
-      if (img) {
-        const tmp = document.createElement('canvas');
-        tmp.width  = img.naturalWidth  || img.width;
-        tmp.height = img.naturalHeight || img.height;
-        const tctx = tmp.getContext('2d');
-        tctx.translate(tmp.width, 0);
-        tctx.scale(-1, 1);
-        tctx.drawImage(img, 0, 0);
-        const mirroredDataUrl = tmp.toDataURL();
-        // Actualizar src síncronamente para que edSerLayer persista la imagen reflejada
-        newLa.src = mirroredDataUrl;
-        const mirroredImg = new Image();
-        mirroredImg.onload = () => { newLa.img = mirroredImg; _gcpRedraw(); };
-        mirroredImg.src = mirroredDataUrl;
-      }
-      newLa.rotation = -(newLa.rotation || 0);
-    } else if (newLa.type === 'stroke') {
-      const c = document.createElement('canvas');
-      c.width  = newLa._canvas.width;
-      c.height = newLa._canvas.height;
-      const cctx = c.getContext('2d');
-      cctx.translate(c.width, 0);
-      cctx.scale(-1, 1);
-      cctx.drawImage(newLa._canvas, 0, 0);
-      newLa._canvas = c;
-      newLa._ctx    = c.getContext('2d');
-      newLa.rotation = -(newLa.rotation || 0);
-    } else if (newLa.type === 'shape') {
-      newLa.rotation = -(newLa.rotation || 0);
-      if (newLa.cornerRadii && newLa.cornerRadii.length === 4) {
-        const [tl,tr,br,bl] = newLa.cornerRadii;
-        newLa.cornerRadii = [tr, tl, bl, br];
-      }
-    } else if (newLa.type === 'line') {
-      newLa.points = newLa.points.map(p => p ? ({
-        ...p, x: -p.x,
-        cx1: p.cx1 !== undefined ? -p.cx1 : undefined,
-        cx2: p.cx2 !== undefined ? -p.cx2 : undefined
-      }) : null);
-      newLa.rotation = -(newLa.rotation || 0);
-    } else if (newLa.type === 'text' || newLa.type === 'bubble') {
-      newLa.rotation = -(newLa.rotation || 0);
-    }
-    // Objeto nuevo pendiente de confirmar: no se propaga a otros frames hasta
-    // que se guarde/capture con su posición definitiva (ver _gcpSaveFrame).
-    newLa._frames = [];
-    newLa._gcpPendingInsert = true;
-    _gcpPushLayer(newLa);
-    window._gcpSelIdx = window._gcpLayers.length - 1;
-    _gcpClosePropsPanel();
-    _gcpUpdateFramesBar();
-    _gcpRedraw();
-    edToast(I18n.t('ed_objectMirroredNewLayer'));
+    if (window._gcpLayers[laIdx] !== la) return;   // el panel ya no corresponde a este objeto (se reordenó o borró)
+    _gcpMirrorSelected(laIdx);
   });
 
   // Eliminar
@@ -49528,6 +49471,73 @@ function _gcpAlignSelected(mode){
   _gcpPushHistory();
   _gcpRedraw();
   edToast(I18n.t('ed_aligned'));
+}
+
+// ── v43.02 — REFLEJAR en el editor de animaciones ───────────────────────────────────────────────────────────────────────
+// Antes (hasta la v43.01) el botón «Reflejar» creaba un objeto NUEVO con el reflejo y dejaba el original visible debajo (Alberto: «se
+// mantienen visibles tanto el original como la reflejada, solo debería verse la reflejada») y, además, el reflejo de esa copia NO llegaba
+// a guardarse: edDeserLayer carga la imagen de forma asíncrona y su onload hace `l.src = img.src` (el src ORIGINAL) cuando el botón ya
+// había puesto el reflejado, así que en pantalla se veía bien (`img`) pero lo que se serializa (`src`: la composición guardada con
+// «Insertar en el canvas», los duplicados, la biblioteca) era la imagen sin reflejar. Una animación «por instrucciones» (AnimProc) se
+// pinta desde esa composición guardada → «el objeto reflejado vuelve a verse como estaba originalmente».
+// Ahora se refleja el PROPIO objeto respecto a su eje vertical, como el botón «Reflejar» del editor general y de la selección múltiple
+// (_msMirrorLayer): el bitmap se voltea (img Y src, juntos, al cargar el nuevo) y el giro se invierte en el objeto y en TODOS sus
+// fotogramas (cada fotograma es un estado del mismo objeto: si solo se invirtiera el del fotograma actual, los demás quedarían
+// reflejados respecto a otro eje). La posición no cambia: se refleja sobre su propio eje, no sobre la página.
+
+// Voltea el CONTENIDO de un objeto respecto a su propio eje vertical SIN tocar su posición ni su giro (el giro lo decide quien llama:
+// «Reflejar» lo invierte; Deshacer/Rehacer lo restauran del paso del historial). Es su propio inverso (dos volteos = el original) y
+// alterna la marca `_gcpFlip` («el bitmap está reflejado»), que cada paso del historial guarda (ver _gcpPushHistory) para saber si hay
+// que volver a voltearlo. done(ok): es asíncrono (se decodifica el bitmap nuevo). El editor de animaciones solo admite objetos de tipo
+// imagen (todo lo demás —trazos, formas, texto— se convierte a PNG al entrar, ver gcpInsertFromBib), así que no hay otros tipos que voltear.
+function _gcpFlipContent(la, done) {
+  const fin = ok => {
+    la._gcpFlipBusy = false;
+    if (ok) { la._gcpFlip = !la._gcpFlip; _gcpInvalidateThumb(la); _gcpInvalidateSampleThumb(la); }   // el aspecto cambia: miniaturas de la matriz fuera
+    if (done) done(ok);
+  };
+  if (!la || la._gcpFlipBusy) { if (done) done(false); return; }
+  la._gcpFlipBusy = true;
+  const img = la.type === 'image' ? la.img : null;
+  if (!(img && img.complete && (img.naturalWidth || img.width))) { fin(false); return; }
+  let url;
+  try {
+    const tmp = document.createElement('canvas');
+    tmp.width = img.naturalWidth || img.width; tmp.height = img.naturalHeight || img.height;
+    const g = tmp.getContext('2d'); g.translate(tmp.width, 0); g.scale(-1, 1); g.drawImage(img, 0, 0);
+    url = tmp.toDataURL();
+  } catch (e) { fin(false); return; }
+  const mi = new Image();
+  // img y src cambian JUNTOS al cargar el bitmap nuevo: el lienzo pinta `img`, edSerLayer guarda `src`
+  mi.onload  = () => { la.img = mi; la.src = url; fin(true); };
+  mi.onerror = () => fin(false);
+  mi.src = url;
+}
+
+// Refleja el objeto indicado (o el seleccionado si no se pasa índice) del editor de animaciones. Un paso de historial del editor de
+// animaciones («antes» y «después»), y el giro invertido en todos sus fotogramas.
+function _gcpMirrorSelected(laIdx) {
+  const idx = laIdx !== undefined ? laIdx : window._gcpSelIdx;
+  const la = window._gcpLayers[idx];
+  if (!la || la._gcpFlipBusy) return;   // ocupado: ya se está volteando (se decodifica el bitmap nuevo), no se encadena otro
+  // GIF o animación con fotogramas propios: sus píxeles se voltean con la maquinaria del editor general (otra clave de IndexedDB, etc.);
+  // aquí no hay forma de hacerlo, y reflejar a medias (solo el giro) sería peor que avisar. Las composiciones de este editor no los tienen.
+  if (_msAnimNeedsFlip(la)) { edToast(I18n.t('gcp_mirrorAnimNo')); return; }
+  if (!(la.type === 'image' && la.img && la.img.complete && (la.img.naturalWidth || la.img.width))) { edToast(I18n.t('gcp_mirrorFail')); return; }   // aún cargando
+  _gcpPushHistory();   // «antes»: Deshacer vuelve aquí
+  _gcpFlipContent(la, ok => {
+    if (!ok) { edToast(I18n.t('gcp_mirrorFail')); return; }
+    la.rotation = la.rotation ? -la.rotation : 0;
+    (la._frames || []).forEach(f => { if (f && f.rotation) f.rotation = -f.rotation; });
+    window._gcpDirty = true;
+    _gcpPushHistory();   // «después»
+    const _fb = document.getElementById('gcpFramesBar');
+    if (_fb && _fb.style.display === 'flex') _gcpUpdateFramesBar();
+    // el panel de propiedades (si sigue abierto sobre este objeto) muestra el giro: se vuelve a pintar con el valor nuevo
+    if (window._gcpLayers[idx] === la && window._gcpSelIdx === idx && document.getElementById('gcpPropsPanel')?.classList.contains('open')) _gcpOpenPropsPanel(la, idx);
+    _gcpRedraw();
+    edToast(I18n.t('ed_objectMirrored'));
+  });
 }
 
 // Duplica el objeto indicado (o el seleccionado si no se pasa índice) del GCP.
@@ -50040,6 +50050,7 @@ function _gcpPushHistory() {
       x: la.x, y: la.y, width: la.width, height: la.height,
       rotation: la.rotation || 0, opacity: la.opacity ?? 1, ..._edDfField(la),
       gcpVisible: la._gcpVisible, gcpName: la._gcpName,
+      flip: la._gcpFlip ? 1 : 0,   // v43.02: ¿el bitmap del objeto está reflejado? (ver _gcpMirrorSelected: Deshacer/Rehacer lo vuelven a voltear si hace falta)
       frames: (la._frames || []).map(f => f ? {...f} : null)
     }))
   });
@@ -50063,19 +50074,24 @@ function _gcpRedo() {
   _gcpApplyHistorySnap(window._gcpHistory[window._gcpHistoryIdx]);
 }
 
-function _gcpApplyHistorySnap(snap) {
+function _gcpApplyHistorySnap(snap, _tries) {
   if (!snap) return;
+  // v43.02: si algún objeto está en pleno volteo de su bitmap (unos ms: se decodifica el nuevo) se espera a que acabe, para que su marca de
+  // reflejo (_gcpFlip) sea fiable al compararla con la del paso del historial. Tope de espera: ~1,2 s.
+  if ((_tries || 0) < 30 && window._gcpLayers.some(l => l && l._gcpFlipBusy)) { setTimeout(() => _gcpApplyHistorySnap(snap, (_tries || 0) + 1), 40); return; }
   const state = JSON.parse(snap);
   // Restaurar número de capas: si el snapshot tiene menos → eliminar las extras (deshacer inserción)
   // Si tiene más → no podemos recuperar capas borradas (datos de imagen perdidos)
   while (window._gcpLayers.length > state.layers.length) window._gcpLayers.pop();
   // Restaurar datos de cada capa
+  const _reflip = [];
   state.layers.forEach((s, i) => {
     const la = window._gcpLayers[i]; if (!la) return;
     la.x = s.x; la.y = s.y; la.width = s.width; la.height = s.height;
     la.rotation = s.rotation; la.opacity = s.opacity ?? 1; _edSetDf(la, s.defocus);
     la._gcpVisible = s.gcpVisible; la._gcpName = s.gcpName;
     la._frames = (s.frames || []).map(f => f ? {...f} : null);
+    if (s.flip !== undefined && s.flip !== (la._gcpFlip ? 1 : 0)) _reflip.push(la);   // v43.02: el bitmap estaba reflejado / sin reflejar en ese paso
   });
   // Restaurar estado global
   window._gcpCircularInterpFi = state.cFi ?? -1;
@@ -50089,6 +50105,13 @@ function _gcpApplyHistorySnap(snap) {
   _gcpUpdateFramesBar();
   _gcpRedraw();
   _gcpUpdateUndoRedoBtns();
+  // v43.02: el giro (y la posición) ya vienen del paso; solo falta el bitmap. Asíncrono: al terminar se repinta (y la matriz, con su miniatura nueva).
+  _reflip.forEach(la => _gcpFlipContent(la, ok => {
+    if (!ok) return;
+    const _fb = document.getElementById('gcpFramesBar');
+    if (_fb && _fb.style.display === 'flex') _gcpUpdateFramesBar();
+    _gcpRedraw();
+  }));
 }
 
 function _gcpUpdateUndoRedoBtns() {

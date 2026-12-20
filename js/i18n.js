@@ -1551,7 +1551,6 @@ const TRANSLATIONS = {
     ed_animationInserted:   "Animación insertada ✓",
     ed_errInsertGroup:      "Error al insertar el grupo",
     ed_errInsertObject:     "Error al insertar el objeto",
-    ed_objectMirroredNewLayer: "Objeto reflejado en nueva capa",
     ed_confirmDeleteAnimObject: "¿Eliminar este objeto de la animación?",
     ed_storagePartIndex:    "el índice de tus obras",
     ed_storagePartContent:  "el contenido de tus obras (páginas y capas)",
@@ -1630,6 +1629,8 @@ const TRANSLATIONS = {
     gcp_typeObject:         "📦 Objeto",
     gcp_positionLabel:      "Posición",
     gcp_mirrorHorizTitle:   "Reflejar horizontalmente",
+    gcp_mirrorFail:         "No se pudo reflejar el objeto (puede que aún se esté cargando). Espera un momento y vuelve a intentarlo.",
+    gcp_mirrorAnimNo:       "Un GIF o una animación con fotogramas propios no se puede reflejar dentro del editor de animaciones.",
     // Condiciones de uso: diálogo que sale al tocar «Nueva obra» por primera vez (cxAskTerms, js/utils.js; hasta la v42.89
     // salía en la ventana de bienvenida, index.html #cxIntro) y vista de condiciones de uso (views.js, 'terms').
     intro_termsAskTitle:    "Antes de crear tu primera obra",
@@ -3236,7 +3237,6 @@ const TRANSLATIONS = {
     ed_animationInserted:   "Animation inserted ✓",
     ed_errInsertGroup:      "Failed to insert the group",
     ed_errInsertObject:     "Failed to insert the object",
-    ed_objectMirroredNewLayer: "Object mirrored onto a new layer",
     ed_confirmDeleteAnimObject: "Delete this object from the animation?",
     ed_storagePartIndex:    "your works' index",
     ed_storagePartContent:  "your works' content (pages and layers)",
@@ -3315,6 +3315,8 @@ const TRANSLATIONS = {
     gcp_typeObject:         "📦 Object",
     gcp_positionLabel:      "Position",
     gcp_mirrorHorizTitle:   "Mirror horizontally",
+    gcp_mirrorFail:         "The object could not be mirrored (it may still be loading). Wait a moment and try again.",
+    gcp_mirrorAnimNo:       "A GIF or an animation with its own frames can't be mirrored inside the animation editor.",
     // Terms of use: dialog shown the first time «New work» is tapped (cxAskTerms, js/utils.js; up to v42.89 it was shown in the
     // welcome window, index.html #cxIntro) and terms-of-use view (views.js, 'terms').
     intro_termsAskTitle:    "Before you create your first work",
