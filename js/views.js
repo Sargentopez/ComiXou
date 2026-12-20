@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v42.97</footer>
+    <footer class="app-version">v43.01</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -547,6 +547,7 @@ Router.register('editor', {
                   <button class="ed-dropdown-item" id="dd-align-center"  data-i18n="ed_alignCenter">＋ Centrar</button>
                 </div>
               </div>
+              <button class="ed-dropdown-item" id="_sel-mirror" data-i18n="ed_selMirror">⇋ Reflejar</button>
               <button class="ed-dropdown-item" id="_sel-merge" data-i18n="ed_merge">⊕ Unir</button>
               <button class="ed-dropdown-item" id="_sel-unmerge" data-i18n="ed_unmerge">⊖ Desunir</button>
               <button class="ed-dropdown-item" id="_sel-bib-save" data-i18n="ed_saveToLibrary">📥 Guardar en biblioteca</button>

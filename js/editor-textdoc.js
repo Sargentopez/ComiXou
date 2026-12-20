@@ -6433,10 +6433,14 @@ function _tdReflowFlowInPlace(la, panelWasOpen, deriveBoxFromContent){
     }
   }
 
+  // v43.01 — si el reflujo insertó/quitó hojas ANTERIORES a la hoja en vigor y ésta no pertenece al flujo, su posición cambió y edCurrentPage se
+  // quedaba con el número de antes (ver _edKeepCurrentPage en editor.js). Si pertenece al flujo, se recoloca justo debajo.
+  if(!wasCurrentInFlow && typeof _edKeepCurrentPage === 'function') _edKeepCurrentPage(currentPageObj);
   if(wasCurrentInFlow){
     const foundIdx = edPages.indexOf(currentPageObj);
     if(foundIdx >= 0){
       edCurrentPage = foundIdx;
+      if(typeof _edKeepCurrentPage === 'function') _edKeepCurrentPage(currentPageObj);
     } else {
       // La hoja que se veía era un slot sobrante ya eliminado: ir a la
       // última hoja del flujo que quede.

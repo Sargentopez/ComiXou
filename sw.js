@@ -41,8 +41,8 @@
 //     responde, se sirve lo guardado en el acto. Las URL «?v=» son inmutables: se piden con la caché HTTP normal; las demás se REVALIDAN (ETag → 304,
 //     sin descargar de nuevo lo que no cambió).
 //   · El lector pasa por aquí (antes se excluía): funciona sin conexión con las obras descargadas o preparadas en el dispositivo.
-//   · Librerías pesadas de terceros (js/vendor/: importar PSD/TIFF) en su propia caché, que NO se borra al actualizar la app (se bajan una vez).
-const CACHE = 'comxow-v42-97';
+//   · Librerías pesadas de terceros (js/vendor/: importar PSD/XCF/TIFF) en su propia caché, que NO se borra al actualizar la app (se bajan una vez).
+const CACHE = 'comxow-v43-01';
 const LIBS_CACHE = 'comxow-libs-1';   // js/vendor/*: nunca cambia con la versión de la app (el nombre del fichero lleva la versión de la librería)
 const NET_TIMEOUT = 5000;             // ms que se espera a la red antes de servir lo guardado
 const FETCH_TIMEOUT = 40000;          // ms por fichero en la instalación
@@ -98,11 +98,12 @@ const EXTRA_ASSETS = [
 // Páginas de entrada: de ellas se sacan (src/href) todos los ficheros que cargan.
 const SHELL_PAGES = ['./index.html', './reader/index.html'];
 
-// Librerías de terceros grandes, usadas sólo al importar PSD/TIFF (js/editor.js, edImportLayers). Se bajan UNA vez, en segundo plano (mensaje de
+// Librerías de terceros grandes, usadas sólo al importar PSD/XCF/TIFF (js/editor.js, edImportLayers). Se bajan UNA vez, en segundo plano (mensaje de
 // pwa.js), a su propia caché; si no se han bajado, se guardan al usarse por primera vez. Ver js/vendor/.
 const OPTIONAL_LIBS = [
   './js/vendor/ag-psd-20.0.0.js',
   './js/vendor/UTIF-3.1.0.js',
+  './js/vendor/xcfreader-1.1.0.js',   // v42.99
 ];
 
 const ABS = (p) => new URL(p, self.registration.scope).href;

@@ -56,6 +56,11 @@
  *     Licencia: MIT
  *     https://github.com/photopea/UTIF.js
  *
+ * - xcfreader (lector de ficheros XCF de GIMP; importar con capas, edImportLayers; alojado sin modificar en js/vendor/xcfreader-1.1.0.js)
+ *     Autor: Andi McLean
+ *     Licencia: MIT
+ *     https://github.com/andimclean/xcfreader
+ *
  * Técnicas de referencia usadas en este fichero (IMPLEMENTACIÓN PROPIA: no se ha copiado código de estos proyectos):
  *
  * - Trazo a mano suavizado con curvas Bézier cuadráticas por puntos medios (v41.88)
@@ -1812,6 +1817,12 @@ function _edTmpCreate() {
 
 function _edTmpDestroy() {
   _edHiSessEnd(); // v42.42: fin de la vista nítida de la tinta de la sesión (libera DISP y la máscara)
+  // v43.01 — se suelta YA la memoria de los 4 lienzos temporales (≈25 MB cada uno): antes quedaban a la espera del recolector, y en un móvil
+  // justo después de editar un dibujo (además del lienzo de la sesión, los 4 temporales y lo que precarga el cargador en segundo plano)
+  // es cuando más memoria de lienzos hay viva. Nada más los referencia: el histórico de la sesión guarda teselas, no lienzos.
+  for (const _k of ['pen', 'pencil', 'watercolor', 'bucket']) {
+    try { const _c = _edTmp[_k] && _edTmp[_k]._canvas; if (_c) { _c.width = 0; _c.height = 0; } } catch (_) {}
+  }
   _edTmp.pen=null; _edTmp.pencil=null; _edTmp.watercolor=null; _edTmp.bucket=null;
 }
 
@@ -1874,9 +1885,15 @@ function _edTmpComposite() {
 
 // Cargar las 4 capas reales en los canvases temporales al entrar a editar.
 // Cada temporal recibe exactamente su capa correspondiente (sin mezcla).
+// v43.01 — COPIA VERIFICADA ANTES DE VACIAR. Antes cada capa real se copiaba a su temporal y se VACIABA en el acto, sin mirar si la copia
+// había salido bien: si el navegador no lograba reservar alguno de los 4 lienzos temporales (≈25 MB cada uno, con la memoria ya apurada por
+// el lienzo del dibujo y lo precargado de otras hojas), el temporal quedaba en blanco, la capa real se vaciaba igualmente y el dibujo
+// desaparecía sin ningún aviso — y la sesión empezaba con su primer apunte de historial YA en blanco. Ahora se copian las cuatro, se
+// comprueba cada copia (huella diminuta: ¿tenía contenido el original y lo tiene la copia?) y SOLO si todas son fieles se vacían las reales.
+// Si alguna falla no se toca nada (las capas reales siguen intactas) y se devuelve false. Devuelve true si todo fue bien.
 function _edTmpLoadFromLayers() {
-  const page = edPages[edCurrentPage]; if (!page) return;
-  const dl = page.layers.find(l => l.type === 'draw'); if (!dl) return;
+  const page = edPages[edCurrentPage]; if (!page) return true;
+  const dl = page.layers.find(l => l.type === 'draw'); if (!dl) return true;
   // BUGFIX v40.90: mismo fallback que _edTmpComposite (ver comentario ahí) —
   // sin él, al reeditar un stroke antiguo sin _uid, el fill real nunca se
   // cargaba en _edTmp.bucket (la sesión empezaba con el relleno "vacío"
@@ -1886,27 +1903,283 @@ function _edTmpLoadFromLayers() {
   const pencilL = dl._pencilLayerId     ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_uid) : null;
   const wcL     = dl._watercolorLayerId ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_uid) : null;
 
-  // DrawLayer real → pen
-  if (dl._canvas && _edTmp.pen) {
-    _edTmp.pen._ctx.drawImage(dl._canvas, 0, 0);
-    dl._ctx.clearRect(0, 0, dl._canvas.width, dl._canvas.height);
+  // DrawLayer real → pen · FillLayer real → bucket · PencilLayer real → pencil · WatercolorLayer real → watercolor
+  const _pairs = [[dl, _edTmp.pen], [fl, _edTmp.bucket], [pencilL, _edTmp.pencil], [wcL, _edTmp.watercolor]];
+  const _copied = [];
+  let _bad = false;
+  for (const [_real, _tmp] of _pairs) {
+    if (!_real || !_real._canvas || !_tmp || !_tmp._ctx || !_tmp._canvas) continue;
+    if (_real._canvasUnloaded || !(_real._canvas.width > 1)) { _bad = true; _cxgLog('tmp_src_unloaded', { ty: _real.type }); break; }
+    try { _tmp._ctx.drawImage(_real._canvas, 0, 0); _copied.push([_real, _tmp]); }
+    catch (_e) { _bad = true; _cxgLog('tmp_copy_exc', { ty: _real.type, m: String(_e && _e.message).slice(0, 80) }); break; }
   }
-  // FillLayer real → bucket
-  if (fl && fl._canvas && _edTmp.bucket) {
-    _edTmp.bucket._ctx.drawImage(fl._canvas, 0, 0);
-    fl._ctx.clearRect(0, 0, fl._canvas.width, fl._canvas.height);
+  if (!_bad) {
+    for (const [_real, _tmp] of _copied) {
+      // La copia se hace en (0,0) a 1:1: se compara la zona del temporal que ocupa el original (por si el original es más pequeño).
+      const _a = _cxgFp(_real._canvas), _b = _cxgFp(_tmp._canvas, 24, _real._canvas.width, _real._canvas.height);
+      // Solo se da por mala una copia que SE HA MEDIDO y salió en blanco con un original que tenía contenido. Si el navegador no deja leer
+      // píxeles (modo anti-huellas, etc.) no hay forma de comprobar y no se bloquea la edición por eso.
+      if (_a !== null && _b !== null && _a >= _CXG_MIN && _b < 1) {
+        _bad = true; _cxgLog('tmp_copy_bad', { ty: _real.type, a: _a, b: _b, w: _real._canvas.width, h: _real._canvas.height }); break;
+      }
+    }
   }
-  // PencilLayer real → pencil (NUEVO)
-  if (pencilL && pencilL._canvas && _edTmp.pencil) {
-    _edTmp.pencil._ctx.drawImage(pencilL._canvas, 0, 0);
-    pencilL._ctx.clearRect(0, 0, pencilL._canvas.width, pencilL._canvas.height);
+  if (_bad) {
+    _copied.forEach(([, _tmp]) => { try { _tmp._ctx.clearRect(0, 0, _tmp._canvas.width, _tmp._canvas.height); } catch (_) {} });
+    return false;
   }
-  // WatercolorLayer real → watercolor (NUEVO)
-  if (wcL && wcL._canvas && _edTmp.watercolor) {
-    _edTmp.watercolor._ctx.drawImage(wcL._canvas, 0, 0);
-    wcL._ctx.clearRect(0, 0, wcL._canvas.width, wcL._canvas.height);
-  }
+  _copied.forEach(([_real]) => { _real._ctx.clearRect(0, 0, _real._canvas.width, _real._canvas.height); });
+  return true;
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   v43.01 — GUARDIA DE LIENZOS Y DE SESIONES DE DIBUJO
+   Alberto (20-dic): «ha ocurrido un bug grave… tras editar un dibujo a mano. En todas las hojas de la obra (extensa) han dejado de verse
+   los dibujos, aunque algunos objetos siguen visibles, tampoco se ven en la previsualización. Las capas siguen apareciendo, pero están
+   vacías… tampoco se ven sus miniaturas. He perdido todo lo último que había hecho y he tenido que salir sin guardar».
+   No se pudo reproducir «todas las hojas»; sí se reprodujo (con clics reales) y se corrigió una causa que produce ese mismo cuadro en la
+   hoja que se edita (edToggleMenu: ver allí) y se revisaron todos los puntos donde un lienzo en blanco puede sustituir en silencio a uno con
+   dibujo. Esta guardia hace tres cosas, todas baratas y que solo actúan cuando algo va mal:
+    1. SESIÓN DE DIBUJO HUÉRFANA: mientras se edita, el contenido vive SOLO en los lienzos temporales (_edTmp) y las capas reales están vacías.
+       Si la sesión se queda abierta sin su panel (cualquier vía que cierre el panel sin congelar), el dibujo desaparece de la hoja, de la
+       previsualización y de las miniaturas, el historial se bloquea y un guardado lo graba vacío. Se detecta (_edDrawSessionOrphan) y se
+       cierra como un ✓ OK (_edCommitDrawSession) al cambiar de hoja, guardar, previsualizar, autoguardar, volver a entrar en dibujo y, como
+       último recurso, a los 1,5 s.
+    2. NUNCA SOBRESCRIBIR LO BUENO CON LO VACÍO: un lienzo que tenía dibujo y ahora está en blanco no se persiste en silencio (el guardado
+       pregunta; el autoguardado se salta esa pasada y conserva la copia anterior) ni se «descarga» sobreescribiendo su copia buena.
+    3. FALLOS SILENCIOSOS DE MEMORIA/DECODIFICACIÓN: un lienzo reconstruido en blanco, una captura 'data:,' o un fallo al reservar lienzos
+       temporales ya no se dan por buenos: se reintenta, se avisa y los datos cacheados quedan intactos.
+   Todo incidente (solo metadatos, sin imágenes) queda en localStorage.cx_guard_log y se ve en 🩺 → «Guardia de lienzos».
+   ═══════════════════════════════════════════════════════════════════════════ */
+const _CXG_VER = '43.01';
+const _CXG_LOG_KEY = 'cx_guard_log';
+const _CXG_MIN = 6;   // suma de alfa mínima de la huella (24×24) para decir que un lienzo «tiene contenido»
+window._cxg = window._cxg || { n: {}, last: null };
+
+// Píxeles de lienzos pesados vivos (reconstruidos) + los 4 temporales: solo para el registro y el 🩺.
+function _cxgLivePx() {
+  let px = 0;
+  try {
+    (edPages || []).forEach(pg => (pg.layers || []).forEach(l => {
+      if (l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && !l._canvasUnloaded && l._canvas) px += l._canvas.width * l._canvas.height;
+    }));
+    ['pen','pencil','watercolor','bucket'].forEach(k => { const c = _edTmp[k] && _edTmp[k]._canvas; if (c) px += c.width * c.height; });
+  } catch (_) {}
+  return px;
+}
+// Registro de incidentes: solo metadatos (nada de imágenes), tope de 30, sobrevive a un cierre brusco.
+function _cxgLog(kind, info) {
+  try {
+    const g = window._cxg; g.n[kind] = (g.n[kind] || 0) + 1;
+    const rec = { t: new Date().toISOString().slice(0, 19), v: _CXG_VER, k: kind };
+    if (info) Object.assign(rec, info);
+    try { rec.pg = edCurrentPage; rec.np = (edPages || []).length; } catch (_) {}
+    rec.dm = navigator.deviceMemory || 0;
+    rec.mpx = Math.round(_cxgLivePx() / 1e5) / 10;
+    g.last = rec;
+    let arr = []; try { arr = JSON.parse(localStorage.getItem(_CXG_LOG_KEY) || '[]'); } catch (_) {}
+    arr.push(rec); if (arr.length > 30) arr = arr.slice(-30);
+    try { localStorage.setItem(_CXG_LOG_KEY, JSON.stringify(arr)); } catch (_) {}
+    try { console.warn('[guardia v43.01]', kind, info || ''); } catch (_) {}
+  } catch (_) {}
+}
+// ¿Es un dataUrl de imagen usable? («data:,» es lo que devuelve toDataURL() de un lienzo de tamaño 0 o que no se pudo codificar.)
+function _cxgValidUrl(u) { return typeof u === 'string' && u.length > 60 && u.startsWith('data:image/'); }
+// Huella diminuta (n×n, suma del canal alfa) de una imagen o un lienzo — lo bastante para distinguir «con contenido» de «en blanco».
+// sw/sh: zona de origen (por defecto todo). Devuelve null si no se pudo calcular.
+let _cxgFpCv = null, _cxgFpCx = null;
+function _cxgFp(src, n, sw, sh) {
+  try {
+    n = n || 24;
+    const w = sw || src.naturalWidth || src.width, h = sh || src.naturalHeight || src.height;
+    if (!w || !h) return null;
+    if (!_cxgFpCv) { _cxgFpCv = document.createElement('canvas'); _cxgFpCx = _cxgFpCv.getContext('2d', { willReadFrequently: true }); }
+    if (!_cxgFpCx) return null;
+    if (_cxgFpCv.width !== n) { _cxgFpCv.width = n; _cxgFpCv.height = n; }
+    _cxgFpCx.setTransform(1, 0, 0, 1, 0, 0);
+    _cxgFpCx.clearRect(0, 0, n, n);
+    _cxgFpCx.imageSmoothingEnabled = true; _cxgFpCx.imageSmoothingQuality = 'high';
+    _cxgFpCx.drawImage(src, 0, 0, w, h, 0, 0, n, n);
+    const d = _cxgFpCx.getImageData(0, 0, n, n).data;
+    let sum = 0; for (let i = 3; i < d.length; i += 4) sum += d[i];
+    return sum;
+  } catch (_) { return null; }
+}
+// ¿Se pueden reservar y usar `n` lienzos del tamaño del área de trabajo a la vez? (sondeo previo a una sesión de dibujo; se sueltan al acabar)
+function _cxgAllocProbe(n) {
+  const made = [];
+  let ok = true;
+  try {
+    for (let i = 0; i < n; i++) {
+      const c = document.createElement('canvas'); c.width = ED_CANVAS_W; c.height = ED_CANVAS_H; made.push(c);
+      const g = c.getContext('2d');
+      if (!g) { ok = false; break; }
+      g.fillStyle = '#000'; g.fillRect(0, 0, 1, 1);
+      let _a = 255; try { _a = g.getImageData(0, 0, 1, 1).data[3]; } catch (_) { /* no se puede leer: no es un fallo de reserva */ }
+      if (_a !== 255) { ok = false; break; }
+    }
+  } catch (_) { ok = false; }
+  made.forEach(c => { try { c.width = 0; c.height = 0; } catch (_) {} });
+  return ok;
+}
+// Suelta ya la memoria de un lienzo intermedio (≈25 MB cada uno si es del tamaño del área de trabajo) sin esperar al recolector de basura.
+function _cxgFree(c) { try { if (c) { c.width = 0; c.height = 0; } } catch (_) {} }
+// ¿Tiene la hoja en vigor algún dibujo todavía sin reconstruir (marcador de 1×1)? Operar ahora sobre él lo daría por vacío.
+function _cxgPageNotReady() {
+  try { const pg = edPages[edCurrentPage]; return !!(pg && pg.layers.some(l => l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && l._canvasUnloaded)); } catch (_) { return false; }
+}
+// ¿Los 4 temporales de la sesión se reservaron de verdad? (lienzo + contexto + una escritura/lectura de prueba)
+function _cxgTmpOk() {
+  try {
+    for (const k of ['pen', 'pencil', 'watercolor', 'bucket']) {
+      const t = _edTmp[k];
+      if (!t || !t._canvas || !t._ctx || t._canvas.width !== ED_CANVAS_W || t._canvas.height !== ED_CANVAS_H) return false;
+      if (t._ctx.isContextLost && t._ctx.isContextLost()) return false;
+      t._ctx.fillStyle = '#000'; t._ctx.fillRect(0, 0, 1, 1);
+      let a = 255; try { a = t._ctx.getImageData(0, 0, 1, 1).data[3]; } catch (_) { /* no se puede leer: no es un fallo de reserva */ }
+      t._ctx.clearRect(0, 0, 1, 1);
+      if (a !== 255) return false;
+    }
+    return true;
+  } catch (_) { return false; }
+}
+// Línea base de «tenía dibujo»: la huella que tenía la capa en el último momento bueno conocido (reconstruida desde su PNG, o al congelar).
+function _cxgBaseline(l) {
+  try { if (l && l._canvas && !l._canvasUnloaded) { const f = _cxgFp(l._canvas); if (f !== null) l._cxgFp0 = f; } } catch (_) {}
+}
+// Capas cargadas que tenían dibujo y ahora están en blanco (las reconstruidas por el cargador en segundo plano y aún sin tocar —_bgExact—
+// devuelven su dataUrl cacheado al guardar, así que no cuentan).
+// onlyCurrent=true → solo la hoja que se está editando (autoguardado / volver a la app: cada comprobación lee de vuelta el lienzo entero,
+// ≈25 MB, así que se acota); sin argumento → todas las hojas cargadas (guardado explícito, que ya muestra su propio indicador de progreso).
+function _cxgScanBlank(onlyCurrent) {
+  const out = [];
+  try {
+    if (window._edDrawSessionActive) return out; // en plena sesión las capas reales están vacías A PROPÓSITO (el dibujo vive en _edTmp)
+    (edPages || []).forEach((pg, pi) => {
+      if (onlyCurrent && pi !== edCurrentPage) return;
+      (pg.layers || []).forEach(l => {
+        if (!l || !['fill','pencil','watercolor','draw','stroke'].includes(l.type) || l._canvasUnloaded || l._bgExact || !l._canvas) return;
+        if (!(l._cxgFp0 >= _CXG_MIN)) return;
+        const f = _cxgFp(l._canvas);
+        if (f !== null && f < 1) out.push(l);
+      });
+    });
+  } catch (_) {}
+  return out;
+}
+// Tras pintar el PNG guardado en el lienzo de una capa pesada por las rutas NO ligeras de fromDataUrl (la hoja que se abre primero, deshacer,
+// duplicar…): fija la línea base «tenía dibujo» desde el PNG de origen y anota si el lienzo ha quedado en blanco pese a tenerlo.
+function _cxgPaintCheck(layer, img) {
+  try {
+    const sf = _cxgFp(img);
+    layer._cxgFp0 = sf === null ? 0 : sf;
+    if (sf !== null && sf >= _CXG_MIN && layer._canvas) {
+      const cf = _cxgFp(layer._canvas);
+      if (cf === null || cf < 1) _cxgLog('paint_blank', { ty: layer.type, w: layer._canvas.width, h: layer._canvas.height });
+    }
+  } catch (_) {}
+}
+// Al ENTRAR en una hoja cuyos lienzos precargó el cargador en segundo plano (_bgExact: su copia cacheada sigue siendo exacta), se comprueba que
+// el navegador no se los haya vaciado mientras tanto (memoria, app en segundo plano…). Si alguno está en blanco teniendo línea base con dibujo, se
+// suelta y la reconstrucción de la entrada lo vuelve a levantar desde su copia exacta. Sin esto, en cuanto la hoja pasa a poder editarse
+// (_edBgInvalidatePage) el lienzo vacío se convertiría en la única copia y el siguiente guardado grabaría la hoja sin sus dibujos.
+function _cxgHealPage(page) {
+  try {
+    (page.layers || []).forEach(l => {
+      if (!l || !l._bgExact || l._canvasUnloaded || !(l._unloadedFullDataUrl || l._unloadedDataUrl)) return;
+      if (_cxgBlankRegression(l)) { _cxgLog('heal_blank_bg', { ty: l.type }); _edReleaseTempCanvases([l]); l._bgExact = false; }
+    });
+  } catch (_) {}
+}
+function _cxgBlankRegression(l) {
+  try {
+    if (!l || l._canvasUnloaded || !l._canvas || !(l._cxgFp0 >= _CXG_MIN)) return false;
+    const f = _cxgFp(l._canvas);
+    return f !== null && f < 1;
+  } catch (_) { return false; }
+}
+// ¿El resultado de serializar una capa pesada es basura? (dataUrl inválido, o capa «descargada» sin ninguna copia cacheada que devolver)
+function _cxgSerBad(l, s) {
+  try {
+    if (!s || !['fill','pencil','watercolor','draw','stroke'].includes(s.type)) return false;
+    if (!_cxgValidUrl(s.dataUrl)) return true;
+    if (l && l._canvasUnloaded && !(l._unloadedFullDataUrl || l._unloadedDataUrl)) return true;
+  } catch (_) {}
+  return false;
+}
+let _cxgToastAt = 0;
+function _cxgToast(key, vars, ms) {
+  const now = Date.now();
+  if (now - _cxgToastAt < 4000) return;   // sin avalanchas de avisos
+  _cxgToastAt = now;
+  try { edToast(I18n.t(key, vars), ms || 5000); } catch (_) {}
+}
+
+// ── Sesión de dibujo huérfana ─────────────────────────────────────────────
+// Hay sesión viva (contenido SOLO en _edTmp) pero ya no hay panel de dibujo (ni plegado) ni barra flotante que la gobierne.
+function _edDrawSessionOrphan() {
+  if (!window._edDrawSessionActive) return false;
+  try {
+    if (typeof _edCropMode !== 'undefined' && _edCropMode) return false;          // recorte de una capa de dibujo DENTRO de la sesión: el panel de dibujo vuelve al acabar
+    if (_edDrawModeActive()) return false;                                          // panel de dibujo abierto (también plegado a la barra flotante)
+    if ($('edDrawBar')?.classList.contains('visible')) return false;
+  } catch (_) {}
+  return true;
+}
+// Cierra la sesión de dibujo como si se pulsara ✓ OK (congela el dibujo en su hoja). Devuelve true si había sesión que cerrar.
+function _edCommitDrawSession(reason, quiet) {
+  if (!window._edDrawSessionActive) return false;
+  _cxgLog('session_commit', { r: reason, tool: edActiveTool, mode: ($('edOptionsPanel') && $('edOptionsPanel').dataset.mode) || '-' });
+  try { edCloseOptionsPanel(); } catch (_) {}
+  try { edDeactivateDrawTool(); }
+  catch (e) { _cxgLog('session_commit_exc', { m: String(e && e.message).slice(0, 80) }); try { _edFreezeDrawLayer(); } catch (_) {} }
+  try { if (edMinimized) { window._edMinimizedDrawMode = null; edMaximize(); } else { edFitCanvas(); } } catch (_) {}
+  if (!quiet) _cxgToast('ed_guardSessionCommitted', null, 3500);
+  return true;
+}
+// Comprobaciones previas a abrir una sesión de dibujo (antes de tocar NADA de la hoja). Devuelve false si hay que abandonar la entrada.
+function _edDrawPreflight(what) {
+  try {
+    if (window._edDrawSessionActive) {
+      if (!_edDrawSessionOrphan()) return false;                    // sesión viva con su panel abierto: no se abre otra encima
+      _edCommitDrawSession('entrada ' + what);                      // huérfana: se cierra (OK) en vez de descartarla al reiniciar los temporales
+      if (what !== 'pen') { _cxgToast('ed_guardReeditAgain', null, 4500); return false; }
+    }
+    try { _edBgEvictAll(); } catch (_) {}                           // suelta lo precargado en segundo plano (memoria que la sesión va a necesitar)
+    const pg = edPages[edCurrentPage];
+    if (pg && pg.layers.some(l => l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && l._canvasUnloaded)) {
+      _cxgLog('preflight_unloaded', { w: what });                   // la hoja aún no ha terminado de cargar sus dibujos: editar ahora los daría por vacíos
+      try { _edLoadPageCanvases(edCurrentPage); } catch (_) {}
+      _cxgToast('ed_guardHydrateFail', null, 5000);
+      return false;
+    }
+    if (!_cxgAllocProbe(what === 'pen' ? 4 : 8)) {
+      _cxgLog('preflight_alloc_fail', { w: what });
+      _cxgToast('ed_guardNoMem', null, 6500);
+      return false;
+    }
+  } catch (e) { _cxgLog('preflight_exc', { m: String(e && e.message).slice(0, 80) }); }
+  return true;
+}
+// Vigilante de último recurso: una sesión huérfana que sigue ahí 1,5 s se cierra sola.
+let _cxgOrphanSince = 0;
+setInterval(() => {
+  try {
+    if (!_edDrawSessionOrphan() || _edIsGestureActive()) { _cxgOrphanSince = 0; return; }
+    const now = Date.now();
+    if (!_cxgOrphanSince) { _cxgOrphanSince = now; return; }
+    if (now - _cxgOrphanSince >= 1500) { _cxgOrphanSince = 0; _edCommitDrawSession('vigilante'); }
+  } catch (_) {}
+}, 1000);
+// Al volver a la app tras haberla dejado en segundo plano: ¿ha dejado el navegador algún lienzo con dibujo en blanco? Solo se anota y se avisa.
+document.addEventListener('visibilitychange', () => {
+  try {
+    if (document.hidden || !edPages || !edPages.length) return;
+    const bad = _cxgScanBlank(true);
+    if (bad.length) { _cxgLog('visible_blank', { n: bad.length, ty: bad.slice(0, 4).map(l => l.type).join(',') }); _cxgToast('ed_guardBlankWarn', null, 9000); }
+  } catch (_) {}
+});
+
 // Cursor desplazado (T18): el trazado se aplica 1cm más arriba del toque real
 let _edCursorOffset = false;           // estado del botón (activo/inactivo)
 let _edCursorOffsetAngle = 0;          // ángulo respecto a vertical: -40, 0, +40 grados
@@ -3637,6 +3910,7 @@ class DrawLayer extends BaseLayer {
       const mx = (ED_CANVAS_W - pw) / 2;
       const my = (ED_CANVAS_H - ph) / 2;
       dl._ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, mx, my, pw, ph);
+      _cxgPaintCheck(dl, img); // v43.01
       if(typeof _edRedrawSoon === 'function') _edRedrawSoon();
       if(window._gcpActive && typeof _gcpRedraw === 'function') _gcpRedraw();
     };
@@ -4080,6 +4354,7 @@ class FillLayer extends BaseLayer {
       img.onload = () => {
         fl._ctx.clearRect(0, 0, fl._canvas.width, fl._canvas.height);
         fl._ctx.drawImage(img, 0, 0, fl._canvas.width, fl._canvas.height);
+        _cxgPaintCheck(fl, img); // v43.01
         if (typeof _edRedrawSoon === 'function') _edRedrawSoon();
         res();
       };
@@ -4382,6 +4657,7 @@ class StrokeLayer extends BaseLayer {
     img.onload = () => {
       // v41.77: a la resolución ORIGINAL del PNG guardado, no estirado a bw×bh (ver _edStrokeFitImage)
       _edStrokeFitImage(sl._canvas, img);
+      _cxgPaintCheck(sl, img); // v43.01
       if(typeof _edRedrawSoon === 'function') _edRedrawSoon();
       if(window._gcpActive && typeof _gcpRedraw === 'function') _gcpRedraw();
     };
@@ -7518,16 +7794,18 @@ function edDrawMultiSel(){
   const lw=1/z, hr=6/z, hrRot=8/z;
   // Siempre usar edMultiBbox (estado persistente mantenido por _msRecalcBbox).
   // Durante resize activo: escalar dimensiones por los factores del gesto.
-  const bb = {
-    cx: edMultiBbox.cx,
-    cy: edMultiBbox.cy,
-    w: edMultiResizing && edMultiTransform
-      ? edMultiBbox.w * (edMultiTransform._curSx ?? 1)
-      : edMultiBbox.w,
-    h: edMultiResizing && edMultiTransform
-      ? edMultiBbox.h * (edMultiTransform._curSy ?? 1)
-      : edMultiBbox.h,
-  };
+  const bb = { cx: edMultiBbox.cx, cy: edMultiBbox.cy, w: edMultiBbox.w, h: edMultiBbox.h };
+  if(edMultiResizing && edMultiTransform){
+    // v42.100: el lado/vértice OPUESTO al tirador queda fijo (antes el cuadro escalaba sobre su centro y el tirador no seguía al dedo):
+    // el marco crece hacia el tirador y su centro se desplaza con él, en el marco girado del grupo.
+    const fx = edMultiTransform._curSx ?? 1, fy = edMultiTransform._curSy ?? 1;
+    const an = _msAnchorFrac(edMultiTransform.corner);
+    const _gr = (edMultiTransform.groupRot ?? edMultiGroupRot) * Math.PI / 180;
+    const lx = an.x * edMultiBbox.w * pw * (1 - fx), ly = an.y * edMultiBbox.h * ph * (1 - fy);
+    bb.w = edMultiBbox.w * fx; bb.h = edMultiBbox.h * fy;
+    bb.cx = edMultiBbox.cx + (lx*Math.cos(_gr) - ly*Math.sin(_gr)) / pw;
+    bb.cy = edMultiBbox.cy + (lx*Math.sin(_gr) + ly*Math.cos(_gr)) / ph;
+  }
 
   edCtx.save();
   // Contornos individuales suaves
@@ -7678,6 +7956,9 @@ function _edUpdateSelectMenu(){
   // Alinear necesita el mismo mínimo que Agrupar (2+ objetos) — igual que
   // Descargar/Agrupar, se deshabilita en vez de ocultarse cuando no aplica.
   if(_btnAlign) _btnAlign.setAttribute('style', _hasSel ? '' : _dis);
+  // v42.100 — Reflejar: como Agrupar/Alinear, necesita 2+ objetos (atenuado si no hay)
+  const _btnMirror = $('_sel-mirror');
+  if(_btnMirror) _btnMirror.setAttribute('style', _hasSel ? '' : _dis);
   if(_btnMerge) _btnMerge.style.display = (_hasSel && _mergeTypes) ? '' : 'none';
   // v42.32 — Desunir: solo activo si hay seleccionada (sola o con más objetos) una unión ⊕ de vectoriales; si no, atenuado como Agrupar/Alinear.
   const _btnUnmerge = $('_sel-unmerge');
@@ -7735,6 +8016,471 @@ function _msRecalcBbox(){
     offX: (lcxC - pivX),
     offY: (lcyC - pivY),
   };
+}
+
+
+/* ══════════════════════════════════════════════════════════════════════════
+   v42.100 — MULTISELECCIÓN: TRANSFORMACIONES COHERENTES Y REFLEJO DE LA SELECCIÓN
+   Alberto: «Hay que mejorar el reflejo de las selecciones múltiples, los objetos se reflejan pero se pierde su relación relativa […] he
+   detectado otros fallos, como transformaciones que solo afectan a algunos de los objetos de la multiselección o deformaciones raras al
+   redimensionar una multiselección que hace que objetos pequeños se deformen».
+   Lo que fallaba (medido con ratón real en Chromium sobre la v42.99; ver claude/V42_100_multiseleccion.md):
+    · Escalar con un tirador o pellizcar ponía un mínimo POR EJE a cada objeto (0,02 con tiradores; 0,04 y máximo 2,0 con el pellizco):
+      los objetos pequeños no cambiaban en la misma proporción que los demás y se deformaban (con el pellizco, ya con ratio 1).
+    · El escalado pivotaba sobre el CENTRO del cuadro usando el factor de «arrastrar desde la esquina contraria»: el tirador iba a la mitad
+      de velocidad del dedo y el borde contrario también se movía. Ahora el lado/vértice opuesto al tirador queda fijo (como en un objeto suelto).
+    · El tirador de giro calculaba el ángulo con coordenadas normalizadas (la hoja es 360×780, no cuadrada): el grupo giraba 1,5 veces lo que el dedo.
+    · Los objetos BLOQUEADOS se saltaban al arrastrar, pero sí se escalaban y giraban (y el pellizco tampoco los respetaba).
+    · Con el lienzo de dibujo (DrawLayer) en la selección, el escalado lanzaba un ReferenceError (variables usadas antes de declararse) y dejaba
+      el resto de objetos a medias.
+    · Los contornos ⊕ perdían sus subcontornos (huecos) al escalar con tiradores o pellizcar; el pellizco no marcaba el gesto como «movido»
+      (sin paso en el historial) ni horneaba los rellenos vinculados.
+    · Reflejo: el eje era la media de los centros (no el centro del cuadro de la selección: el grupo se desplazaba), las colas de los bocadillos
+      se reflejaban con 1−x —están guardadas relativas al centro: debía ser −x— y salían despedidas, los huecos (subPaths), los degradados y las
+      formas de pensamiento/explosión no se reflejaban, y una selección SIN agrupar no tenía reflejo.
+   ══════════════════════════════════════════════════════════════════════════ */
+
+// ¿Se puede mover/transformar este miembro con los gestos de la selección? Los bloqueados no (igual que al arrastrar) ni el lienzo de dibujo en
+// vivo (DrawLayer: sus píxeles no se desplazan con x/y; solo el arrastre de un objeto suelto sabe moverlos).
+function _msMovable(la){ return !!la && !la.locked && la.type!=='draw'; }
+
+// Ángulo (rad) del punto (nx,ny) visto desde (cx,cy), medido en PÍXELES de página. La hoja no es cuadrada (360×780): con fracciones
+// normalizadas el ángulo se deforma y el giro no sigue al dedo.
+function _msAngleAt(nx, ny, cx, cy){ return Math.atan2((ny-cy)*edPageH(), (nx-cx)*edPageW()); }
+
+// Instantánea de un miembro al empezar un gesto (escalar/pellizcar): todo lo que hay que reescalar luego a partir del estado INICIAL.
+function _msSnapItem(i){
+  const la = edLayers[i]; if(!la) return null;
+  const it = { i, x:la.x, y:la.y, w:la.width, h:la.height, rot:la.rotation||0 };
+  if(la.type==='line'){
+    it._linePoints = (la.points||[]).map(p=>p?({...p}):null);
+    if(la.subPaths && la.subPaths.length){
+      it._subPaths = la.subPaths.map(sp=>{ const s=sp.map(p=>({...p})); if(sp.cornerRadii) s.cornerRadii={...sp.cornerRadii}; return s; });
+    }
+  }
+  if(la.cornerRadii) it._cornerRadii = Array.isArray(la.cornerRadii) ? [...la.cornerRadii] : {...la.cornerRadii};
+  return it;
+}
+
+// Posición del ancla (lado/vértice OPUESTO al tirador arrastrado) respecto al centro del cuadro, en fracciones de su ancho/alto (marco del grupo).
+function _msAnchorFrac(corner){
+  const m = { tl:[.5,.5], tr:[-.5,.5], bl:[.5,-.5], br:[-.5,-.5], ml:[.5,0], mr:[-.5,0], mt:[0,.5], mb:[0,-.5] }[corner] || [0,0];
+  return { x:m[0], y:m[1] };
+}
+
+// Límites de escala del CONJUNTO (nunca de cada objeto por separado: todos cambian por el mismo factor y ninguno se deforma).
+// Por abajo: el lado mayor del cuadro no baja del 2 % del ancho de página (mínimo que ya exigía el redimensionado de un objeto suelto) ni de ×0,05.
+function _msMinFactor(wFrac, hFrac){
+  const pw=edPageW(), ph=edPageH();
+  const big = Math.max(wFrac*pw, hFrac*ph, 1e-6);
+  return Math.min(1, Math.max(0.05, 0.02*pw/big));
+}
+// Mismo límite para un tirador lateral (solo cambia un eje): ese lado no baja del 2 % de la página (ancho o alto) ni de ×0,05.
+function _msMinFactorAxis(fracSide){ return Math.min(1, Math.max(0.05, 0.02/Math.max(fracSide, 1e-6))); }
+
+// Reescala la GEOMETRÍA propia de un miembro (tamaño, puntos de una recta, subcontornos y radios de esquina) por los factores fw/fh
+// de SUS ejes, a partir de su instantánea inicial `s` (_msSnapItem). Sin mínimos por objeto.
+function _msScaleGeom(la, s, fw, fh){
+  const pw=edPageW(), ph=edPageH();
+  la.width  = Math.max(s.w*fw, 1e-4);
+  la.height = Math.max(s.h*fh, 1e-4);
+  const kR = Math.min(fw, fh);
+  if(la.type==='line' && s._linePoints){
+    la.points = s._linePoints.map(p=>p?({...p, x:p.x*fw, y:p.y*fh}):null);
+    if(s._subPaths){
+      la.subPaths = s._subPaths.map(sp=>{
+        const n = sp.map(p=>({...p, x:p.x*fw, y:p.y*fh}));
+        if(sp.cornerRadii){ n.cornerRadii={}; for(const k in sp.cornerRadii){ const r=sp.cornerRadii[k]||0; n.cornerRadii[k]=r?r*kR:0; } }
+        return n;
+      });
+    }
+    if(typeof la._updateBbox==='function') la._updateBbox();   // recentra y fija width/height desde los puntos
+  }
+  if(s._cornerRadii && la.cornerRadii){
+    const maxR = Math.min(la.width*pw, la.height*ph) / 2;
+    if(Array.isArray(la.cornerRadii)){
+      la.cornerRadii = s._cornerRadii.map(r => r ? Math.min(r*kR, maxR) : 0);
+    } else {
+      const n = {};
+      for(const k in s._cornerRadii){ const r=s._cornerRadii[k]||0; n[k] = r ? Math.min(r*kR, maxR) : 0; }
+      la.cornerRadii = n;
+    }
+  }
+}
+
+// Escala un miembro respecto a un PIVOTE (fracciones de página) en el marco del grupo (girado gr rad): sx, sy = factores en ese marco.
+// El centro se desplaza respecto al pivote en el marco del grupo; el tamaño se proyecta a los ejes propios del objeto (exacto con escala
+// uniforme sx==sy; con escala por eje es la aproximación habitual: un rectángulo girado no puede representar un cizallado).
+function _msScaleMember(la, s, pivX, pivY, gr, sx, sy){
+  const pw=edPageW(), ph=edPageH();
+  const cg=Math.cos(gr), sg=Math.sin(gr);
+  const ox=(s.x-pivX)*pw, oy=(s.y-pivY)*ph;
+  const lx=(ox*cg + oy*sg)*sx, ly=(-ox*sg + oy*cg)*sy;       // marco del grupo (desrotado) y escalado
+  la.x = pivX + (lx*cg - ly*sg)/pw;
+  la.y = pivY + (lx*sg + ly*cg)/ph;
+  const th=(s.rot||0)*Math.PI/180 - gr, c2=Math.cos(th)*Math.cos(th), s2=Math.sin(th)*Math.sin(th);
+  _msScaleGeom(la, s, Math.abs(c2*sx + s2*sy), Math.abs(s2*sx + c2*sy));
+  _edSyncFill(la, true);   // DESPUÉS de fijar el tamaño: las capas vinculadas (relleno/lápiz/acuarela) toman ya el tamaño nuevo
+}
+
+/* ── REFLEJO de una selección ─────────────────────────────────────────────────────────────────────────────────
+   Refleja los objetos como UNA pieza respecto al eje vertical que pasa por el centro del cuadro envolvente de la selección: la selección
+   queda en el mismo sitio y cada objeto se refleja allí, con su rotación (−ángulo), su orientación interna (colas de bocadillo, huecos,
+   degradados, radios de esquina, píxeles) y su posición relativa al resto reflejadas. Lo usan el panel de grupo y «Selección ▾ → Reflejar».
+   Los objetos bloqueados no se tocan (como al arrastrar), pero cuentan para el cuadro y el eje.
+   Excepciones conocidas: las animaciones «por instrucciones» (_gcpProc) conservan su orientación (solo se refleja su posición y su giro; los GIF
+   y las animaciones con fotogramas SÍ voltean sus píxeles desde v43.01, ver _msFlipAnimLayer), y la nube de pensamiento y la explosión se
+   dibujan con una silueta SVG fija (BubbleLayer.draw): cambian de sitio y su cola se refleja, pero su contorno no se voltea. */
+function _msFlipCanvas(src){
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const g = c.getContext('2d'); g.translate(c.width, 0); g.scale(-1, 1); g.drawImage(src, 0, 0); g.setTransform(1,0,0,1,0,0);
+  return c;
+}
+function _msMirrorGrad(g){
+  if(!_edGradValid(g)) return g;
+  const o = _edCloneGrad(g);
+  o.angle = 180 - (o.angle||0);   // 0 = izquierda→derecha, sentido horario con y hacia abajo: el reflejo horizontal da 180−a
+  if(typeof o.x0==='number'){ o.x0 = -o.x0; o.x1 = -o.x1; }   // línea guía en fracciones del cuadro (0 = centro)
+  return o;
+}
+function _msAabbX(idxs){
+  const pw=edPageW(), ph=edPageH(); let x0=Infinity, x1=-Infinity;
+  for(const i of idxs){
+    const la=edLayers[i]; if(!la) continue;
+    const rot=(la.rotation||0)*Math.PI/180, c=Math.cos(rot), s=Math.sin(rot);
+    const hw=la.width*pw/2, hh=la.height*ph/2;
+    for(const [lx,ly] of [[-hw,-hh],[hw,-hh],[-hw,hh],[hw,hh]]){
+      const x = la.x + (lx*c - ly*s)/pw;
+      if(x<x0) x0=x; if(x>x1) x1=x;
+    }
+  }
+  return x0===Infinity ? null : [x0, x1];
+}
+function _edImageIsAnimated(la){
+  return !!(la._animFrames || la._oc || la.animKey || la._pngFramesKey || la._apngIdbKey || la._apngSrc || (la._pngFrames && la._pngFrames.length) || la._gcpProc);
+}
+
+/* ── v43.01 — VOLTEAR LOS PÍXELES de un GIF o de una animación con fotogramas ────────────────────────────────────────────────────
+   Antes solo se movían y giraban: el dibujo seguía mirando al mismo lado. Ahora se voltea cada fotograma y se guarda como animación NUEVA, sin
+   tocar las claves viejas de IndexedDB (inmutables por clave — mismo criterio que la reedición de animaciones, v41.57): el deshacer recarga
+   por su clave los fotogramas de antes y rehacer los de después; el lector, la nube, la biblioteca, los duplicados y las exportaciones leen lo
+   nuevo sin cambios (no hay marca de «volteado» que tengan que entender).
+   · GIF → se recodifica con GifWriter (omggif, ya en la app): paleta EXACTA por fotograma cuando caben ≤255 colores (lo normal en un GIF: sin
+     pérdida); si un fotograma compuesto trae más, se quedan los más frecuentes y el resto va al más cercano. Cada fotograma se recorta a su
+     caja opaca, disposal 2 y transparencia real (índice 0). Retardos conservados; bucle infinito (la app reproduce siempre en bucle).
+   · Animación con fotogramas (ImageLayer con _animFrames) → un PNG sin pérdida por fotograma (array _pngFrames, como cualquier animación del
+     editor de animaciones), con el retardo de cada fotograma conservado.
+   · Animación «por instrucciones» (_gcpProc): sus fotogramas no existen como píxeles (se pintan al reproducir) → solo posición y giro.
+   Límite conocido: una animación creada en el editor de animaciones conserva su composición original (_gcpLayersData): si se reedita allí y se
+   pulsa Actualizar, vuelve a su orientación de origen.
+   Memoria: cada fotograma se voltea EN SITIO (sin segunda copia: en Android una animación grande no puede duplicarse). Si algo falla se vuelve
+   a voltear lo ya hecho (voltear dos veces es la identidad) y la capa queda como estaba, solo con la posición reflejada. */
+let _msAnimFlipBusy = 0;
+const _msYield = () => new Promise(r => setTimeout(r, 0));
+function _msIsProcAnim(m){
+  try { return !!(m && m.type === 'image' && ((m._gcpProc && window.AnimProc && AnimProc.isProc(m)) || (m._animFrames && m._animFrames[0] && typeof m._animFrames[0].paint === 'function'))); } catch(_){ return false; }
+}
+// ¿Es un GIF o una animación con fotogramas cuyos píxeles hay que voltear? (esté ya cargada o no)
+function _msAnimNeedsFlip(m){
+  if(!m) return false;
+  if(m.type === 'gif') return true;
+  return m.type === 'image' && _edImageIsAnimated(m) && !_msIsProcAnim(m);
+}
+// ¿Tiene ya sus fotogramas en memoria para voltearlos ahora?
+function _msAnimFlipReady(m){
+  try {
+    const fr = m.type === 'gif' ? (m._ready ? m._frames : null) : (m._animReady ? m._animFrames : null);
+    return !!(fr && fr.length && m._oc && m._oc.width > 0 && m._oc.height > 0 && fr.every(f => f && f.imageData && f.imageData.width === m._oc.width && f.imageData.height === m._oc.height));
+  } catch(_){ return false; }
+}
+// Voltea horizontalmente un ImageData EN SITIO (píxeles de 32 bits enteros: no depende del orden de bytes).
+function _msFlipImageDataInPlace(id){
+  const w = id.width, h = id.height, d = new Uint32Array(id.data.buffer, id.data.byteOffset, w * h);
+  for(let y = 0; y < h; y++){
+    let a = y * w, b = a + w - 1;
+    while(a < b){ const t = d[a]; d[a++] = d[b]; d[b--] = t; }
+  }
+}
+// Fotogramas RGBA → un PNG (dataURL) por fotograma.
+async function _msFramesToPngUrls(frames, w, h){
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  const urls = [];
+  try {
+    for(let i = 0; i < frames.length; i++){
+      g.putImageData(frames[i].imageData, 0, 0);
+      const u = c.toDataURL('image/png');
+      if(!_cxgValidUrl(u)) throw new Error('PNG inválido en el fotograma ' + i);
+      urls.push(u);
+      if(i % 3 === 2) await _msYield();
+    }
+  } finally { c.width = 0; c.height = 0; }
+  return urls;
+}
+// Fotogramas RGBA (ya volteados) → GIF animado (dataURL). frames: [{imageData, delay en ms}].
+async function _msEncodeGif(frames, w, h){
+  const GW = (typeof GifWriter !== 'undefined') ? GifWriter : null;
+  if(!GW) throw new Error('GifWriter no disponible');
+  const out = [];
+  let total = 1024;
+  for(let fi = 0; fi < frames.length; fi++){
+    const d = frames[fi].imageData.data;
+    // caja de lo opaco (alfa ≥ 128; en un GIF el alfa solo es 0 o 255)
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for(let y = 0; y < h; y++){
+      const o = y * w * 4 + 3;
+      for(let x = 0; x < w; x++){
+        if(d[o + x * 4] >= 128){ if(x < x0) x0 = x; if(x > x1) x1 = x; if(y < y0) y0 = y; if(y > y1) y1 = y; }
+      }
+    }
+    const cs = Math.max(2, Math.round((frames[fi].delay || 100) / 10));   // ms → centésimas
+    if(x1 < 0){   // fotograma totalmente transparente: un píxel transparente
+      out.push({ x: 0, y: 0, w: 1, h: 1, pix: new Uint8Array(1), pal: [0, 0xFFFFFF], cs, hasT: true });
+      total += 1024;
+      continue;
+    }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    // colores distintos (con su recuento) y si hay transparencia
+    const cnt = new Map(); let hasT = false, lastK = -1, lastC = null;
+    for(let y = y0; y <= y1; y++){
+      let i = (y * w + x0) * 4;
+      for(let x = x0; x <= x1; x++, i += 4){
+        if(d[i + 3] < 128){ hasT = true; continue; }
+        const k = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2];
+        if(k === lastK){ lastC.n++; continue; }
+        let c = cnt.get(k); if(!c){ c = { k, n: 0, idx: -1 }; cnt.set(k, c); }
+        c.n++; lastK = k; lastC = c;
+      }
+    }
+    const off = hasT ? 1 : 0, cap = 256 - off;
+    let cols = Array.from(cnt.values());
+    if(cols.length > cap){ cols.sort((a, b) => b.n - a.n); cols = cols.slice(0, cap); }   // más de 256 colores: los más frecuentes
+    cols.forEach((c, i) => { c.idx = i + off; });
+    let palLen = 2; while(palLen < cols.length + off) palLen <<= 1;
+    const pal = new Array(palLen).fill(0);
+    cols.forEach(c => { pal[c.idx] = c.k; });
+    const nearest = k => {
+      const r = (k >> 16) & 255, g = (k >> 8) & 255, b = k & 255; let best = off, bd = Infinity;
+      for(const c of cols){ const dr = r - ((c.k >> 16) & 255), dg = g - ((c.k >> 8) & 255), db = b - (c.k & 255), dd = dr * dr + dg * dg + db * db; if(dd < bd){ bd = dd; best = c.idx; } }
+      return best;
+    };
+    const pix = new Uint8Array(bw * bh);
+    let p = 0; lastK = -1; let lastIdx = 0;
+    for(let y = y0; y <= y1; y++){
+      let i = (y * w + x0) * 4;
+      for(let x = x0; x <= x1; x++, i += 4, p++){
+        if(d[i + 3] < 128){ pix[p] = 0; continue; }
+        const k = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2];
+        if(k !== lastK){ const c = cnt.get(k); if(c.idx < 0) c.idx = nearest(k); lastIdx = c.idx; lastK = k; }
+        pix[p] = lastIdx;
+      }
+    }
+    out.push({ x: x0, y: y0, w: bw, h: bh, pix, pal, cs, hasT });
+    total += bw * bh * 2 + 1024 + palLen * 3;
+    if(fi % 3 === 2) await _msYield();
+  }
+  const buf = new Uint8Array(total);
+  const gw = new GW(buf, w, h, { loop: 0 });
+  for(const f of out) gw.addFrame(f.x, f.y, f.w, f.h, f.pix, { palette: f.pal, delay: f.cs, disposal: 2, transparent: f.hasT ? 0 : undefined });
+  const len = gw.end();
+  const blob = new Blob([buf.subarray(0, len)], { type: 'image/gif' });
+  return await new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = e => res(e.target.result);
+    fr.onerror = () => rej(fr.error || new Error('lectura del GIF'));
+    fr.readAsDataURL(blob);
+  });
+}
+// Carga en memoria los fotogramas de un GIF / animación que aún no los tiene (hoja recién abierta, fotogramas liberados para ahorrar memoria):
+// por su clave de IndexedDB, como hace la propia carga de hojas. Espera como mucho 8 s; si no hay datos, no resuelve a «listo».
+async function _msAnimEnsureLoaded(m){
+  const wait = p => Promise.race([p, new Promise(r => setTimeout(r, 8000))]);
+  if(m.type === 'gif'){
+    const url = m.gifKey ? await _gifIdbLoad(m.gifKey) : null;
+    if(url) await wait(new Promise(res => m.load(url, res)));
+    return;
+  }
+  let data = m._apngSrc || (m._pngFrames && m._pngFrames.length ? m._pngFrames : null);
+  const key = m._pngFramesKey || m.animKey || m._apngIdbKey;
+  if(!data && key && window._sbAnimIdbLoad) data = await window._sbAnimIdbLoad(key);
+  if(!data || (Array.isArray(data) && !data.length)) return;
+  m._animReady = false; m._animFrames = null;
+  await wait(new Promise(res => m.loadAnim(data, res)));
+}
+// Voltea los píxeles de un GIF / animación y cambia posición, giro y fotogramas JUNTOS al terminar. `apply` = lo que cambia su geometría;
+// `hooks` = {pend(), fin()} como los de las imágenes. Siempre llama a hooks.fin() una vez (con o sin éxito). Si aún no tiene los fotogramas
+// en memoria los carga antes; si no se pueden conseguir, la capa se queda como estaba y solo se refleja su posición (con aviso).
+function _msFlipAnimLayer(m, apply, hooks){
+  _msAnimFlipBusy++;
+  hooks.pend();
+  const isGif = m.type === 'gif';
+  let frames = null, flipped = 0, committed = false;
+  (async () => {
+    try {
+      if(!_msAnimFlipReady(m)) await _msAnimEnsureLoaded(m);
+      if(!_msAnimFlipReady(m)) throw new Error('fotogramas no disponibles');
+      frames = isGif ? m._frames : m._animFrames;
+      const w = m._oc.width, h = m._oc.height;
+      for(let i = 0; i < frames.length; i++){
+        _msFlipImageDataInPlace(frames[i].imageData); flipped = i + 1;
+        if(i % 4 === 3) await _msYield();
+      }
+      let newKey, payload, posterUrl = null;
+      if(isGif){
+        payload = await _msEncodeGif(frames, w, h);
+        if(!_cxgValidUrl(payload)) throw new Error('GIF inválido');
+        newKey = 'gif_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+        await _gifIdbSave(newKey, payload);
+      } else {
+        if(!window._sbAnimIdbSave) throw new Error('sin almacén de animaciones');
+        payload = await _msFramesToPngUrls(frames, w, h);
+        posterUrl = payload[0];
+        newKey = _edAnimKey('mir_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8));
+        await window._sbAnimIdbSave(newKey, payload);
+      }
+      if((isGif ? m._frames : m._animFrames) !== frames) throw new Error('la capa cambió mientras se volteaba');
+      // ── todo listo: posición, giro, claves y fotogramas cambian a la vez (sin esperas desde aquí) ──
+      apply();
+      const idx = Math.min(m._fIdx || 0, frames.length - 1);
+      if(isGif){
+        m.gifKey = newKey;
+      } else {
+        // los fotogramas de IndexedDB son inmutables por clave: clave NUEVA y la capa queda como una animación recién insertada
+        // (animKey nueva, sin _pngFramesKey/_apngIdbKey; _apngSrc fuera para que no gane sobre los fotogramas nuevos)
+        const uniform = m._gcpFrameDelay || window._gcpFrameDelay || 100;
+        if(!(m._gcpFrameHolds && m._gcpFrameHolds.length) && frames.some(f => (f.delay || 100) !== uniform)) m._gcpFrameHolds = frames.map(f => f.delay || 100);   // retardos propios de cada fotograma (p. ej. de un APNG)
+        m._apngSrc = null; m._pngFrames = payload;
+        m.animKey = newKey; delete m._pngFramesKey; delete m._apngIdbKey;
+        m.src = posterUrl;
+        const pim = new Image(); pim.onload = () => { m.img = pim; if(typeof edRedraw === 'function') edRedraw(); }; pim.src = posterUrl;
+      }
+      m._oc.getContext('2d').putImageData(frames[idx].imageData, 0, 0);
+      committed = true;
+      try { if(typeof _edRefreshCurrentPageThumb === 'function') _edRefreshCurrentPageThumb(); } catch(_){}
+    } catch(e){
+      try { console.warn('[Reflejo] no se pudieron voltear los píxeles de la animación:', e); } catch(_){}
+      if(!committed){
+        for(let i = 0; i < flipped; i++){ try { _msFlipImageDataInPlace(frames[i].imageData); } catch(_){} }   // deshacer lo ya volteado
+        try { apply(); } catch(_){}
+        hooks.failed = true;   // quien llama no debe tapar este aviso con uno de «reflejado»
+        try { edToast(I18n.t('ed_mirrorAnimFail')); } catch(_){}
+      }
+    } finally {
+      _msAnimFlipBusy--;
+      if(typeof edRedraw === 'function') edRedraw();
+      hooks.fin();
+    }
+  })();
+}
+// Refleja UN objeto (a2 = 2·eje: x' = a2 − x). `hooks` = {pend(), fin()} para las imágenes, que se descodifican de forma asíncrona.
+function _msMirrorLayer(m, a2, page, hooks){
+  const t = m.type;
+  const rot0 = m.rotation || 0;
+  const apply = () => { m.x = a2 - m.x; m.rotation = rot0 ? -rot0 : 0; };
+  if(t==='image' && m.img && !_edImageIsAnimated(m)){
+    const img = m.img;
+    if(!(img.complete && (img.naturalWidth||img.width))){ apply(); return; }   // aún sin cargar: solo la geometría
+    const tmp = document.createElement('canvas');
+    tmp.width = img.naturalWidth||img.width; tmp.height = img.naturalHeight||img.height;
+    const g = tmp.getContext('2d'); g.translate(tmp.width, 0); g.scale(-1, 1); g.drawImage(img, 0, 0);
+    const url = tmp.toDataURL();
+    const mi = new Image();
+    hooks.pend();
+    // Posición, giro y bitmap cambian JUNTOS al cargar (así no hay un instante con el bitmap sin reflejar ya girado). m.src también: edSerLayer
+    // guarda m.src — si no, el reflejo se perdería al guardar/duplicar (ver edMirrorSelected).
+    mi.onload = () => { apply(); m.img = mi; m.src = url; edRedraw(); hooks.fin(); };
+    mi.onerror = () => { apply(); edRedraw(); hooks.fin(); };
+    mi.src = url;
+    return;
+  }
+  // v43.01 — GIF y animaciones con fotogramas: se voltean sus píxeles (asíncrono: se recodifican). Posición, giro y fotogramas cambian a la vez.
+  if(_msAnimNeedsFlip(m)){ _msFlipAnimLayer(m, apply, hooks); return; }
+  apply();
+  if(t==='stroke'){
+    if(m._canvas && m._canvas.width>1 && !m._canvasUnloaded){ const c = _msFlipCanvas(m._canvas); m._canvas = c; m._ctx = c.getContext('2d'); }
+    const uid = m._uid || m._fillLayerId;
+    if(uid){
+      for(const st of ['fill','pencil','watercolor']){
+        const lk = page.layers.find(l=>l.type===st && l._drawLayerId===uid);
+        if(!lk || !lk._canvas || lk._canvas.width===0) continue;
+        const li = page.layers.indexOf(lk);
+        const LC = st==='pencil' ? PencilLayer : (st==='watercolor' ? WatercolorLayer : FillLayer);
+        const n = new LC();   // objeto nuevo: sin estado residual de vistas previas ni caché de historial de la capa anterior
+        const mc = _msFlipCanvas(lk._canvas);
+        n._canvas = mc; n._ctx = mc.getContext('2d');
+        n.x = m.x; n.y = m.y; n.width = m.width; n.height = m.height; n.rotation = m.rotation;
+        n.opacity = lk.opacity ?? 1; _edCopyDf(n, lk); n.hidden = lk.hidden || false;
+        n._drawLayerId = lk._drawLayerId; n._uid = lk._uid; n._isWorkspaceCanvas = false;
+        page.layers.splice(li, 1, n);
+      }
+    }
+  } else if(t==='shape'){
+    if(Array.isArray(m.cornerRadii) && m.cornerRadii.length===4){ const [tl,tr,br,bl] = m.cornerRadii; m.cornerRadii = [tr, tl, bl, br]; }
+    if(m.fillGradient) m.fillGradient = _msMirrorGrad(m.fillGradient);
+  } else if(t==='line'){
+    const mp = p => p ? ({...p, x:-p.x}) : null;
+    m.points = (m.points||[]).map(p => {
+      if(!p) return null;
+      const q = {...p, x:-p.x};
+      if(p.cx1!==undefined) q.cx1 = -p.cx1;
+      if(p.cx2!==undefined) q.cx2 = -p.cx2;
+      return q;
+    });
+    if(m.subPaths && m.subPaths.length){
+      m.subPaths = m.subPaths.map(sp => { const n = sp.map(mp); if(sp.cornerRadii) n.cornerRadii = {...sp.cornerRadii}; return n; });   // los índices de vértice no cambian
+    }
+    if(m.fillGradient) m.fillGradient = _msMirrorGrad(m.fillGradient);
+    if(m.groupedStyles) m.groupedStyles = m.groupedStyles.map(s => (s && s.fillGradient) ? {...s, fillGradient:_msMirrorGrad(s.fillGradient)} : s);
+    if(typeof m._updateBbox==='function') m._updateBbox();
+  } else if(t==='bubble'){
+    // Las colas se guardan RELATIVAS al centro del bocadillo y en fracción de su tamaño: el reflejo es −x (antes 1−x: la cola salía despedida).
+    const fx = p => p ? ({...p, x:-p.x}) : p;
+    if(m.tailStart) m.tailStart = fx(m.tailStart);
+    if(m.tailEnd)   m.tailEnd   = fx(m.tailEnd);
+    if(m.tailStarts) m.tailStarts = m.tailStarts.map(fx);
+    if(m.tailEnds)   m.tailEnds   = m.tailEnds.map(fx);
+    if(m.thoughtBig)   m.thoughtBig   = fx(m.thoughtBig);
+    if(m.thoughtSmall) m.thoughtSmall = fx(m.thoughtSmall);
+    if(Array.isArray(m.explosionRadii)) m.explosionRadii = m.explosionRadii.map(v => (v && typeof v==='object') ? ({...v, ox:-v.ox}) : v);
+  }
+  // text, animaciones por instrucciones y tipos no reconocidos: solo posición y giro (arriba)
+}
+// Refleja los objetos `idxs` (índices en edLayers) como una sola pieza. Devuelve true si se hizo algo.
+function _msMirrorSelection(idxs){
+  const page = edPages[edCurrentPage]; if(!page) return false;
+  const all = (idxs||[]).filter(i=>{ const l=edLayers[i]; return l && l.type!=='fill' && l.type!=='pencil' && l.type!=='watercolor' && l.type!=='draw'; });
+  if(!all.length) return false;
+  const ab = _msAabbX(all); if(!ab) return false;
+  const movers = all.filter(i=>!edLayers[i].locked);
+  if(!movers.length){ edToast(I18n.t('ed_mirrorAllLocked')); return false; }
+  // v43.01 — con otro volteo de GIF/animación todavía en curso no se empieza otro (se estropearía el orden de los pasos): se espera a que acabe.
+  if(_msAnimFlipBusy && movers.some(i=>{ const m = edLayers[i]; return m && _msAnimNeedsFlip(m); })){ edToast(I18n.t('ed_mirrorAnimLoading')); return false; }
+  // Un trazo (o su relleno/lápiz/acuarela) cuyo bitmap aún no se ha reconstruido en memoria no se puede reflejar píxel a píxel: se espera a que cargue.
+  if(movers.some(i=>{
+    const m = edLayers[i]; if(!m || m.type!=='stroke') return false;
+    if(m._canvasUnloaded) return true;
+    const uid = m._uid || m._fillLayerId;
+    return !!uid && page.layers.some(l=>(l.type==='fill'||l.type==='pencil'||l.type==='watercolor') && l._drawLayerId===uid && l._canvasUnloaded);
+  })){ edToast(I18n.t('admin_loading')); return false; }
+  const a2 = ab[0] + ab[1];
+  edPushHistory();   // estado «antes» (el historial guarda el estado DESPUÉS de cada acción: abajo se apunta el final)
+  let pend = 0, queued = false;
+  // Una imagen cambia de x y de giro SOLO cuando carga su bitmap volteado: al terminar cada una se reajusta el cuadro de la selección (si no,
+  // quedaba calculado con la imagen todavía sin reflejar) y, al terminar la última, se apunta el paso «después» del historial.
+  const hooks = { pend:()=>{ pend++; }, fin:()=>{
+    pend--;
+    if(edActiveTool==='multiselect' && edMultiSel.length) _msRecalcBbox();
+    if(queued && pend===0) edPushHistory();
+    edRedraw();
+  } };
+  movers.forEach(i => { const m = edLayers[i]; if(m) _msMirrorLayer(m, a2, page, hooks); });
+  edLayers = page.layers;
+  if(edActiveTool==='multiselect' && edMultiSel.length){ edMultiGroupRot = -edMultiGroupRot; _msRecalcBbox(); }
+  queued = true;
+  if(pend === 0) edPushHistory();   // con imágenes, el «después» se apunta cuando carga la última (un solo paso para toda la acción)
+  edRedraw();
+  edToast(I18n.t('ed_selectionMirrored'));
+  return true;
 }
 
 
@@ -8756,6 +9502,22 @@ function edDrawSel(){
 /* ══════════════════════════════════════════
    PÁGINAS
    ══════════════════════════════════════════ */
+// v43.01 — Alberto (20-dic): «he añadido hojas por medio… asegúrate de que la adición de hojas y su renumerado no sea una causa del borrado».
+// Revisado con clics reales: AÑADIR hoja (se inserta tras la actual) no desplaza la hoja en vigor, pero DUPLICAR (⧉) o BORRAR una hoja
+// ANTERIOR a la que se edita sí le cambia la posición dentro de edPages y edCurrentPage se quedaba con el número de antes: apuntaba a la hoja
+// de al lado mientras edLayers seguía siendo la de la hoja en vigor. Consecuencias medidas: al cerrar la ventana de hojas la app te llevaba en
+// silencio a OTRA hoja (edLoadPage(edCurrentPage)); cualquier «edPages[edCurrentPage].layers = edLayers» (congelar un dibujo, recortar…)
+// metía las capas de una hoja en la otra; marcar sucia/guardar/descargar lienzos actuaba sobre la hoja equivocada; y el historial guardaba el
+// índice viejo, de modo que un deshacer escribía las capas de una hoja encima de otra. Este ayudante recoloca edCurrentPage sobre el OBJETO
+// hoja (no sobre un número) y deja los pasos del historial —que son, por diseño, de la hoja en vigor— apuntando a su nueva posición. No cambia
+// cómo se apunta ni se aplica el historial: solo evita que un número viejo quede escrito en él.
+function _edKeepCurrentPage(pageObj){
+  const i = pageObj ? edPages.indexOf(pageObj) : -1;
+  if(i < 0) return false;
+  edCurrentPage = i;
+  if(Array.isArray(edHistory)) edHistory.forEach(h => { if(h && h.pageIdx !== i) h.pageIdx = i; });
+  return true;
+}
 function edAddPage(jumpToNewPage = true){
   // Petición de Alberto: la hoja nueva se inserta A CONTINUACIÓN de la hoja
   // en vigor (edCurrentPage), desplazando una posición hacia atrás a todas
@@ -10249,6 +11011,23 @@ function _edApplyCrop() {
   // con él. Antes la ruta de «trazo sin relleno marcado» recortaba las capas suponiendo el mismo tamaño de lienzo que
   // la tinta y no recolocaba nada: el relleno de cada pieza quedaba desalineado o por debajo del vectorial.
   const _gi0 = (la && la.type === 'stroke') ? _edCropGroupInfo(la, edLayers) : null;
+  // v43.01 — recortar un dibujo de grupo/DrawLayer es la operación que más lienzos grandes reserva a la vez (≈25 MB cada uno). Antes de tocar nada:
+  // (1) la hoja debe tener ya reconstruidos sus dibujos (sobre un marcador de 1×1 las piezas saldrían vacías y el original se perdería);
+  // (2) se sueltan los lienzos precargados de otras hojas y se comprueba que hay memoria para trabajar. Si no, el recorte NO se aplica y todo queda igual.
+  if (la && ((la.type === 'stroke' && _gi0 && _gi0.any) || la.type === 'draw')) {
+    if (_cxgPageNotReady()) {
+      _cxgLog('crop_unloaded', { ty: la.type });
+      try { _edLoadPageCanvases(edCurrentPage); } catch (_) {}
+      _cxgToast('ed_guardHydrateFail', null, 5000);
+      return;
+    }
+    try { _edBgEvictAll(); } catch (_) {}
+    if (!_cxgAllocProbe(6)) {
+      _cxgLog('crop_alloc_fail', { ty: la.type });
+      _cxgToast('ed_guardNoMemCrop', null, 6500);
+      return;
+    }
+  }
   // Función de finalización — se llama cuando todas las imágenes han cargado
   const _wasDrawLayer = la && (la.type === 'draw' || (la.type === 'stroke' && _gi0.any));
   const _finish = (newLayer) => {
@@ -10640,22 +11419,25 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   // ── 2. Verificar contenido interior del dibujo o de sus sub-capas ──
   // Si el canvas principal está vacío (ej: solo hay dibujo en la capa de lápiz),
   // comprobar pencilL, fl y wcL antes de rechazar el recorte.
-  const idCheck = drawInside.getContext('2d').getImageData(0, 0, W, H).data;
+  let idCheck = drawInside.getContext('2d').getImageData(0, 0, W, H).data;
   let hasContent = false;
   for (let i = 3; i < idCheck.length; i += 4) { if (idCheck[i] > 4) { hasContent = true; break; } }
+  idCheck = null;   // v43.01: ≈25 MB de ImageData que ya no hacen falta
   if (!hasContent) {
     for (const _subLa of [fl, pencilL, wcL]) {
       if (!_subLa || !_subLa._canvas) continue;
       const _wsCk = document.createElement('canvas');
       _wsCk.width = W; _wsCk.height = H;
       _edDrawSharp(_subLa, _wsCk.getContext('2d'));   // v42.51: se hornea nítido; cada pieza conserva el desenfoque como atributo
-      const { inside: _inCk } = _splitCanvas(_wsCk);
+      const { inside: _inCk, outside: _outCk } = _splitCanvas(_wsCk);
       const _dat = _inCk.getContext('2d').getImageData(0, 0, W, H).data;
       for (let i = 3; i < _dat.length; i += 4) { if (_dat[i] > 4) { hasContent = true; break; } }
+      _cxgFree(_wsCk); _cxgFree(_inCk); _cxgFree(_outCk);   // v43.01: lienzos de comprobación (3 × ≈25 MB)
       if (hasContent) break;
     }
   }
   if (!hasContent) {
+    _cxgFree(drawInside); _cxgFree(drawOutside);   // v43.01
     // El polígono no toca nada: la original se vuelve a congelar tal cual (con lo que tenía: opacidad, nombre…)
     if (dl._cropAttrs) dl._carryAttrs = Object.assign({}, dl._cropAttrs.both, dl._cropAttrs.out);
     _edCropPieceUids = _dlUid ? [_dlUid] : [];
@@ -10671,7 +11453,9 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
     const _ws = document.createElement('canvas');
     _ws.width = W; _ws.height = H;
     _edDrawSharp(la, _ws.getContext('2d'));   // v42.51: nítido (el desenfoque viaja como atributo de cada pieza)
-    return _splitCanvas(_ws);
+    const _sp = _splitCanvas(_ws);
+    _cxgFree(_ws);   // v43.01: el aplanado intermedio ya no hace falta (las dos piezas son lienzos propios)
+    return _sp;
   };
   let fillInside = null, fillOutside = null;
   let pencilInside = null, pencilOutside = null;
@@ -10683,6 +11467,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   // ── 4. Crear DrawLayer DENTRO con sus capas vinculadas ──
   const dlInside = new DrawLayer();
   dlInside._ctx.drawImage(drawInside, 0, 0);
+  _cxgFree(drawInside);   // v43.01: copiado al DrawLayer de dentro
   dlInside.opacity = dl.opacity ?? 1;
   dlInside.locked  = false;
   // v41.81 — cada pieza hereda de las capas del original su opacidad y su «oculto» (relleno oculto con el 👁 del panel
@@ -10720,6 +11505,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   // ── 5. Crear DrawLayer FUERA con sus capas vinculadas ──
   const dlOutside = new DrawLayer();
   dlOutside._ctx.drawImage(drawOutside, 0, 0);
+  _cxgFree(drawOutside);   // v43.01: copiado al DrawLayer de fuera
   dlOutside.opacity = dl.opacity ?? 1;
   dlOutside.locked  = dl.locked || false;
   _edCarryMotionPath(dl, dlOutside); // v41.56: el resto del dibujo recortado (el original) conserva su trayectoria
@@ -10830,6 +11616,9 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   delete dlOutside._flOutside;
   delete dlOutside._pencilOutside;
   delete dlOutside._wcOutside;
+  // v43.01 — los lienzos del dibujo ORIGINAL ya no están en ninguna hoja (sustituidos por las dos piezas): se sueltan ahora, no cuando el navegador
+  // se acuerde (cada uno ≈25 MB; con relleno, acuarela y lápiz eran hasta 4 más sobre el pico del recorte).
+  if (origIdx >= 0) { _cxgFree(srcCanvas); for (const _o of [fl, pencilL, wcL]) if (_o) _cxgFree(_o._canvas); }
 }
 
 // Punto único para "eliminar hoja", llamado tanto desde el menú "Hoja ▾"
@@ -10851,9 +11640,20 @@ function _edDeleteOrClearPage(idx, onDone) {
     // hoja es la que guarda el sourceHTML del flujo de texto, lo traslada
     // antes de borrarla.
     if (typeof _tdMigrateFlowSourceHTMLIfNeeded === 'function') _tdMigrateFlowSourceHTMLIfNeeded(idx);
+    // v43.01 — ver _edKeepCurrentPage. Dos casos: (a) se borra la hoja en vigor → entrar en la que ocupa su sitio ES un cambio de hoja (historial
+    // nuevo y nada que descargar de la borrada: antes edLoadPage(mismo número) no lo veía como cambio, el historial de la hoja borrada seguía vivo y
+    // un deshacer escribía su contenido encima de la hoja siguiente); (b) se borra otra hoja → la hoja en vigor puede haber cambiado de posición.
+    const _delCur = (idx === edCurrentPage);
+    const _curObj = edPages[edCurrentPage];
     edPages.splice(idx, 1);
     _edMarkPagesStructureDirty();
-    edLoadPage(Math.min(edCurrentPage, edPages.length - 1));
+    if (_delCur) {
+      edCurrentPage = -1;   // la hoja anterior ya no existe: edLoadPage la trata como «hoja distinta» y no descarga nada
+      edLoadPage(Math.min(idx, edPages.length - 1));
+    } else {
+      _edKeepCurrentPage(_curObj);
+      edLoadPage(Math.min(edCurrentPage, edPages.length - 1));
+    }
     edPushHistory();
     if (typeof onDone === 'function') onDone();
   });
@@ -10914,6 +11714,11 @@ function _edUnloadPageCanvases(pageIdx) {
       _crop = l.toDataUrl();
       _full = (typeof l.toDataUrlFull === 'function') ? l.toDataUrlFull() : _crop;
     } catch(_) { return; } // si falla la captura, no tocar esta capa — más seguro dejarla como está
+    // v43.01 — una captura vacía/inválida ('data:,' es lo que da toDataURL() si el navegador no pudo codificar el lienzo) NO se da por buena:
+    // se cacheaba como si fuera el dibujo y el lienzo real —lo único que quedaba— se tiraba. Y una capa que tenía dibujo y ahora está en
+    // blanco tampoco se descarga (se pisaría su copia buena con la vacía): se queda cargada y el guardado preguntará (ver _cxgScanBlank).
+    if (!_cxgValidUrl(_crop) || !_cxgValidUrl(_full)) { _cxgLog('unload_invalid_capture', { ty: l.type, w: l._canvas.width, h: l._canvas.height }); return; }
+    if (_cxgBlankRegression(l)) { _cxgLog('unload_skip_blank', { ty: l.type }); return; }
     l._unloadedDataUrl     = _crop;
     l._unloadedFullDataUrl = _full;
     l._unloadedIsCrop      = false; // v41.44: ahora sí hay «full» exacto (ver DrawLayer.lightFromDataUrl)
@@ -10941,6 +11746,7 @@ async function _edLoadPageCanvases(pageIdx) {
   page.layers.forEach(l => {
     if (!l || !l._canvasUnloaded) return;
     l._hydrateReq = (l._hydrateReq || 0) + 1; // ver _edTempLoadPage
+    l._hydrateFail = false; // v43.01: una petición nueva reintenta desde cero (ver _edHydrateLayerCanvas)
     // v41.44: una sola reconstrucción por capa aunque la pidan a la vez varios
     // consumidores (navegar a la hoja, miniaturas, onion skin, visor, guardado…).
     if (!l._canvasLoadP) {
@@ -10967,6 +11773,12 @@ function _edBuildLayerCanvas(l, img) {
   cv.width  = _strokeNat ? img.naturalWidth  : (l._unloadedCanvasW || img.naturalWidth  || img.width);
   cv.height = _strokeNat ? img.naturalHeight : (l._unloadedCanvasH || img.naturalHeight || img.height);
   const ctx = cv.getContext('2d');
+  // v43.01 — antes: sin contexto (memoria agotada) saltaba un TypeError que se tragaba el llamador, y una imagen que no se llegó a
+  // decodificar pintaba NADA sin error: la capa quedaba «cargada» y en blanco, y esa capa en blanco acababa guardándose o cacheándose
+  // como si fuera el dibujo. Ahora se comprueba que hay contexto y que, si el PNG de origen tenía contenido, el lienzo nuevo también.
+  const _release = () => { try { cv.width = 0; cv.height = 0; } catch (_) {} };
+  if (!ctx) { _release(); throw new Error('CX_NO_CTX'); }
+  if (!(img.naturalWidth > 0 && img.naturalHeight > 0)) { _release(); throw new Error('CX_IMG_EMPTY'); }
   if (l._unloadedIsCrop && !l._unloadedFullDataUrl) {
     // v41.44: el dataUrl guardado es el RECORTE de la página (DrawLayer cargado en
     // modo ligero) → volver a colocarlo en el workspace con los mismos márgenes que
@@ -10977,6 +11789,12 @@ function _edBuildLayerCanvas(l, img) {
   } else {
     ctx.drawImage(img, 0, 0, cv.width, cv.height);
   }
+  const _srcFp = _cxgFp(img);
+  if (_srcFp !== null && _srcFp >= _CXG_MIN) {
+    const _cvFp = _cxgFp(cv);
+    if (_cvFp !== null && _cvFp < 1) { _release(); throw new Error('CX_BLANK_BUILD'); }   // (null = no se pudo medir: no se bloquea)
+  }
+  l._cxgFp0 = _srcFp === null ? 0 : _srcFp;   // línea base «tenía dibujo» (ver _cxgScanBlank)
   l._canvas = cv;
   l._ctx = ctx;
   l._canvasUnloaded = false;
@@ -10984,30 +11802,49 @@ function _edBuildLayerCanvas(l, img) {
 }
 
 // Reconstruye el canvas real de UNA capa descargada desde su dataUrl cacheado.
+// v43.01 — hasta 3 intentos (con imagen nueva y una pausa creciente) antes de darse por vencida; la promesa SIEMPRE se resuelve, pero si
+// no se pudo la capa queda marcada _hydrateFail (sigue «descargada», con su dataUrl cacheado intacto: guardar sigue siendo exacto) y se
+// avisa. Antes un error de decodificación resolvía sin más y la hoja quedaba con la capa invisible sin que nadie lo supiera.
 function _edHydrateLayerCanvas(l) {
   return new Promise(resolve => {
     const _src = l._unloadedFullDataUrl || l._unloadedDataUrl;
     if (!_src) { resolve(); return; }
-    const img = new Image();
-    const _build = () => {
-      // false si otra vía ya la reconstruyó mientras tanto. Si algo falla (memoria, imagen rota)
-      // la capa se queda descargada, pero la promesa SIEMPRE se resuelve: dejarla colgada
-      // mantendría la hoja «reconstruyéndose» para siempre (ver _edCurrentPageHydrating).
-      try { _edBuildLayerCanvas(l, img); } catch (_) {}
+    let _try = 0;
+    const _fail = (why) => {
+      if (!l._canvasUnloaded) { resolve(); return; }          // otra vía la reconstruyó mientras tanto
+      _try++;
+      if (_try < 3) { _cxgLog('hydrate_retry', { ty: l.type, t: _try, why }); setTimeout(_attempt, _try * 350); return; }
+      l._hydrateFail = true;
+      _cxgLog('hydrate_fail', { ty: l.type, why, w: l._unloadedCanvasW || 0, h: l._unloadedCanvasH || 0 });
+      _cxgToast('ed_guardHydrateFail', null, 6000);
       resolve();
     };
-    img.onload = () => {
-      // decode(): la decodificación de la imagen se hace fuera del hilo principal, y el
-      // drawImage de después ya no se la come (con muchas capas era la mayor parte del
-      // bloqueo al reconstruir una hoja). Si falla o no existe, _build() decodifica solo.
-      if (typeof img.decode === 'function') img.decode().then(_build, _build);
-      else _build();
+    const _attempt = () => {
+      if (!l._canvasUnloaded) { resolve(); return; }
+      const img = new Image();
+      const _build = () => {
+        // false si otra vía ya la reconstruyó mientras tanto. Si algo falla (memoria, imagen rota) se reintenta; la promesa SIEMPRE
+        // se resuelve: dejarla colgada mantendría la hoja «reconstruyéndose» para siempre (ver _edCurrentPageHydrating).
+        let ok = false;
+        try { ok = _edBuildLayerCanvas(l, img); } catch (e) { _fail(String(e && e.message || e).slice(0, 40)); return; }
+        if (ok === false && l._canvasUnloaded) { _fail('build-false'); return; }
+        l._hydrateFail = false;
+        resolve();
+      };
+      img.onload = () => {
+        // decode(): la decodificación de la imagen se hace fuera del hilo principal, y el
+        // drawImage de después ya no se la come (con muchas capas era la mayor parte del
+        // bloqueo al reconstruir una hoja). Si falla o no existe, _build() decodifica solo.
+        if (typeof img.decode === 'function') img.decode().then(_build, _build);
+        else _build();
+      };
+      img.onerror = () => _fail('onerror'); // no dejar la promesa colgada si falla la decodificación
+      // Reconstruir siempre desde el FULL (el workspace completo) — es la
+      // fuente de la que toDataUrl() (recortado) se derivaría de nuevo si
+      // hiciera falta; usar el crop aquí perdería el contenido fuera de página.
+      img.src = _src;
     };
-    img.onerror = () => resolve(); // no dejar la promesa colgada si falla la decodificación
-    // Reconstruir siempre desde el FULL (el workspace completo) — es la
-    // fuente de la que toDataUrl() (recortado) se derivaría de nuevo si
-    // hiciera falta; usar el crop aquí perdería el contenido fuera de página.
-    img.src = _src;
+    _attempt();
   });
 }
 
@@ -11218,6 +12055,7 @@ function _edBgBusyReason(heavy) {
   if (_edLoadProjectInProgress || window._edLoadingSuppressDirty) { S.readyAt = 0; return 'opening'; }
   if (document.hidden) return 'hidden';
   if (_edIsGestureActive()) return 'gesture'; // dibujo, arrastre, redimensión, rotación, pellizco, multiselección…
+  if (window._edDrawSessionActive) return 'drawing'; // v43.01: sesión de dibujo a mano abierta (≈8 lienzos de 25 MB en juego): no se reserva nada más en segundo plano
   const now = performance.now();
   if (S.ptrDown > 0) { if (now - S.lastInput > 8000) S.ptrDown = 0; else return 'pointer'; }
   if (_edLocalSaving || _edCloudSaving) return 'saving';
@@ -11793,6 +12631,10 @@ async function _edLoadPageAnims(pageIdx) {
 }
 
 function edLoadPage(idx){
+  // v43.01 — con una sesión de dibujo abierta (en el uso normal el cambio de hoja ya está bloqueado, pero por cualquier otra vía llegaría
+  // aquí) las capas reales de esta hoja están VACÍAS y el dibujo vive en _edTmp: al descargar sus lienzos se capturaría el vacío y el
+  // dibujo se perdería. Se cierra como un ✓ OK antes de tocar nada.
+  if(idx !== edCurrentPage && window._edDrawSessionActive) _edCommitDrawSession('cambio de hoja');
   // Limpiar sesión vectorial al cambiar de página
   if(typeof _vsClear==='function') _vsClear();
 
@@ -11810,6 +12652,7 @@ function edLoadPage(idx){
 
   edCurrentPage=idx;edLayers=edPages[idx].layers;edSelectedIdx=-1;
   edPages[idx]._visitSeq = (edPages[idx]._visitSeq || 0) + 1; // v41.44: ver _edTempLoadPage
+  _cxgHealPage(edPages[idx]); // v43.01: ver _cxgHealPage (antes de que sus capas dejen de poder devolver la copia cacheada)
   _edBgInvalidatePage(edPages[idx]); // v41.45: esta hoja pasa a poder editarse → sus capas ya no pueden devolver dataUrl cacheados
   // Onion skin (v40.59): esta hoja pasa a poder editarse — si otra la tenía como contigua en
   // caché, esa copia queda obsoleta desde ya (ver _edOnionInvalidatePage). edRedraw() va justo después.
@@ -13571,6 +14414,16 @@ function edMirrorSelected(){
   }
   if(edSelectedIdx >= edLayers.length) return;
   const la = edLayers[edSelectedIdx];
+  // v43.01 — GIF o animación con fotogramas: se voltean sus píxeles (antes un GIF no cambiaba y una animación solo giraba su imagen de portada,
+  // sin efecto visible). Con otro volteo en curso no se empieza otro.
+  if(_msAnimNeedsFlip(la)){
+    if(_msAnimFlipBusy){ edToast(I18n.t('ed_mirrorAnimLoading')); return; }
+    edPushHistory();
+    let _pend1 = 0;
+    const _hk1 = { pend: () => { _pend1++; }, fin: () => { _pend1--; if(_pend1 === 0){ edPushHistory(); edRedraw(); if(!_hk1.failed) edToast(I18n.t('ed_objectMirrored')); } } };
+    _msFlipAnimLayer(la, () => { la.rotation = -(la.rotation || 0); }, _hk1);
+    return;
+  }
   edPushHistory();
 
   if(la.type === 'image'){
@@ -13906,21 +14759,12 @@ function edPinchStart(e) {
   if(edActiveTool === 'multiselect' && edMultiSel.length && edMultiBbox){
     edPinchScale0 = null; // no usar modo objeto individual
     window._edPinchMulti = {
-      items: edMultiSel.map(i=>({
-        i,
-        rot:  edLayers[i].rotation||0,
-        x:    edLayers[i].x,
-        y:    edLayers[i].y,
-        w:    edLayers[i].width,
-        h:    edLayers[i].height,
-        _linePoints: edLayers[i].type==='line' ? edLayers[i].points.map(p=>p?({...p}):null) : null,
-        _subPaths: edLayers[i].type==='line' && edLayers[i].subPaths && edLayers[i].subPaths.length ? edLayers[i].subPaths.map(sp=>{const _s=sp.map(p=>({...p})); if(sp.cornerRadii)_s.cornerRadii={...sp.cornerRadii}; return _s;}) : null,
-        _cornerRadii: edLayers[i].cornerRadii
-          ? (Array.isArray(edLayers[i].cornerRadii) ? [...edLayers[i].cornerRadii] : {...edLayers[i].cornerRadii})
-          : null,
-      })),
+      items: edMultiSel.map(_msSnapItem).filter(Boolean),   // v42.100: instantánea común (con subcontornos ⊕)
       groupRot: edMultiGroupRot,
       bbox: { ...edMultiBbox },
+      // v42.100: el límite de escala es del CONJUNTO (antes cada objeto se fijaba entre 0,04 y 2,0 por eje: los pequeños se deformaban ya con ratio 1)
+      minF: _msMinFactor(edMultiBbox.w, edMultiBbox.h),
+      maxF: Math.max(1, 4 / Math.max(edMultiBbox.w, edMultiBbox.h, 1e-6)),
     };
   } else {
     window._edPinchMulti = null;
@@ -13942,46 +14786,32 @@ function edPinchMove(e) {
     // Centro del bbox como pivote (en fracciones de página)
     const pivX = pm.bbox.cx, pivY = pm.bbox.cy;
     const dRad = dAngle * Math.PI / 180;
+    // v42.100: UN factor para todo el conjunto (acotado por minF/maxF) — todos los objetos, pequeños o grandes, cambian en la misma proporción
+    const k = Math.min(Math.max(ratio, pm.minF), pm.maxF);
+    const cos = Math.cos(dRad), sin = Math.sin(dRad);
     for(const snap of pm.items){
-      const la = edLayers[snap.i]; if(!la) continue;
-      // Escalar tamaño
-      la.width  = Math.min(Math.max(snap.w * ratio, 0.04), 2.0);
-      la.height = Math.min(Math.max(snap.h * ratio, 0.04), 2.0);
-      // LineLayer: escalar también los puntos internos
-      if(la.type === 'line' && snap._linePoints){
-        const sw = la.width  / snap.w;
-        const sh = la.height / snap.h;
-        la.points = snap._linePoints.map(p => p ? ({x: p.x * sw, y: p.y * sh}) : null);
-      }
-      // Escalar cornerRadii (line y shape) — mismo algoritmo que handle resize
-      if(snap._cornerRadii && la.cornerRadii){
-        const _scR = ratio; // pinch es proporcional → sw===sh===ratio
-        const _maxR = Math.min(la.width * edPageW(), la.height * edPageH()) / 2;
-        if(Array.isArray(la.cornerRadii)){
-          la.cornerRadii = snap._cornerRadii.map(r => r ? Math.min(r * _scR, _maxR) : 0);
-        } else {
-          const _ncr = {};
-          for(const k in snap._cornerRadii){ const r=snap._cornerRadii[k]||0; _ncr[k]=r?Math.min(r*_scR,_maxR):0; }
-          la.cornerRadii = _ncr;
-        }
-      }
+      const la = edLayers[snap.i];
+      if(!_msMovable(la)) continue;   // bloqueados y lienzo de dibujo: no se transforman (como al arrastrar)
       // Escalar Y rotar posición alrededor del pivote (en px para no distorsionar)
       const dxPx = (snap.x - pivX) * pw;
       const dyPx = (snap.y - pivY) * ph;
-      const cos = Math.cos(dRad), sin = Math.sin(dRad);
-      // Primero escalar, luego rotar
-      la.x = pivX + (dxPx * ratio * cos - dyPx * ratio * sin) / pw;
-      la.y = pivY + (dxPx * ratio * sin + dyPx * ratio * cos) / ph;
+      la.x = pivX + (dxPx * k * cos - dyPx * k * sin) / pw;
+      la.y = pivY + (dxPx * k * sin + dyPx * k * cos) / ph;
       // Rotar orientación del objeto
       la.rotation = snap.rot + dAngle;
+      // Tamaño, puntos/subcontornos de rectas y radios de esquina: mismo factor en ambos ejes (escala uniforme, sin deformar). Después de
+      // fijar posición y giro: _updateBbox de una recta puede recentrarla y debe hacerlo sobre la posición ya final.
+      _msScaleGeom(la, snap, k, k);
     }
     // Actualizar rotación del grupo y bbox
     edMultiGroupRot = pm.groupRot + dAngle;
     // Actualizar edMultiBbox dimensiones escaladas
-    edMultiBbox.w  = pm.bbox.w * ratio;
-    edMultiBbox.h  = pm.bbox.h * ratio;
+    edMultiBbox.w  = pm.bbox.w * k;
+    edMultiBbox.h  = pm.bbox.h * k;
     // Sincronizar fills en tiempo real
     _edSyncFillsFor(edMultiSel, true);
+    // v42.100: el pellizco no marcaba el gesto como «movido»: edPinchEnd no apuntaba paso en el historial (ni se horneaban los rellenos)
+    window._edMoved = true;
     edRedraw();
   } else if (edPinchScale0) {
     // ── Modo objeto individual: escalar y rotar el layer seleccionado ──
@@ -14075,7 +14905,7 @@ function edPinchEnd() {
   if(window._edPinchMulti && edMultiSel.length){
     // Recalcular bbox tras el gesto de grupo
     _msRecalcBbox();
-    if(window._edMoved) { edPushHistory(); _pinchWasRealEdit = true; }
+    if(window._edMoved) { _edSyncFillsFor(edMultiSel, false); edPushHistory(); _pinchWasRealEdit = true; }   // v42.100: hornear los rellenos vinculados (como al soltar un tirador) ANTES del paso
     window._edPinchMulti = null;
   }
   // Objeto individual: si se escaló/rotó con pinch, guardar en historial
@@ -15930,6 +16760,18 @@ function _edCurrentPageHydrating() {
   }
   return false;
 }
+// v43.01 — ¿la hoja actual tiene capas pesadas que NO se pudieron reconstruir tras los reintentos (_hydrateFail)? Su lienzo sigue siendo el
+// provisional de 1×1 (su dibujo está a salvo en la copia cacheada, pero no se ve). Antes ese caso era indistinguible de «ya cargada»: se podía
+// dibujar encima (trazos que se perdían) y exportar la hoja sin sus dibujos. Mientras dure se ignora el lienzo (un toque reintenta la carga).
+function _edCurrentPageBroken() {
+  const p = edPages[edCurrentPage];
+  if (!p || !p.layers) return false;
+  for (let i = 0; i < p.layers.length; i++) {
+    const l = p.layers[i];
+    if (l && l._canvasUnloaded && l._hydrateFail && !l._canvasLoadP) return true;
+  }
+  return false;
+}
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════════
 // v41.79 — SELECCIÓN POR PÍXEL: UNA SOLA FUENTE DE VERDAD para «¿qué objeto hay bajo este punto?»
@@ -16146,6 +16988,8 @@ function edOnStart(e){
   // lienzo. Dibujar ahora lo haría sobre el canvas provisional (1×1) y ese trazo se perdería
   // al terminar de cargar la capa. Dura una fracción de segundo.
   if(e.target===edCanvas && _edCurrentPageHydrating()) return;
+  // v43.01: capas de esta hoja que no se pudieron reconstruir → no se dibuja ni se edita sobre el lienzo provisional; el toque reintenta la carga.
+  if(e.target===edCanvas && _edCurrentPageBroken()){ try { _edLoadPageCanvases(edCurrentPage); } catch(_) {} _cxgToast('ed_guardHydrateFail', null, 5000); return; }
   // Menú contextual propio (botón secundario, solo PC — ver listener
   // 'contextmenu' y _edShowContextMenu más abajo): un puntero nuevo FUERA
   // del menú lo cierra, igual que cualquier menú contextual estándar
@@ -16985,7 +17829,7 @@ function edOnStart(e){
           edMultiTransform={
             items: edMultiSel.map(i=>({i, rot:edLayers[i].rotation||0, x:edLayers[i].x, y:edLayers[i].y})),
             cx: bb.cx, cy: bb.cy,
-            startAngle: Math.atan2(c.ny-bb.cy, c.nx-bb.cx),
+            startAngle: _msAngleAt(c.nx, c.ny, bb.cx, bb.cy),   // v42.100: ángulo en píxeles de página (antes en fracciones: el grupo giraba 1,5× lo que el dedo)
             startGroupRot: edMultiGroupRot,
           };
           return;
@@ -17007,16 +17851,7 @@ function edOnStart(e){
             if(edMultiSel.every(i=>edLayers[i]?.locked)){ edRedraw(); return; }
             edMultiResizing=true;
             edMultiTransform={
-              items: edMultiSel.map(i=>{
-                const _l=edLayers[i];
-                const _cr = _l.cornerRadii
-                  ? (Array.isArray(_l.cornerRadii) ? [..._l.cornerRadii] : {..._l.cornerRadii})
-                  : null;
-                return {i, x:_l.x, y:_l.y, w:_l.width, h:_l.height,
-                  rot: _l.rotation||0,
-                  _linePoints: _l.type==='line' ? _l.points.map(p=>p?({...p}):null) : null,
-                  _cornerRadii: _cr};
-              }),
+              items: edMultiSel.map(_msSnapItem).filter(Boolean),   // v42.100: instantánea común (incluye subcontornos ⊕ de las rectas)
               bb: {cx:bb.cx, cy:bb.cy, w:bb.w, h:bb.h},
               corner: p.c,
               sx: lxCur, sy: lyCur,
@@ -18693,13 +19528,15 @@ function edOnMove(e){
       e.preventDefault();
       edMultiSel.forEach((idx,i)=>{
         const o=edMultiDragOffs[i]; if(!o) return;
-        if(edLayers[idx]?.locked) return; // LOCK: no mover objetos bloqueados
+        if(!_msMovable(edLayers[idx])) return; // LOCK: no mover objetos bloqueados (v42.100: ni el DrawLayer: sus píxeles no se mueven con x/y)
         edLayers[idx].x=c.nx-o.dx; edLayers[idx].y=c.ny-o.dy;
         _edSyncFill(edLayers[idx], true); // preview en tiempo real
       });
       // Actualizar edMultiBbox.cx/cy siguiendo al centroide
       // Las dimensiones w/h no cambian al trasladar
-      if(edMultiBbox){
+      // v42.100: con algún miembro que NO se mueve (bloqueado) el centroide ya no sigue al cursor y el cuadro cambia de forma: se recalcula entero.
+      if(edMultiBbox && edMultiSel.some(i=>!_msMovable(edLayers[i]))){ _msRecalcBbox(); }
+      else if(edMultiBbox){
         const _n=edMultiSel.length; let _px=0,_py=0;
         edMultiSel.forEach(i=>{_px+=edLayers[i].x;_py+=edLayers[i].y;});
         const pivX=_px/_n, pivY=_py/_n;
@@ -18737,70 +19574,28 @@ function edOnMove(e){
       // Esquinas: escala proporcional
       if(['tl','tr','bl','br'].includes(corner)){
         const s=(Math.abs(sx2)+Math.abs(sy2))/2;
-        sx2=sy2=s;
+        sx2=sy2=Math.max(s, _msMinFactor(bb.w, bb.h));
+      } else {
+        // v42.100: el límite es del CONJUNTO (el lado arrastrado del cuadro), no de cada objeto: todos cambian por el mismo factor
+        sx2=Math.max(sx2, (corner==='ml'||corner==='mr') ? _msMinFactorAxis(bb.w) : 0.05);
+        sy2=Math.max(sy2, (corner==='mt'||corner==='mb') ? _msMinFactorAxis(bb.h) : 0.05);
       }
-      sx2=Math.max(sx2,0.05); sy2=Math.max(sy2,0.05);
       // Guardar factores para que edDrawMultiSel escale el marco visualmente durante el gesto
       edMultiTransform._curSx = sx2;
       edMultiTransform._curSy = sy2;
-      // Escalar posiciones relativas al centro del bbox en el espacio ROTADO del grupo
-      const _cr = Math.cos(_gr2), _sr = Math.sin(_gr2);
+      // v42.100 — PIVOTE = el lado/vértice opuesto al tirador (queda fijo; el tirador sigue al dedo), no el centro del cuadro. Se calcula en
+      // el marco del grupo (girado) y se pasa a página.
+      const _an = _msAnchorFrac(corner);
+      const _alx = _an.x*bb.w*pw, _aly = _an.y*bb.h*ph;
+      const _cgr = Math.cos(_gr2), _sgr = Math.sin(_gr2);
+      const pivX = bb.cx + (_alx*_cgr - _aly*_sgr)/pw;
+      const pivY = bb.cy + (_alx*_sgr + _aly*_cgr)/ph;
       items.forEach(s=>{
-        const la=edLayers[s.i]; if(!la) return;
-        // Vector objeto→centro en px workspace
-        const _ox=(s.x-bb.cx)*pw, _oy=(s.y-bb.cy)*ph;
-        // Desrotar al espacio local del bbox
-        const _lox=( _ox*_c2 - _oy*_s2);
-        const _loy=( _ox*_s2 + _oy*_c2);
-        // Escalar en espacio local
-        const _slx = _lox * sx2;
-        const _sly = _loy * sy2;
-        // Volver a rotar al espacio global
-        la.x = bb.cx + (_slx*_cr - _sly*_sr)/pw;
-        la.y = bb.cy + (_slx*_sr + _sly*_cr)/ph;
-        _edSyncFill(la, true);
-        // DrawLayer: transformar el bitmap con la escala, no width/height (siempre 1.0)
-        if(la.type==='draw'){
-          const _nw=Math.round(ED_CANVAS_W*Math.abs(_swL)), _nh=Math.round(ED_CANVAS_H*Math.abs(_shL));
-          if(_nw>0&&_nh>0&&(_nw!==ED_CANVAS_W||_nh!==ED_CANVAS_H)){
-            const tmp=document.createElement('canvas');
-            tmp.width=ED_CANVAS_W; tmp.height=ED_CANVAS_H;
-            const tctx=tmp.getContext('2d');
-            tctx.drawImage(la._canvas, 0,0,ED_CANVAS_W,ED_CANVAS_H, 0,0,_nw,_nh);
-            la._ctx.clearRect(0,0,ED_CANVAS_W,ED_CANVAS_H);
-            la._ctx.drawImage(tmp,0,0);
-          }
-          return; // no tocar width/height
-        }
-        // Proyectar sx2/sy2 (espacio del AABB) al espacio local del objeto.
-        // Un objeto rotado θ relativo al grupo tiene sus ejes locales a θ del AABB.
-        // Fabric.js/Konva usan esta misma proyección para resize no proporcional.
-        const _objRelRad = ((la.rotation||0) - (groupRot||0)) * Math.PI / 180;
-        const _cos2 = Math.cos(_objRelRad)*Math.cos(_objRelRad);
-        const _sin2 = Math.sin(_objRelRad)*Math.sin(_objRelRad);
-        const _swL = Math.abs(_cos2*sx2 + _sin2*sy2);
-        const _shL = Math.abs(_sin2*sx2 + _cos2*sy2);
-        la.width  = Math.max(s.w * _swL, 0.02);
-        la.height = Math.max(s.h * _shL, 0.02);
-        // LineLayer: escalar también los puntos locales para que la forma se estire
-        if(la.type==='line' && s._linePoints){
-          la.points = s._linePoints.map(p=>p?({x:p.x*_swL, y:p.y*_shL}):null);
-          // Escalar subPaths (T1)
-          if(s._subPaths) la.subPaths = s._subPaths.map(sp=>sp.map(p=>({x:p.x*_swL, y:p.y*_shL})));
-          if(typeof la._updateBbox==='function') la._updateBbox();
-        }
-        // ShapeLayer/LineLayer: escalar cornerRadii
-        if(s._cornerRadii && la.cornerRadii){
-          const _scR = Math.min(_swL, _shL);
-          const _maxR = Math.min(la.width*pw, la.height*ph) / 2;
-          if(Array.isArray(la.cornerRadii)){
-            la.cornerRadii = s._cornerRadii.map(r => r ? Math.min(r*_scR, _maxR) : 0);
-          } else {
-            const _ncr = {};
-            for(const k in s._cornerRadii){ const r=s._cornerRadii[k]||0; _ncr[k]=r?Math.min(r*_scR,_maxR):0; }
-            la.cornerRadii = _ncr;
-          }
-        }
+        const la=edLayers[s.i];
+        // Bloqueados y lienzo de dibujo en vivo: no se transforman (como al arrastrar). Antes el DrawLayer usaba aquí variables declaradas más
+        // abajo (ReferenceError) y abortaba el reparto dejando a medias al resto.
+        if(!_msMovable(la)) return;
+        _msScaleMember(la, s, pivX, pivY, _gr2, sx2, sy2);
       });
       window._edMoved=true; edRedraw(); return;
     }
@@ -18808,14 +19603,14 @@ function edOnMove(e){
       e.preventDefault();
       const {items,cx,cy,startAngle,startGroupRot}=edMultiTransform;
       const pw=edPageW(),ph=edPageH();
-      const curAngle=Math.atan2(c.ny-cy, c.nx-cx);
+      const curAngle=_msAngleAt(c.nx, c.ny, cx, cy);   // v42.100: en píxeles de página, igual que startAngle
       const delta=curAngle-startAngle;
       // Acumular rotación del bbox del grupo desde el inicio del gesto
       edMultiGroupRot = startGroupRot + delta*180/Math.PI;
       items.forEach(s=>{
-        const la=edLayers[s.i]; if(!la) return;
-        // DrawLayer: no rotar (su bitmap no se puede rotar en tiempo real)
-        if(la.type==='draw') return;
+        const la=edLayers[s.i];
+        // DrawLayer (su bitmap no se puede rotar en tiempo real) y bloqueados (como al arrastrar; antes sí se giraban): no se giran
+        if(!_msMovable(la)) return;
         // Posición rotada alrededor del centro del bbox (en px para evitar distorsión)
         const dx_px=(s.x-cx)*pw, dy_px=(s.y-cy)*ph;
         const cos=Math.cos(delta), sin=Math.sin(delta);
@@ -20907,15 +21702,30 @@ function _edDrawInitHistory(){
   // Resetear estado de nivel dodge/burn al iniciar nueva sesión de dibujo
   _dbOriginMap = new WeakMap();
   // Crear canvases temporales para la sesión
+  try { _edBgEvictAll(); } catch (_) {}   // v43.01: suelta lo precargado en segundo plano antes de reservar 4 lienzos de 25 MB
   _edTmpCreate();
   _edTmp.active = 'pen';
+  // v43.01: ¿se reservaron de verdad? Si no, no se sigue (las capas reales aún no se han tocado): ver _edDrawInitAbort
+  if (!_cxgTmpOk()) {
+    _cxgLog('tmp_alloc_fail', {});
+    _edTmpDestroy();
+    window._edDrawSessionActive = false;
+    _cxgToast('ed_guardNoMem', null, 6500);
+    return false;
+  }
   // ¿Existe ya una capa de dibujo (estamos REEDITANDO algo ya creado antes)?
   // Se comprueba ANTES de _edTmpLoadFromLayers (esa función no crea nada,
   // solo carga contenido si ya existe una capa 'draw').
   const _preExistingDrawLayer = page.layers.find(l => l.type === 'draw');
   _edFCL('_preExistingDrawLayer: ' + (_preExistingDrawLayer ? 'SÍ (reeditar)' : 'NO (crear desde cero)'));
   // Si hay contenido previo (edición de trazo existente), cargarlo en los temporales
-  _edTmpLoadFromLayers();
+  // v43.01: copia verificada — si alguna copia sale en blanco no se vacía NADA y se avisa (ver _edTmpLoadFromLayers)
+  if (_edTmpLoadFromLayers() === false) {
+    _edTmpDestroy();
+    window._edDrawSessionActive = false;
+    _cxgToast('ed_guardTmpCopyFail', null, 6500);
+    return false;
+  }
   // Instantánea del canal alfa de la tinta AL ENTRAR — punto de partida para
   // detectar, al salir (ver _edFreezeDrawLayer), cuánta tinta se ha borrado
   // durante toda la sesión (con el borrador, cualquier número de trazos) y
@@ -20939,6 +21749,17 @@ function _edDrawInitHistory(){
   _edDrawPushHistory(); // primer punto = estado al abrir el editor
   // v42.42: si la tinta que se reedita es más densa que 1 px/px (dl._hiRes, ver _edReeditHiResBegin), la sesión la enseña a su densidad nativa
   _edHiSessStart(page.layers.find(l => l.type === 'draw'));
+  return true;
+}
+// v43.01 — la sesión no pudo abrirse (ver _edDrawInitHistory): se deshace lo único que hicieron los puntos de entrada antes de llamarla
+// (herramienta de dibujo puesta) y, si ya había un DrawLayer sin congelar, se congela tal cual —las capas reales siguen intactas—.
+function _edDrawInitAbort() {
+  edActiveTool = 'select';
+  try { edCanvas.className = ''; } catch (_) {}
+  try { const _c = $('edBrushCursor'); if (_c) _c.style.display = 'none'; } catch (_) {}
+  try { _edDrawUnlockUI(); } catch (_) {}
+  try { _edFreezeDrawLayer(); } catch (_) {}
+  try { edRedraw(); } catch (_) {}
 }
 /* ══════════════════════════════════════════
    DIBUJO LIBRE  (DrawLayer)
@@ -25064,6 +25885,13 @@ function edToggleMenu(id){
   edCloseMenus();
   // Si hay panel de herramienta abierto, cerrarlo antes de abrir el menú
   const _panel=$('edOptionsPanel');
+  // v43.01 — CAUSA REAL (reproducida con clics reales; Alberto 20-dic: «en todas las hojas han dejado de verse los dibujos… las capas siguen
+  // apareciendo, pero están vacías… tampoco se ven sus miniaturas… he perdido todo lo último»). Con el panel de dibujo abierto, «Biblioteca ▾»
+  // es el único menú que no se bloquea: este bloque cerraba el panel y ponía edActiveTool='select' y la comprobación de más abajo
+  // («¿herramienta de dibujo? → congelar») ya veía 'select', así que NUNCA congelaba: el dibujo quedaba solo en los lienzos temporales
+  // (_edTmp), las capas reales vacías (editor, previsualización y miniaturas sin dibujo), el historial bloqueado y, si se guardaba,
+  // se grababa vacío. Se anota ANTES de tocar la herramienta si lo que se cierra es una sesión de dibujo a mano.
+  const _wasHandDraw = !!(_panel && _panel.classList.contains('open') && _panel.dataset.mode==='draw');
   if(_panel&&_panel.classList.contains('open')){
     const _mode=_panel.dataset.mode;
     edCloseOptionsPanel();
@@ -25078,7 +25906,7 @@ function edToggleMenu(id){
       _edDrawUnlockUI();
     }
   }
-  if(['draw','eraser','fill'].includes(edActiveTool)) edDeactivateDrawTool();
+  if(['draw','eraser','fill'].includes(edActiveTool) || (_wasHandDraw && window._edDrawSessionActive)) edDeactivateDrawTool();
   const dd=$('dd-'+id);if(!dd)return;
   const btn=document.querySelector(`[data-menu="${id}"]`);
   if(!btn)return;
@@ -27467,6 +28295,7 @@ function _edFreezeDrawLayer(){
   }
   edLayers = page.layers;
   edSelectedIdx = page.layers.indexOf(sl);
+  { const _bl = [sl, _flFreeze, _wcFreeze, _pencilFreeze]; for (let _bi = 0; _bi < _bl.length; _bi++) _cxgBaseline(_bl[_bi]); }   // v43.01
   _edFCL('=== _edFreezeDrawLayer: FIN — edSelectedIdx=' + edSelectedIdx +
     ' | fill final: ' + _edFCCanvasInfo(_flFreeze?._canvas, _flFreeze?._ctx) + ' ===');
   // Registrar el resultado final (StrokeLayer) en el historial global.
@@ -29424,7 +30253,8 @@ function edRenderOptionsPanel(mode){
     // ── OK: congelar ──
     $('op-draw-ok')?.addEventListener('click',()=>{
       edCloseOptionsPanel();
-      if(['draw','eraser','fill'].includes(edActiveTool)) edDeactivateDrawTool();
+      // v43.01: también con 'color-erase' (herramienta de dibujo que esta lista no incluía) o con la sesión aún marcada
+      if(['draw','eraser','fill','color-erase'].includes(edActiveTool) || window._edDrawSessionActive) edDeactivateDrawTool();
       if(edMinimized){ window._edMinimizedDrawMode = null; edMaximize(); }
       else { edFitCanvas(); }
     });
@@ -29630,11 +30460,14 @@ function edRenderOptionsPanel(mode){
         </div>`;
       panel.classList.add('open');
       edFitCanvas(); // actualizar _edCanvasTop
-      // Rotación controlada de todo el grupo: gira cada miembro (+ sus sub-capas
-      // vinculadas) alrededor del centroide del grupo, sumando el delta a la
+      // Rotación controlada de todo el grupo: gira cada miembro alrededor del centroide del grupo, sumando el delta a la
       // rotación propia de cada uno — mismo criterio matemático que el handle de
       // rotación por arrastre en multiselección (ver edMultiRotating más arriba
       // en el archivo), para que ambos caminos den resultados coherentes.
+      // v42.100 — antes se giraban TAMBIÉN, por su cuenta, las sub-capas vinculadas (relleno/lápiz/acuarela) de cada dibujo: como cada trazo ya
+      // las había sincronizado con su nueva posición y giro, quedaban giradas DOS veces (el delta se sumaba otra vez, y con ello también su posición
+      // alrededor del centro) y se separaban de su trazo. Ahora solo giran los miembros (las sub-capas los siguen por _edSyncFill y se hornean al
+      // soltar), y los BLOQUEADOS no se tocan —como al arrastrar, girar o escalar con el cuadro—, aunque cuentan para el centro.
       let _grpRotPrev = 0;
       const _grpRotAllIdxs = () => {
         const _main = _edGroupMemberIdxs(gid);
@@ -29655,24 +30488,24 @@ function edRenderOptionsPanel(mode){
         const _delta = _newRot - _grpRotPrev;
         if(!_delta) return;
         _grpRotPrev = _newRot;
-        const { main, all } = _grpRotAllIdxs();
+        const { main } = _grpRotAllIdxs();
         let _px=0, _py=0, _n=0;
         main.forEach(i => { const l=edLayers[i]; if(!l || l.type==='draw') return; _px+=l.x; _py+=l.y; _n++; });
         if(!_n) return;
         const cx=_px/_n, cy=_py/_n;
         const pw=edPageW(), ph=edPageH();
         const rad=_delta*Math.PI/180, cos=Math.cos(rad), sin=Math.sin(rad);
-        all.forEach(i => {
-          const l=edLayers[i]; if(!l || l.type==='draw') return;
+        main.forEach(i => {
+          const l=edLayers[i]; if(!_msMovable(l)) return;
           const dx_px=(l.x-cx)*pw, dy_px=(l.y-cy)*ph;
           l.x = cx + (dx_px*cos - dy_px*sin)/pw;
           l.y = cy + (dx_px*sin + dy_px*cos)/ph;
           l.rotation = (l.rotation||0) + _delta;
-          _edSyncFill(l, true);
+          _edSyncFill(l, true);   // el relleno/lápiz/acuarela vinculados toman la posición y el giro de SU trazo (no se giran aparte)
         });
         edRedraw();
       });
-      $('pp-grp-rot')?.addEventListener('change', () => { edPushHistory(); });
+      $('pp-grp-rot')?.addEventListener('change', () => { _edSyncFillsFor(_grpRotAllIdxs().main, false); edPushHistory(); });   // hornea las vistas previas (como el campo de un objeto suelto)
       // Opacidad de todo el grupo: iguala capas principales y sub-capas vinculadas
       $('pp-grp-opacity')?.addEventListener('input', (ev) => {
         const _newOp = ev.target.value/100;
@@ -29714,122 +30547,13 @@ function edRenderOptionsPanel(mode){
       $('pp-grp-dup')?.addEventListener('click',()=>{
         _edDuplicateGroup(gid);
       });
-      // Simetría — refleja el grupo entero respecto al eje vertical central
+      // Simetría — refleja el grupo entero respecto al eje vertical que pasa por el centro de su cuadro envolvente.
+      // v42.100: motor común con «Selección ▾ → Reflejar» (_msMirrorSelection): eje en el centro del cuadro (el grupo no se desplaza),
+      // colas de bocadillo con −x, subcontornos/degradados/radios, y bloqueados sin tocar. Ver el bloque «MULTISELECCIÓN» de _msScaleGeom.
       $('pp-grp-mirror')?.addEventListener('click',()=>{
         const idxs = _edGroupMemberIdxs(gid);
         if(!idxs.length) return;
-        edPushHistory();
-        const _pg = edPages[edCurrentPage];
-        // Centro horizontal: solo miembros principales (no sub-capas fill/pencil/watercolor)
-        const _mainIdxs = idxs.filter(i=>{
-          const t = edLayers[i]?.type;
-          return t && t!=='fill' && t!=='pencil' && t!=='watercolor';
-        });
-        if(!_mainIdxs.length) return;
-        const gcx = _mainIdxs.reduce((s,i)=>s+(edLayers[i].x||0),0) / _mainIdxs.length;
-        // v41.90 — HISTORIAL: las imágenes del grupo se reflejan de forma ASÍNCRONA (mi.onload cambia m.src y m.rotation tras
-        // cargar el bitmap). El «después» se apuntaba ANTES de que terminaran, así que el paso guardado no era el estado final.
-        // Con imágenes, el «después» se apunta cuando la última ha cargado (un solo paso para toda la acción).
-        let _gmPend = 0, _gmQueued = false;
-        const _gmFin = () => { _gmPend--; if(_gmQueued && _gmPend === 0){ edPushHistory(); edRedraw(); } };
-
-        // Helper: crear canvas reflejado horizontalmente
-        function _mirrorCanvas(src){
-          const c=document.createElement('canvas');
-          c.width=src.width; c.height=src.height;
-          const ctx=c.getContext('2d');
-          ctx.translate(c.width,0); ctx.scale(-1,1); ctx.drawImage(src,0,0);
-          ctx.setTransform(1,0,0,1,0,0);
-          return c;
-        }
-
-        _mainIdxs.forEach(i=>{
-          const m = edLayers[i]; if(!m) return;
-          const newX = 2*gcx - m.x;
-
-          if(m.type==='stroke'){
-            // Crear StrokeLayer nuevo limpio (mismo patrón que edMirrorSelected individual)
-            const _uid = m._uid || m._fillLayerId;
-            const _mIdx = _pg.layers.indexOf(m);
-            const _nc = _mirrorCanvas(m._canvas);
-            const _newSl = new StrokeLayer(_nc, edPageW(), edPageH());
-            _newSl._canvas=_nc; _newSl._ctx=_nc.getContext('2d');
-            _newSl.x=newX; _newSl.y=m.y;
-            _newSl.width=m.width; _newSl.height=m.height;
-            _newSl.rotation=-(m.rotation||0);
-            _newSl.opacity=m.opacity??1; _edCopyDf(_newSl, m); _newSl.hidden=m.hidden||false;   // v42.51: y el desenfoque
-            _newSl._uid=m._uid; _newSl.groupId=m.groupId; _newSl.locked=m.locked||false;
-            _newSl._fillLayerId=m._fillLayerId;
-            _newSl._pencilLayerId=m._pencilLayerId;
-            _newSl._watercolorLayerId=m._watercolorLayerId;
-            _edCarryMotionPath(m, _newSl); // v41.56: la simetría de grupo no borra la trayectoria de los dibujos
-            if(_mIdx>=0) _pg.layers.splice(_mIdx,1,_newSl);
-            // Sub-capas: objetos nuevos limpios
-            if(_uid){
-              for(const _st of ['fill','pencil','watercolor']){
-                const _LC=_st==='pencil'?PencilLayer:(_st==='watercolor'?WatercolorLayer:FillLayer);
-                const _lnk=_pg.layers.find(l=>l.type===_st&&l._drawLayerId===_uid);
-                if(!_lnk||!_lnk._canvas||_lnk._canvas.width===0) continue;
-                const _mc=_mirrorCanvas(_lnk._canvas);
-                const _n=new _LC();
-                _n._canvas=_mc; _n._ctx=_mc.getContext('2d');
-                _n.x=newX; _n.y=_lnk.y;
-                _n.width=_lnk.width; _n.height=_lnk.height;
-                _n.rotation=_newSl.rotation;
-                _n.opacity=_lnk.opacity??1; _edCopyDf(_n, _lnk); _n.hidden=_lnk.hidden||false;   // v42.51
-                _n._drawLayerId=_lnk._drawLayerId; _n._uid=_lnk._uid;
-                _n._isWorkspaceCanvas=false;
-                const _li=_pg.layers.indexOf(_lnk);
-                if(_li>=0) _pg.layers.splice(_li,1,_n);
-              }
-            }
-          } else if(m.type==='image'){
-            m.x=newX;
-            const img=m.img; if(!img) return;
-            const tmp=document.createElement('canvas');
-            tmp.width=img.naturalWidth||img.width; tmp.height=img.naturalHeight||img.height;
-            const tctx=tmp.getContext('2d');
-            tctx.translate(tmp.width,0); tctx.scale(-1,1); tctx.drawImage(img,0,0);
-            const mirroredDataUrl=tmp.toDataURL();
-            const mi=new Image();
-            // CRÍTICO: actualizar también m.src (no solo m.img) — ver comentario
-            // en edMirrorSelected. Si no, el reflejo se pierde al guardar el
-            // grupo en la biblioteca y volver a insertarlo.
-            _gmPend++;
-            mi.onload=()=>{ m.img=mi; m.src=mirroredDataUrl; m.rotation=-(m.rotation||0); edRedraw(); _gmFin(); };
-            mi.onerror=_gmFin;
-            mi.src=mirroredDataUrl;
-          } else if(m.type==='gif'){
-            // GIF: reflejar solo posición y rotación (frames no se alteran — operación costosa)
-            m.x=newX; m.rotation=-(m.rotation||0);
-          } else if(m.type==='shape'){
-            m.x=newX; m.rotation=-(m.rotation||0);
-            if(m.cornerRadii&&m.cornerRadii.length===4){
-              const [tl,tr,br,bl]=m.cornerRadii; m.cornerRadii=[tr,tl,bl,br];
-            }
-          } else if(m.type==='line'){
-            m.x=newX; m.rotation=-(m.rotation||0);
-            m.points=m.points.map(p=>p?({...p,x:-p.x,
-              cx1:p.cx1!==undefined?-p.cx1:undefined,
-              cx2:p.cx2!==undefined?-p.cx2:undefined}):null);
-            if(typeof m._updateBbox==='function') m._updateBbox();
-          } else if(m.type==='text'||m.type==='bubble'){
-            m.x=newX; m.rotation=-(m.rotation||0);
-            if(m.type==='bubble'){
-              if(m.tailStart) m.tailStart={x:1-m.tailStart.x,y:m.tailStart.y};
-              if(m.tailEnd)   m.tailEnd  ={x:1-m.tailEnd.x,  y:m.tailEnd.y};
-              if(m.tailStarts) m.tailStarts=m.tailStarts.map(s=>({x:1-s.x,y:s.y}));
-              if(m.tailEnds)   m.tailEnds  =m.tailEnds.map(e=>({x:1-e.x,y:e.y}));
-            }
-          } else {
-            // Tipo no reconocido: reflejar solo posición
-            m.x=newX;
-          }
-        });
-        edLayers=_pg.layers;
-        _gmQueued = true;
-        if(_gmPend === 0) edPushHistory();
-        edRedraw();
+        _msMirrorSelection(idxs);
       });
       // Desagrupar
       $('pp-grp-ungroup')?.addEventListener('click',()=>{ edCloseOptionsPanel(); edUngroupSelected(); });
@@ -30346,10 +31070,11 @@ function edRenderOptionsPanel(mode){
 
     $('pp-edit-draw')?.addEventListener('click',()=>{
       const dl=edLayers[edSelectedIdx]; if(!dl||dl.type!=='draw') return;
+      if(!_edDrawPreflight('edit-draw')) return;   // v43.01
       edActiveTool='draw';
       edCanvas.className='tool-draw';
       _edBrushCursorSync(); // v42.14: círculo bajo el puntero si está sobre el lienzo (antes: 'block' a ciegas, en una posición vieja)
-      _edDrawInitHistory();
+      if(_edDrawInitHistory() === false){ _edDrawInitAbort(); return; }
       _edPropsOverlayHide();
       _edDrawLockUI();
       _edDrawLayerTarget = 'draw';  // capa dibujo por defecto
@@ -30360,6 +31085,9 @@ function edRenderOptionsPanel(mode){
     $('pp-edit-stroke')?.addEventListener('click',()=>{
       const page=edPages[edCurrentPage]; if(!page) return;
       const sl=edLayers[edSelectedIdx]; if(!sl||sl.type!=='stroke') return;
+      // v43.01: ANTES de convertir nada — sesión previa sin cerrar, memoria para los 4 temporales y que el trazo y su grupo estén de verdad
+      // cargados (si el trazo fuera aún el lienzo provisional 1×1, toDrawLayer() lo aplanaría en blanco y el dibujo se perdería).
+      if(!_edDrawPreflight('edit-stroke') || sl._canvasUnloaded) return;
       edPushHistory();
       const dl=sl.toDrawLayer();
       if(sl.defocus > 0) dl._carryAttrs = Object.assign(dl._carryAttrs || {}, { defocus: sl.defocus });   // v42.51: al terminar, el dibujo vuelve a estar desenfocado igual
@@ -30386,7 +31114,7 @@ function edRenderOptionsPanel(mode){
       edActiveTool='draw';
       edCanvas.className='tool-draw';
       _edBrushCursorSync(); // v42.14 (ver arriba)
-      _edDrawInitHistory();
+      if(_edDrawInitHistory() === false){ _edDrawInitAbort(); return; }
       _edDrawLockUI();
       edRenderOptionsPanel('draw');
       edRedraw();
@@ -31573,6 +32301,11 @@ function edInitSelectMenu(){
   $('_sel-ungroup')?.addEventListener('click', ()=>{
     edCloseMenus();   // v42.24: también restablece edMenuOpen (con solo quitar «open» el siguiente toque en «Selección ▾» no volvía a abrirlo)
     edUngroupSelected();
+  });
+  // v42.100 — ⇋ Reflejar: refleja la multiselección (agrupada o no) como UNA pieza, respecto al centro de su cuadro (ver _msMirrorSelection).
+  $('_sel-mirror')?.addEventListener('click', ()=>{
+    edCloseMenus();
+    if(edActiveTool==='multiselect' && edMultiSel.length >= 2) _msMirrorSelection(edMultiSel);
   });
   $('_sel-merge')?.addEventListener('click', ()=>{
     edCloseMenus();   // v42.24: también restablece edMenuOpen (con solo quitar «open» el siguiente toque en «Selección ▾» no volvía a abrirlo)
@@ -36100,6 +36833,19 @@ async function edSaveProject(_keepOverlay){
   }
 }
 async function _edSaveProjectInner(_keepOverlay){
+  // v43.01 — (1) Guardar con la sesión de dibujo abierta grababa el dibujo VACÍO (su contenido vive solo en los temporales): se cierra antes
+  // como un ✓ OK. (2) Si una capa que tenía dibujo aparece ahora en blanco (p. ej. el navegador vació los lienzos al apurarse la memoria)
+  // se pregunta antes de sobrescribir la copia buena: nunca se graba un lienzo vacío en silencio sobre uno con dibujo.
+  if(window._edDrawSessionActive) _edCommitDrawSession('guardado', true);
+  {
+    const _blank = _cxgScanBlank();
+    if (_blank.length) {
+      _cxgLog('save_blank_ask', { n: _blank.length, ty: _blank.slice(0, 4).map(l => l.type).join(',') });
+      const _go = await new Promise(res => edConfirm(I18n.t('ed_guardBlankAsk', { n: _blank.length }), () => res(true), I18n.t('ed_guardSaveAnyway'), () => res(false), true));
+      if (!_go) { _cxgLog('save_blank_declined', { n: _blank.length }); return null; }
+      _blank.forEach(l => { l._cxgFp0 = 0; });   // aceptado: ese vacío es ahora el punto de partida
+    }
+  }
   // Capturar historyIdx ahora — puede cambiar durante los awaits posteriores
   const _saveHistoryIdx = edHistoryIdx;
   if(!_keepOverlay) { _edSaveOverlayShow(I18n.t('ed_savingToDevice')); _edSaveOverlayForceOpen = true; }
@@ -36183,6 +36929,19 @@ async function _edSaveProjectInner(_keepOverlay){
     if (!_canReuseRender) {
       edOrientation = _savedOrient2; edCurrentPage = _savedPage2;
       _releaseTemp = await _edTempLoadPage(_pi);
+      // v43.01: si tras cargarla alguna capa pesada sigue «descargada» (fallo de reconstrucción) la imagen de la hoja que se guardaría (la que
+      // ve el lector y las miniaturas) saldría SIN ese dibujo: se reintenta una vez y, si sigue igual, no se guarda (nada se sobrescribe).
+      if (p.layers.some(l => l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && l._canvasUnloaded)) {
+        try { await _edLoadPageCanvases(_pi); } catch (_) {}
+        if (p.layers.some(l => l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && l._canvasUnloaded)) {
+          _cxgLog('save_page_unloaded', { page: _pi });
+          try { _releaseTemp && _releaseTemp(); } catch (_) {}
+          edOrientation = _savedOrient2; edCurrentPage = _savedPage2;
+          try { _edSaveOverlayError(I18n.t('ed_guardSaveAbort')); } catch (_) {}
+          edToast(I18n.t('ed_guardSaveAbort'), 7000);
+          return null;
+        }
+      }
     }
 
     edCurrentPage = _pi;
@@ -36277,6 +37036,15 @@ async function _edSaveProjectInner(_keepOverlay){
     for (let _li=0; _li<p.layers.length; _li++) {
       const _sl = edSerLayer(p.layers[_li]);
       if (!_sl) continue;
+      // v43.01: un dataUrl inválido ('data:,' = lienzo que no se pudo codificar) o una capa descargada sin copia cacheada NO se graba:
+      // se abandona el guardado y lo ya guardado queda como estaba.
+      if (_cxgSerBad(p.layers[_li], _sl)) {
+        _cxgLog('save_invalid_layer', { page: _pi, li: _li, ty: _sl.type });
+        edOrientation = _savedOrient2; edCurrentPage = _savedPage2;
+        try { _edSaveOverlayError(I18n.t('ed_guardSaveAbort')); } catch (_) {}
+        edToast(I18n.t('ed_guardSaveAbort'), 7000);
+        return null;
+      }
       // Externalizar _pngFrames a IndexedDB para no saturar localStorage
       if (_sl._pngFrames && _sl._pngFrames.length) {
         if (_bibIdbUnavailable) {
@@ -39040,6 +39808,16 @@ async function _edAutosaveWrite(immediate) {
   // _edSavedHistoryIdx, que no detectaba cambios hechos en una hoja distinta
   // a la del último guardado).
   if (!_edHasUnsavedLocalChanges()) return;
+  // v43.01 — (1) Con una sesión de dibujo viva el contenido está solo en los temporales y las capas reales vacías: autoguardar ahora
+  // sobrescribiría la copia de recuperación con el dibujo VACÍO (pasaba a los 5 s de pulsar «Editar dibujo»). Se salta: queda la copia
+  // anterior, y al cerrar la sesión (OK) el propio apunte de historial dispara otro autoguardado. Una sesión huérfana se cierra antes.
+  // (2) Si hay capas que tenían dibujo y ahora están en blanco tampoco se escribe: se conserva la copia anterior (el guardado explícito
+  // preguntará al usuario).
+  if (window._edDrawSessionActive) {
+    if (_edDrawSessionOrphan()) _edCommitDrawSession('autoguardado');
+    else { window._cxg.n.autosave_skip_session = (window._cxg.n.autosave_skip_session || 0) + 1; return; }
+  }
+  { const _bl = _cxgScanBlank(true); if (_bl.length) { _cxgLog('autosave_skip_blank', { n: _bl.length, ty: _bl.slice(0, 4).map(l => l.type).join(',') }); _cxgToast('ed_guardBlankWarn', null, 9000); return; } }
   // v40.49 — se capta ANTES de armar el snapshot (que es asíncrono y tarda):
   //  · obra y época del autoguardado (ver _edAsEpoch): el snapshot se descarta si
   //    mientras tanto se guardó/borró el autoguardado o se cambió de obra;
@@ -39106,6 +39884,9 @@ async function _edAutosaveWrite(immediate) {
         try {
           let s = edSerLayer(l);
           if (!s) continue;
+          // v43.01: dataUrl inválido o capa sin copia cacheada → se abandona TODA la pasada (se conserva la copia anterior) en vez de
+          // omitir la capa en silencio (el catch de abajo la habría dejado fuera del autoguardado).
+          if (_cxgSerBad(l, s)) { _cxgLog('autosave_invalid_layer', { ty: s.type, page: _asi }); return; }
           s = await _asExternalize(l, s);
           _asEstBytes += JSON.stringify(s).length;
           layers.push(s);
@@ -40097,6 +40878,7 @@ function _edGifSetPlaying(playing) {
   });
 }
 function edOpenViewer(){
+  if(window._edDrawSessionActive) _edCommitDrawSession('previsualizar');   // v43.01: con la sesión abierta las capas reales están vacías (ver _edDrawSessionOrphan)
   edHideGearIcon();
   edViewerIdx=0;
   _edVsCur = 0; _edMipFreeAll(); // v42.43: tinta HD — la ventana de lienzos HD empieza en la hoja 0 y la caché de mipmaps en blanco
@@ -41255,7 +42037,9 @@ function edUpdateViewer(){
   // estar activa en el editor — ver _edUnloadPageCanvases), reconstruirlos
   // primero y reintentar. Mismo patrón que _edStartPageAnims con animaciones
   // diferidas: cargar → reintentar la misma función, nunca dibujar a medias.
-  const _hasUnloadedCanvases = page.layers.some(l => l && l._canvasUnloaded);
+  // v43.01: una capa cuya reconstrucción ya falló del todo (_hydrateFail) no cuenta: antes el visor la pedía y se reintentaba a sí mismo sin
+  // fin (hoja en blanco para siempre); ahora se pinta lo que haya.
+  const _hasUnloadedCanvases = page.layers.some(l => l && l._canvasUnloaded && !l._hydrateFail);
   if (_hasUnloadedCanvases) {
     // Capturar la página/canvas EXACTOS que tocaba dibujar en esta llamada —
     // edViewerIdx/edViewerCanvas son variables globales mutables que pueden
@@ -41796,7 +42580,7 @@ function edOpenCamera(onCapture) {
 /* ── T15: Importar archivo con capas (PSD / XCF / TIFF) ──
    Cada capa visible se convierte en un ImageLayer independiente en el editor.
    Las librerías se cargan dinámicamente solo cuando se necesitan. v42.94: PSD (ag-psd) y TIFF (UTIF) van con la app, en js/vendor/ (funcionan sin
-   conexión; sw.js las guarda aparte); XCF (xcfreader) sigue pidiéndose a jsDelivr: el paquete npm no trae ese fichero de navegador (ver V42_94). */
+   conexión; sw.js las guarda aparte). v42.99: XCF (xcfreader 1.1.0) también (antes se pedía a jsDelivr un fichero que el paquete npm antiguo nunca tuvo: importar .xcf no funcionó jamás). */
 
 async function _edLoadScript(url) {
   return new Promise((resolve, reject) => {
@@ -41805,6 +42589,133 @@ async function _edLoadScript(url) {
     s.src = url; s.onload = resolve; s.onerror = reject;
     document.head.appendChild(s);
   });
+}
+
+/* v42.99 — XCF (GIMP) con xcfreader 1.1.0 (MIT; js/vendor/xcfreader-1.1.0.js, sin modificar). Probado con los 19 ficheros de ejemplo de su repositorio y contra ImageMagick
+   (píxeles idénticos, ±1 de redondeo del alfa). Rarezas de la librería que se resuelven AQUÍ, desde fuera, sin tocar su código (las tres primeras en este bloque; la lectura sin copias y el descompresor, más abajo):
+   · layer.makeImage() mezcla la capa con su opacidad y su modo (la opacidad queda horneada en el alfa) y no pinta las capas ocultas → durante la lectura se sombrean en la propia capa
+     sus tres getters públicos (isVisible, opacity, mode) para sacar los píxeles PUROS; la opacidad, el modo y la visibilidad pasan luego al editor como propiedades de la capa (igual que PSD).
+   · sólo descomprime RLE (lo que GIMP guarda por defecto) y NO mira la propiedad de compresión: un XCF guardado con la casilla opcional «zlib» saldría corrupto sin ningún error →
+     se detecta leyendo la cabecera (formato documentado en developer.gimp.org/core/standards/xcf).
+   · las imágenes en luz LINEAL (precisión 100/200/300/500/600/700) las entrega sin la curva sRGB y se verían más oscuras → se les aplica la curva sRGB (comprobado: float32.xcf frente a int32.xcf).
+   No lee máscaras de capa (se ven sin ella) y sólo traduce los modos de mezcla con equivalente EXACTO en Canvas (el resto pasa a Normal, igual criterio que _edMapPsdBlendMode).
+   Los grupos se aplanan (como en PSD), pero una capa dentro de un grupo oculto cuenta como oculta y su opacidad se multiplica por la de sus grupos. Sin probar con ficheros de GIMP 3. */
+const _EDXCF_BLEND = {   // número de PROP_MODE (0–22 antiguos, 23–61 de GIMP 2.10; tabla de developer.gimp.org) → nombre tipo PSD que entiende _edMapPsdBlendMode
+  3:'multiply', 30:'multiply', 4:'screen', 31:'screen', 23:'overlay', 6:'difference', 32:'difference', 52:'exclusion',
+  9:'darken', 35:'darken', 10:'lighten', 36:'lighten', 16:'color dodge', 42:'color dodge', 17:'color burn', 43:'color burn', 18:'hard light', 44:'hard light'
+};
+
+// Cabecera de un XCF leída a mano (formato: developer.gimp.org/core/standards/xcf) → { ok, comp, ver }.
+//   ok   = false si el fichero se acaba antes de terminar las propiedades de la imagen o las listas de punteros a capas y canales (cortado, o no es un XCF).
+//   comp = PROP_COMPRESSION: 0 ninguna, 1 RLE, 2 zlib; null si no la declara (= RLE, el valor por defecto del formato).
+//   ver  = número de versión del formato (0 = «file», 1–3 = v001–v003, y así hasta 26 de GIMP 3.2).
+function _edXcfHeader(buf){
+  const dv = new DataView(buf), n = dv.byteLength, bad = { ok: false, comp: null, ver: -1 };
+  if(n < 40) return bad;
+  // «gimp xcf » + versión de 4 caracteres («v011»; «file» = XCF 0) + NUL = 14 bytes; luego ancho, alto y tipo (u32) y, desde la versión 4, la precisión; después la lista de propiedades de la imagen.
+  const ver = parseInt(String.fromCharCode(dv.getUint8(9), dv.getUint8(10), dv.getUint8(11), dv.getUint8(12)).replace('v', ''), 10) || 0;
+  let o = 14 + 12 + (ver >= 4 ? 4 : 0), comp = null, end = false;
+  for(let k = 0; k < 4096 && o + 8 <= n; k++){
+    const t = dv.getUint32(o), len = dv.getUint32(o + 4); o += 8;
+    if(t === 0){ end = true; break; }
+    if(t === 17 && o < n) comp = dv.getUint8(o);
+    o += len;
+  }
+  if(!end) return bad;
+  const ps = ver >= 11 ? 8 : 4;                     // tamaño de los punteros (64 bits desde la versión 11)
+  for(let lista = 0; lista < 2; lista++){            // punteros a capas y punteros a canales: cada lista acaba con un puntero nulo
+    for(;;){
+      if(o + ps > n) return bad;
+      let nulo = true; for(let b = 0; b < ps; b++) if(dv.getUint8(o + b)) nulo = false;
+      o += ps; if(nulo) break;
+    }
+  }
+  return { ok: true, comp, ver };
+}
+
+/* Dos defectos de xcfreader 1.1.0 que se corrigen DESDE FUERA (la librería queda tal cual):
+   1) Copia el resto del fichero (Uint8Array.slice) por cada capa al leerlo y por cada tesela de 64×64 al dibujarla: con páginas grandes (cientos de teselas por capa) el tiempo crece con el
+      cuadrado del tamaño y cada capa se queda con una copia en memoria (en el móvil se agotaría). Se le pasa un Uint8Array cuyo slice() devuelve una VISTA (subarray), sin copiar.
+   2) Su descompresor RLE (uncompress) no comprueba el final de los datos: con un fichero cortado o corrupto lee más allá, obtiene «undefined» y entra en un BUCLE SIN FIN que congela la pestaña
+      (comprobado con map1.xcf cortado al 75 %). _edXcfUncompress es el mismo algoritmo (comprobado igual que el suyo con flujos aleatorios y con los 19 ficheros de ejemplo) pero lanza error al acabarse los datos. */
+class _EdXcfBytes extends Uint8Array { slice(a, b){ return this.subarray(a, b); } }
+
+// Descompresión RLE de una tesela de GIMP (planar: un plano por canal; operaciones: 0–126 racha corta de op+1 copias del byte siguiente, 127 racha larga (contador de 16 bits + byte),
+// 128 literales largos (contador de 16 bits + bytes), 129–255 literales cortos de 256−op bytes). Devuelve la tesela entrelazada (xpoints·ypoints·bpp bytes).
+function _edXcfUncompress(src, xpoints, ypoints, bpp){
+  const size = xpoints * ypoints;
+  if(!(size > 0)) return new Uint8Array(0);
+  const out = new Uint8Array(size * bpp), n = src.length, bad = () => new Error('XCF: datos incompletos');
+  let p = 0;
+  for(let c = 0; c < bpp; c++){
+    let left = size, o = c;
+    while(left > 0){
+      if(p >= n) throw bad();
+      const op = src[p++];
+      let len, lit = false, byte = 0;
+      if(op < 127){ len = op + 1; if(p >= n) throw bad(); byte = src[p++]; }
+      else if(op === 127){ if(p + 2 >= n) throw bad(); len = src[p] * 256 + src[p + 1]; p += 2; byte = src[p++]; }
+      else if(op === 128){ if(p + 1 >= n) throw bad(); len = src[p] * 256 + src[p + 1]; p += 2; lit = true; }
+      else { len = 256 - op; lit = true; }
+      if(lit && p + len > n) throw bad();
+      const take = len < left ? len : left;       // una racha que pasara del plano (no ocurre en ficheros válidos) se recorta; igual que la librería, que escribía fuera del array sin efecto
+      if(lit){ for(let k = 0; k < take; k++){ out[o] = src[p + k]; o += bpp; } p += len; }
+      else for(let k = 0; k < take; k++){ out[o] = byte; o += bpp; }
+      left -= take;   // (una racha de longitud 0 sólo avanza por los datos: el bucle acaba igualmente, por el «p >= n» de arriba)
+    }
+  }
+  return out;
+}
+
+// Capas de un XCF en el formato de rawLayers de edImportLayers, de ARRIBA a ABAJO (el llamador las invierte). Las ocultas van con visible:false y sin leer sus píxeles.
+function _edXcfRawLayers(buf){
+  const hd = _edXcfHeader(buf);
+  if(!hd.ok) throw new Error(I18n.t('ed_xcfUnreadable'));
+  // XCF 4–10 (punteros de 32 bits CON campo de precisión: guardados por GIMP 2.10 sólo cuando la imagen no necesita las funciones de la versión 11, p. ej. metadatos o 16 bits con modos antiguos):
+  // xcfreader 1.1.0 lee la cabecera de ≤10 SIN ese campo y queda desalineada (con los XCF sintéticos de prueba lanza «END property: expected length 0…»; con otros podría dar 0 capas o datos sin sentido) → se rechazan aquí de antemano con el mismo aviso. (Arreglo conocido: 1 línea en su parseGimpHeaderV10; falta un fichero real de GIMP para probarlo.)
+  if(hd.ver >= 4 && hd.ver <= 10) throw new Error(I18n.t('ed_xcfUnreadable'));
+  if(hd.comp !== null && hd.comp !== 1) throw new Error(I18n.t('ed_xcfZlib'));
+  let parser;
+  try { parser = XCFReader.XCFParser.parseBuffer(new _EdXcfBytes(buf)); }
+  catch(e){ throw new Error(I18n.t('ed_xcfUnreadable')); }
+  const layers = parser.layers;
+  layers.forEach(l => { l.uncompress = _edXcfUncompress; });   // descompresor con control de fin de datos (ver arriba); si la librería cambiara, simplemente no se usaría
+  // Jerarquía de grupos: las capas de primer nivel no llevan ruta (se numeran en orden); las demás llevan sus posiciones desde la raíz,
+  // y su padre es la capa cuya ruta es la misma sin el último número (el árbol parser.groupLayers sale idéntico; comprobado con los 19 ejemplos).
+  let top = 0;
+  const paths = layers.map(l => { const it = l.pathInfo && l.pathInfo.data && l.pathInfo.data.items; return it ? Array.from(it) : [top++]; });
+  const where = new Map(); paths.forEach((p, i) => where.set(p.join('/'), i));
+  const parentOf = i => { const p = paths[i]; return p.length > 1 ? where.get(p.slice(0, -1).join('/')) : undefined; };
+  const meta = layers.map(l => ({ group: l.isGroup, vis: l.isVisible, op: l.opacity / 255, mode: l.mode }));   // valores ORIGINALES, antes de sombrear nada
+  let lut = null;   // luz lineal → curva sRGB
+  if(parser.precision % 100 === 0){
+    lut = new Uint8ClampedArray(256);
+    for(let i = 0; i < 256; i++){ const x = i / 255; lut[i] = Math.round(255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055)); }
+  }
+  const out = [];
+  for(let i = 0; i < layers.length; i++){
+    const l = layers[i], m = meta[i];
+    if(m.group) continue;
+    let vis = m.vis, op = m.op, guard = 0;
+    for(let k = parentOf(i); k !== undefined && guard++ < 64; k = parentOf(k)){ vis = vis && meta[k].vis; op *= meta[k].op; }
+    vis = vis && l.width > 0 && l.height > 0;
+    const rl = { name: l.name || 'Capa', canvas: null, opacity: op, visible: vis, blendMode: _EDXCF_BLEND[m.mode] || 'normal',
+      top: l.y || 0, left: l.x || 0, right: (l.x || 0) + l.width, bottom: (l.y || 0) + l.height };
+    if(vis){
+      try {
+        for(const [prop, val] of [['isVisible', true], ['opacity', 255], ['mode', 0]]) Object.defineProperty(l, prop, { get: () => val, configurable: true });
+        const img = new XCFReader.XCFDataImage(l.width, l.height);
+        l.makeImage(img, false);
+        const px = img.getDataBuffer();
+        if(lut) for(let p = 0; p < px.length; p += 4){ px[p] = lut[px[p]]; px[p + 1] = lut[px[p + 1]]; px[p + 2] = lut[px[p + 2]]; }
+        const c = document.createElement('canvas'); c.width = l.width; c.height = l.height;
+        c.getContext('2d').putImageData(new ImageData(px, l.width, l.height), 0, 0);
+        rl.canvas = c;
+      } catch(e){ throw new Error(I18n.t('ed_xcfUnreadable')); }
+    }
+    out.push(rl);
+  }
+  return out;
 }
 
 async function edImportLayers(file) {
@@ -41928,29 +42839,11 @@ async function edImportLayers(file) {
       rawLayers.reverse();
 
     } else if(ext === 'xcf') {
-      await _edLoadScript('https://cdn.jsdelivr.net/npm/xcfreader@0.0.6/dist/xcfreader.min.js');
-      const xcf = new XCFReader(buf);
-      const xcfLayers = xcf.layers || [];
-      for(const layer of xcfLayers) {
-        const lc = await layer.toCanvas();
-        rawLayers.push({ name: layer.name || 'Capa', canvas: lc,
-          opacity: layer.opacity !== undefined ? layer.opacity / 255 : 1,
-          // BUG CORREGIDO: xcfreader expone la visibilidad como layer.isVisible
-          // (getter, ver lib/gimpparser.js) — layer.visible no existe y siempre
-          // era undefined, así que la comprobación anterior (!== false) daba
-          // TRUE siempre: ninguna capa oculta en GIMP se filtraba nunca.
-          visible: layer.isVisible !== false,
-          // xcfreader (versión muy antigua, 0.0.6) da el modo de capa como un
-          // código numérico interno de GIMP sin tabla de traducción fiable a
-          // nombres — se deja en 'normal' en vez de arriesgar una traducción
-          // incorrecta (a diferencia de PSD, cuyos nombres de blendMode son
-          // strings legibles y están documentados — ver más abajo).
-          blendMode: 'normal',
-          top: layer.y || 0, left: layer.x || 0,
-          right: (layer.x || 0) + lc.width, bottom: (layer.y || 0) + lc.height
-        });
-      }
-      // xcfreader devuelve capas de arriba a abajo → invertir para orden inferior→superior
+      // v42.99: xcfreader 1.1.0, copia LOCAL (ver _edXcfRawLayers). Antes: https://cdn.jsdelivr.net/npm/xcfreader@0.0.6/dist/xcfreader.min.js — ese fichero NO existe en el
+      // paquete (la 0.0.6 no trae versión de navegador ni la API que se usaba aquí), así que importar un .xcf falló siempre.
+      await _edLoadScript('js/vendor/xcfreader-1.1.0.js');   // expone window.XCFReader
+      rawLayers = _edXcfRawLayers(buf);
+      // _edXcfRawLayers devuelve las capas de arriba a abajo → invertir para orden inferior→superior
       rawLayers.reverse();
 
     } else if(ext === 'tif' || ext === 'tiff') {
@@ -43070,6 +43963,7 @@ function EditorView_init(){
 
   // ── DIBUJAR ──
   $('dd-pen')?.addEventListener('click',()=>{
+    if(!_edDrawPreflight('pen')) return;   // v43.01: ver _edDrawPreflight (sesión previa sin cerrar, memoria, hoja cargada) — antes de tocar nada
     // Deseleccionar cualquier objeto previo (mismo criterio que _esbActivate
     // para formas/líneas): un dibujo nuevo no debe heredar la selección
     // anterior. Sin esto, _edRefocusAfterCollapse() usaba edSelectedIdx
@@ -43082,7 +43976,7 @@ function EditorView_init(){
     edActiveTool='draw';
     edCanvas.className='tool-draw';
     _edBrushCursorSync(); // v42.14 (ver arriba)
-    _edDrawInitHistory();
+    if(_edDrawInitHistory() === false){ _edDrawInitAbort(); edCloseMenus(); return; }   // v43.01: no se pudieron preparar los lienzos temporales
     _edDrawLockUI();
     edRenderOptionsPanel('draw');edCloseMenus();
     _edQualityCapture('al entrar en dibujo'); // v41.77: foto compacta para el 🩺 «Calidad de dibujos»
@@ -44358,7 +45252,7 @@ function EditorView_init(){
         const _dy = (e.key==='ArrowUp'   ? -_step : e.key==='ArrowDown'  ? _step : 0) / (edCamera.z * _ph);
         if(edActiveTool==='multiselect' && edMultiSel.length > 0){
           edMultiSel.forEach(i => {
-            const _la = edLayers[i]; if(!_la || _la.locked) return;
+            const _la = edLayers[i]; if(!_msMovable(_la)) return;   // v42.100: ni bloqueados ni el lienzo de dibujo (sus píxeles no se desplazan con x/y)
             _la.x += _dx; _la.y += _dy;
             // Mover inmediatamente las capas vinculadas (mismo frame que edRedraw)
             const _arUidM = _la._uid || _la._fillLayerId;
@@ -45014,6 +45908,7 @@ async function edExportPagePNG(format){
   // v41.44: si la hoja aún está reconstruyendo sus canvas pesados (los primeros instantes tras
   // abrir una hoja que no se había visto), esperar — si no, el PNG saldría sin dibujo/rellenos.
   for (let _g = 0; _g < 5 && _edCurrentPageHydrating(); _g++) { try { await _edLoadPageCanvases(edCurrentPage); } catch(_) { break; } }
+  if (_edCurrentPageBroken()) { edToast(I18n.t('ed_guardExportAbort'), 7000); return; }   // v43.01: nunca exportar una hoja sin sus dibujos
   edSaveProject();
   const pw = Math.round(edPageW()), ph = Math.round(edPageH());
   const mx = edMarginX(), my = edMarginY();
@@ -45067,6 +45962,7 @@ async function edExportSelectionPNG(format, insertMode) {
   format = format || 'png';
   // v41.44: ver edExportPagePNG — esperar a que la hoja actual termine de reconstruir sus canvas pesados.
   for (let _g = 0; _g < 5 && _edCurrentPageHydrating(); _g++) { try { await _edLoadPageCanvases(edCurrentPage); } catch(_) { break; } }
+  if (_edCurrentPageBroken()) { edToast(I18n.t('ed_guardExportAbort'), 7000); return; }   // v43.01
   // Calcular bbox de la selección (single o multi)
   let bb = null;
   if(edMultiSel.length >= 2) {
@@ -48088,7 +48984,7 @@ function _gcpHandleDown(e) {
         edMultiTransform = {
           items: edMultiSel.map(i => { const la=edLayers[i]; return la?{i,x:la.x,y:la.y,rot:la.rotation||0}:null; }).filter(Boolean),
           cx: bb.cx, cy: bb.cy,
-          startAngle: Math.atan2(c.ny - bb.cy, c.nx - bb.cx),
+          startAngle: _msAngleAt(c.nx, c.ny, bb.cx, bb.cy),   // v42.100: en píxeles de página (ver edOnStart)
           startGroupRot: edMultiGroupRot || 0,
         };
       });
@@ -48106,7 +49002,7 @@ function _gcpHandleDown(e) {
           _gcpWithEditorContext(() => {
             edMultiResizing = true;
             edMultiTransform = {
-              items: edMultiSel.map(i => { const la=edLayers[i]; return la?{i,x:la.x,y:la.y,w:la.width,h:la.height,rot:la.rotation||0}:null; }).filter(Boolean),
+              items: edMultiSel.map(_msSnapItem).filter(Boolean),   // v42.100: instantánea común (antes faltaban los puntos de las rectas y los radios)
               bb: { cx:bb.cx, cy:bb.cy, w:bb.w, h:bb.h },
               corner: p.c,
               sx: lxCur, sy: lyCur,
@@ -56145,6 +57041,26 @@ async function _edRunDiag() {
     } catch(_) {}
   }
   L('Proyecto: ' + edProjectId + ' | Versión: ' + _edDiagVersion);
+
+  // ── v43.01 — GUARDIA DE LIENZOS: lo que ha detectado o evitado la guardia contra «dibujos que desaparecen» (sesiones de dibujo huérfanas,
+  //    lienzos en blanco que iban a sobrescribir uno bueno, falta de memoria). Solo metadatos: nunca imágenes. ──
+  L('');
+  L('── GUARDIA DE LIENZOS (dibujos que desaparecen: sesiones huérfanas, lienzos en blanco, falta de memoria) ──');
+  try {
+    const _gn = (window._cxg && window._cxg.n) || {};
+    const _gk = Object.keys(_gn);
+    let _glog = []; try { _glog = JSON.parse(localStorage.getItem(_CXG_LOG_KEY) || '[]'); } catch (_) {}
+    L('  guardia v' + _CXG_VER + ' · memoria del dispositivo (deviceMemory)=' + (navigator.deviceMemory ? navigator.deviceMemory + ' GB' : '?') +
+      ' · lienzos pesados vivos=' + (Math.round(_cxgLivePx() / 1e5) / 10) + ' Mpx · hoja ' + (edCurrentPage + 1) + '/' + (edPages || []).length);
+    L('  sesión de dibujo abierta=' + (window._edDrawSessionActive ? 'sí' + (_edDrawSessionOrphan() ? ' (HUÉRFANA: sin panel ni barra que la gobiernen)' : '') : 'no') +
+      ' · hoja con dibujos aún sin reconstruir=' + (_cxgPageNotReady() ? 'SÍ' : 'no') + ' · lienzos temporales de la sesión en orden=' + (window._edDrawSessionActive ? (_cxgTmpOk() ? 'sí' : 'NO') : '—'));
+    L('  incidentes de esta sesión de la app (' + _gk.length + ' tipos):' + (_gk.length ? ' ' + _gk.map(k => k + '×' + _gn[k]).join(' · ') : ' ninguno'));
+    L('  incidentes guardados en este dispositivo (' + _glog.length + ', máx. 30; se muestran los 12 últimos):' + (_glog.length ? '' : ' ninguno'));
+    _glog.slice(-12).forEach(r => {
+      const _x = Object.keys(r).filter(k => !['t', 'v', 'k', 'pg', 'np', 'dm', 'mpx'].includes(k)).map(k => k + '=' + r[k]).join(' ');
+      L('    [' + r.t + ' v' + r.v + '] ' + r.k + ' · hoja ' + ((r.pg | 0) + 1) + '/' + r.np + ' · ' + r.mpx + ' Mpx · mem ' + (r.dm || '?') + ' GB' + (_x ? ' · ' + _x.slice(0, 140) : ''));
+    });
+  } catch (_ge) { L('  (error al leer la guardia: ' + (_ge && _ge.message || _ge) + ')'); }
 
   // ── v41.85 — EDICIÓN VECTORIAL Y SELECCIÓN: las tres cosas que, si quedan «vivas», impiden seleccionar nada del lienzo ──
   L('');

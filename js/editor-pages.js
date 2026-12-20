@@ -667,7 +667,9 @@ function _pgDuplicate(idx) {
   }
 
   // Insertar a continuación
+  const _curObjDup = edPages[edCurrentPage];   // v43.01: la hoja en vigor cambia de posición si se duplica una ANTERIOR (ver _edKeepCurrentPage)
   edPages.splice(idx + 1, 0, newPage);
+  if (typeof _edKeepCurrentPage === 'function') _edKeepCurrentPage(_curObjDup);
   if (typeof _edMarkPagesStructureDirty === 'function') _edMarkPagesStructureDirty();
   edPushHistory();
   edToast(I18n.t('ed_pageDuplicatedToast', { n: idx + 1 }));
@@ -691,6 +693,7 @@ function _pgReorder(fromIdx, toIdx) {
       edCurrentPage++;
     }
     edLayers = edPages[edCurrentPage].layers;
+    if (typeof _edKeepCurrentPage === 'function') _edKeepCurrentPage(edPages[edCurrentPage]);   // v43.01: el historial de la hoja en vigor apunta a su posición nueva
     edPushHistory();
     edUpdateNavPages();
   });
