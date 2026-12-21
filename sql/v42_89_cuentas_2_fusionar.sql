@@ -1,4 +1,5 @@
 -- Comxow · cuentas de prueba · PASO 2/2 · todo o nada · empieza en SIMULACRO (v_aplicar = false)
+-- v43.04: la clave de partida que este archivo llevaba escrita se quitó (era la de la cuenta «Pruebas», que su dueño cambió el 7-dic-2026). Registro de lo que se ejecutó: ya no puede volver a ejecutarse (la huella de las cuentas del paso 1 ya no cuadra).
 drop table if exists pg_temp.cx_res;
 create temp table cx_res (orden serial, comprobacion text, esperado text, hallado text);
 create or replace function pg_temp.k(c text, e text, h text) returns void language plpgsql as $f$
@@ -24,7 +25,7 @@ v_ids uuid[] := array['01506c0c-29dc-4502-815c-1a2fed2e42b3', '0d3cda24-5b5a-461
 '614ecdaa-0f12-4cc1-a44d-25e0342c65ca', '941af479-6e64-4870-acb2-99b2cc9ab525', 'ee86ee9b-887e-4a7e-98ca-398b7925a8c1']::uuid[];
 v_huella text := '77e45d947b92b117e21abf65b845eb6a';
 v_cifras text := '5 / 1 / 0 / 12 / 88 / 0';
-v_correo text := 'albertobicho+pruebas@gmail.com'; v_nombre text := 'Pruebas'; v_clave text := '123456';
+v_correo text := 'albertobicho+pruebas@gmail.com'; v_nombre text := 'Pruebas'; v_clave text := 'CLAVE-QUITADA-DE-ESTE-ARCHIVO';
 v_new uuid := gen_random_uuid(); v_inst uuid; v_r record; v_c0 bigint; v_s0 text;
 begin
 -- 1. comprobar antes

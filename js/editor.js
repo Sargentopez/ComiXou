@@ -1649,7 +1649,17 @@ const ED_TOOL_PARAM_DEFAULTS = {
   smudge:     { size: 20,   opacity: 60  }, // v42.04: Difuminar — «Op%» = fuerza (longitud del rastro), ver _edSmudgeNew
   eraser:     { size: 20,   opacity: 100 }
 };
-let _edToolParams = {}; // {clave de herramienta: {size, opacity}} — se vacía al empezar una sesión de dibujo
+let _edToolParams = {}; // {clave de herramienta: {size, opacity}} — v43.04: se vacía al ABRIR UNA OBRA (_edToolMemReset), ya no al empezar cada sesión de dibujo
+// v43.04 — Reinicio de los ajustes de las herramientas de dibujo: solo al abrir una obra distinta de la anterior (EditorView_init). Dentro de
+// la edición de la obra duran lo que dure, aunque se cierre el dibujo con OK y se vuelva a abrir.
+let _edToolMemWorkId = null;   // obra a la que pertenecen los ajustes guardados
+function _edToolMemReset(){
+  _edToolColor = {}; _edToolParams = {};
+  edDrawSize = 2; edDrawColor = '#000000'; edDrawOpacity = 100;
+  edEraserSize = ED_TOOL_PARAM_DEFAULTS.eraser.size;
+  _edVecMem = { size: 2, color: '#000000', fillOn: false, fillHex: '#ffffff' };
+  _edVecNewFillOn = false; _edVecNewFillHex = '#ffffff'; _edVecColorTarget = 'line'; _edVecEditLoad = null;
+}
 // Instantánea del canal alfa de la tinta al ENTRAR a una sesión de dibujo —
 // ver _edDrawInitHistory/_edFreezeDrawLayer/_edAutoSmoothExposedFillEdges.
 // {alpha:Uint8Array, w, h} | null.
@@ -1951,7 +1961,7 @@ function _edTmpLoadFromLayers() {
        temporales ya no se dan por buenos: se reintenta, se avisa y los datos cacheados quedan intactos.
    Todo incidente (solo metadatos, sin imágenes) queda en localStorage.cx_guard_log y se ve en 🩺 → «Guardia de lienzos».
    ═══════════════════════════════════════════════════════════════════════════ */
-const _CXG_VER = '43.01';
+const _CXG_VER = '43.03';   // v43.03: versión que firma cada incidente anotado (43.01 = guardia; 43.03 = + visor sin lienzos retenidos y «lost=»)
 const _CXG_LOG_KEY = 'cx_guard_log';
 const _CXG_MIN = 6;   // suma de alfa mínima de la huella (24×24) para decir que un lienzo «tiene contenido»
 window._cxg = window._cxg || { n: {}, last: null };
@@ -2087,7 +2097,7 @@ function _cxgHealPage(page) {
   try {
     (page.layers || []).forEach(l => {
       if (!l || !l._bgExact || l._canvasUnloaded || !(l._unloadedFullDataUrl || l._unloadedDataUrl)) return;
-      if (_cxgBlankRegression(l)) { _cxgLog('heal_blank_bg', { ty: l.type }); _edReleaseTempCanvases([l]); l._bgExact = false; }
+      if (_cxgBlankRegression(l)) { _cxgLog('heal_blank_bg', { ty: l.type, lost: _cxgLostOf(l) }); _edReleaseTempCanvases([l]); l._bgExact = false; }
     });
   } catch (_) {}
 }
@@ -2097,6 +2107,19 @@ function _cxgBlankRegression(l) {
     const f = _cxgFp(l._canvas);
     return f !== null && f < 1;
   } catch (_) { return false; }
+}
+// v43.03 — ¿dice el NAVEGADOR que perdió el contenido de este lienzo? (CanvasRenderingContext2D.isContextLost(), el estado que anuncia el evento
+// estándar «contextlost»: memoria agotada, fallo de GPU…; MDN / HTML Standard). Se anota en los incidentes de «lienzo en blanco» para saber, la próxima
+// vez que pase en el móvil, si fue el navegador («1») o un lienzo en blanco sin aviso («0»); «?» = este navegador no ofrece isContextLost().
+// Acepta una capa o una lista de capas (las 4 primeras → una cifra por capa). Nunca lanza.
+function _cxgLostOf(x) {
+  const one = l => {
+    try {
+      const g = l && l._canvas && typeof l._canvas.getContext === 'function' ? l._canvas.getContext('2d') : null;
+      return g && typeof g.isContextLost === 'function' ? (g.isContextLost() ? '1' : '0') : '?';
+    } catch (_) { return '?'; }
+  };
+  try { return Array.isArray(x) ? x.slice(0, 4).map(one).join('') : one(x); } catch (_) { return '?'; }
 }
 // ¿El resultado de serializar una capa pesada es basura? (dataUrl inválido, o capa «descargada» sin ninguna copia cacheada que devolver)
 function _cxgSerBad(l, s) {
@@ -2176,7 +2199,7 @@ document.addEventListener('visibilitychange', () => {
   try {
     if (document.hidden || !edPages || !edPages.length) return;
     const bad = _cxgScanBlank(true);
-    if (bad.length) { _cxgLog('visible_blank', { n: bad.length, ty: bad.slice(0, 4).map(l => l.type).join(',') }); _cxgToast('ed_guardBlankWarn', null, 9000); }
+    if (bad.length) { _cxgLog('visible_blank', { n: bad.length, ty: bad.slice(0, 4).map(l => l.type).join(','), lost: _cxgLostOf(bad) }); _cxgToast('ed_guardBlankWarn', null, 9000); }
   } catch (_) {}
 });
 
@@ -5605,7 +5628,7 @@ async function _edVwRun(page, pageIdx, sess){
   const alive = () => sess === _edVwSess && edPages[pageIdx] === page && edViewerIdx === pageIdx;
   // 0) lienzos pesados descargados de la hoja (memoria): se reconstruyen ya, como haría el primer pintado
   if (page.layers.some(l => l && l._canvasUnloaded)) {
-    try { await _edVwWait(_edLoadPageCanvases(pageIdx), 5000); } catch (e) { /* edUpdateViewer lo reintentará */ }
+    try { await _edVwWait(_edVwCvLoad(pageIdx), 5000); } catch (e) { /* edUpdateViewer lo reintentará */ }   // v43.03: por la cola del visor (ver «MEMORIA DE LAS HOJAS EN EL VISOR»)
     if (!alive()) return false;
   }
   const layers = page.layers.filter(l => l && !l.hidden);
@@ -11718,7 +11741,7 @@ function _edUnloadPageCanvases(pageIdx) {
     // se cacheaba como si fuera el dibujo y el lienzo real —lo único que quedaba— se tiraba. Y una capa que tenía dibujo y ahora está en
     // blanco tampoco se descarga (se pisaría su copia buena con la vacía): se queda cargada y el guardado preguntará (ver _cxgScanBlank).
     if (!_cxgValidUrl(_crop) || !_cxgValidUrl(_full)) { _cxgLog('unload_invalid_capture', { ty: l.type, w: l._canvas.width, h: l._canvas.height }); return; }
-    if (_cxgBlankRegression(l)) { _cxgLog('unload_skip_blank', { ty: l.type }); return; }
+    if (_cxgBlankRegression(l)) { _cxgLog('unload_skip_blank', { ty: l.type, lost: _cxgLostOf(l) }); return; }
     l._unloadedDataUrl     = _crop;
     l._unloadedFullDataUrl = _full;
     l._unloadedIsCrop      = false; // v41.44: ahora sí hay «full» exacto (ver DrawLayer.lightFromDataUrl)
@@ -11882,13 +11905,15 @@ async function _edTempLoadPage(pageIdx) {
   const visit = page ? (page._visitSeq || 0) : 0; // edLoadPage lo incrementa al entrar en la hoja
   if (_loading) await _loading;
   let _done = false;
-  return () => {
+  const _rel = () => {
     if (_done) return; _done = true;
     // Si se entró en la hoja entretanto (puede estar siendo la actual y editándose), no tocar nada.
     // (No se compara con edCurrentPage: el guardado lo cambia a propósito mientras recorre las hojas.)
     if (!page || (page._visitSeq || 0) !== visit) return;
     _edReleaseTempCanvases(mine.filter((l, i) => l._hydrateReq === reqs[i]));
   };
+  _rel.layers = mine;   // v43.03: las capas que reconstruyó ESTA llamada (el visor las marca como copia exacta, ver _edVwCvOne)
+  return _rel;
 }
 
 function _edCachePageThumb(pageOrIdx) {
@@ -11934,9 +11959,17 @@ async function _edEnsurePageThumb(idx) {
   if (page._thumbP) return page._thumbP;
   const job = (async () => {
     const release = await _edTempLoadPage(idx); // idx se evalúa AHORA (síncrono, antes del primer await)
+    let release2 = null;
     try {
+      // v43.03 — una hoja cuyos lienzos precargó el cargador en segundo plano (o el visor) pudo quedarse en blanco por el navegador: sin esta
+      // comprobación la miniatura se pintaba y cacheaba VACÍA (v43.01 solo lo comprobaba al entrar en la hoja, ver _cxgHealPage). Los lienzos
+      // vaciados se sueltan y se reconstruyen desde su copia exacta antes de pintar (con otra carga temporal, que también los vuelve a soltar).
+      try {
+        _cxgHealPage(page);
+        if (page.layers.some(l => l && l._canvasUnloaded && !l._hydrateFail)) release2 = await _edTempLoadPage(edPages.indexOf(page));
+      } catch (_) {}
       _edCachePageThumb(page); // por objeto: los índices pueden haber cambiado mientras se reconstruía
-    } finally { release(); }
+    } finally { release(); if (release2) release2(); }
     return page._cachedThumbCanvas || null;
   })();
   page._thumbP = job;
@@ -22400,7 +22433,8 @@ function edFloodFill(nx, ny){
   //      el rectángulo que ocupa el relleno llevados dentro del propio recorrido.
   //   3. El relleno bajo la tinta (_edFillUnderInk) y la escritura en la capa del bote leen y escriben SÓLO el rectángulo afectado (+ la extensión bajo
   //      la tinta, ≤ _ED_FILL_UNDER_INK_PX px). Fuera de ese rectángulo no se toca ni un píxel.
-  // El historial (_edDrawPushHistory) y el cierre virtual de huecos (_edFillRetryVirtual, sólo en fugas) NO se tocan.
+  // El historial (_edDrawPushHistory) y el cierre virtual de huecos (_edFillRetryVirtual, sólo en fugas) NO se tocan. (v43.05: lo que cambia es lo que se LE PIDE
+  // al historial —un apunte local del rectángulo escrito en vez del completo—; el mecanismo del historial sigue siendo el mismo, ver más abajo.)
   const _ffT0 = performance.now();
   const x0 = 0, y0 = 0;
   const fw = W, fh = H;
@@ -22547,6 +22581,7 @@ function edFloodFill(nx, ny){
   //   · Extensión bajo la tinta (_edFillUnderInk): color fill con alfa fA, acotada a unos px
   //   · Resto: valor EXACTO que ya tenía la capa (nunca se compone con drawImage: mezclaría semitransparentes del trazo con el fill).
   const _ffDest = _edTmp.bucket;
+  let _ffMarked = false;   // v43.05: true si se anotó la zona escrita (ver _edHistMarkCanvas más abajo)
   if (_ffSess) {
     // Rectángulo afectado = rectángulo del relleno + extensión bajo la tinta (≤ cap px), recortado a la zona leída
     const cap = _ED_FILL_UNDER_INK_PX;
@@ -22577,6 +22612,11 @@ function edFloodFill(nx, ny){
       }
     }
     _ffCtx.putImageData(_ffPrev, cx0, cy0);
+    // v43.05 — se anota la zona escrita (el rectángulo de arriba, y NADA más: el relleno sólo escribe en la capa del bote) para que el apunte del
+    // historial lea sólo las baldosas de ese rectángulo, como hace con cada trazo (ver «HISTORIAL LOCAL DEL DIBUJO POR BALDOSAS»). Antes cada relleno
+    // pedía un apunte COMPLETO: leer y comparar los 5 lienzos de trabajo enteros (≈ 0,14 s en un PC y ≈ 0,5 s con la CPU de un móvil, el 80 % del tiempo
+    // de un relleno pequeño). Si la zona no se pudiera anotar, _edHistMarkCanvas marca «canvas desconocido» y el apunte vuelve a ser completo.
+    _edHistMarkCanvas(_ffDest._canvas, cx0, cy0, sw, sh); _ffMarked = true;
     _edFCL('edFloodFill: escrito en _edTmp.bucket (sesión activa) — filled=' + _ffCount + ' px · rectángulo escrito ' + sw + '×' + sh + ' · ' + (performance.now() - _ffT0).toFixed(1) +
       ' ms | bucket tras escribir: ' + _edFCCanvasInfo(_ffDest._canvas, _ffCtx));
   } else {
@@ -22626,7 +22666,11 @@ function edFloodFill(nx, ny){
   }
   // Guardar en historial del panel DESPUÉS del relleno — así cada entrada
   // representa el estado resultante y deshacer restaura el estado anterior.
-  _edDrawPushHistory();
+  // v43.05: con la zona escrita anotada, apunte LOCAL ({auto:true}: sólo las baldosas del rectángulo del relleno); las rutas de emergencia (fuera de
+  // la sesión de dibujo: capa de relleno real o tinta real) siguen pidiendo el apunte COMPLETO de siempre.
+  const _ffH0 = performance.now();
+  _edDrawPushHistory(_ffMarked ? { auto: true } : undefined);
+  _edFCL('edFloodFill: apunte del historial ' + (_ffMarked ? 'LOCAL (sólo la zona escrita)' : 'COMPLETO (ruta de emergencia)') + ' · ' + (performance.now() - _ffH0).toFixed(1) + ' ms | relleno entero ' + (performance.now() - _ffT0).toFixed(1) + ' ms');
   edPushHistory(); edRedraw();
 }
 
@@ -28348,7 +28392,7 @@ function edCloseOptionsPanel(){
     if(_mode==='line' || _mode==='shape'){
       _edLineFusionId = null;
       if(_edEyeCancel) _edEyeCancel(true); // v41.84: un cuentagotas armado no sobrevive al cierre del panel
-      _edVecResetNewStyle();               // v41.84: el estilo del próximo objeto vuelve a su valor de partida
+      _edVecResetNewStyle();               // v43.04: guarda el estilo de los próximos objetos (la siguiente sesión de esta obra parte de él)
       if(typeof _vcofSetOn === 'function') _vcofSetOn(false);
       // Cerrar sin OK → descartar cambios: restaurar snapshot inicial de la sesión
       if(typeof _vsClear === 'function'){
@@ -28638,8 +28682,31 @@ const _edVecNewStyle = {
   get _lastFillColor(){ return _edVecNewFillHex; },
   set _lastFillColor(v){ if(v && v!=='none') _edVecNewFillHex = v; }
 };
-// Vuelve el estilo del próximo objeto a su valor de partida (al entrar en dibujo vectorial y al salir de él).
-function _edVecResetNewStyle(){ _edVecNewFillOn = false; _edVecNewFillHex = '#ffffff'; _edVecColorTarget = 'line'; }
+// v43.04 — MEMORIA del estilo de los próximos objetos vectoriales (grosor, color de línea, relleno sí/no y su color) durante la edición de la
+// obra (petición de Alberto, 21-dic-2026). El dibujo a mano usa edDrawSize / edDrawColor como COPIA VIVA de la herramienta activa y los
+// reescribe al cambiar de herramienta (_edSyncToolParams / _edSyncToolColor), así que el vectorial no puede dejar lo suyo ahí: lo guarda
+// aquí al SALIR de la sesión (_edVecMemSave) y lo repone al ENTRAR de nuevo (_edVecMemLoad, desde _esbActivate). Se vacía al abrir una
+// obra (_edToolMemReset). Antes (v41.84 / v42.22) cada entrada volvía a 2 px, negro y sin relleno.
+let _edVecMem = { size: 2, color: '#000000', fillOn: false, fillHex: '#ffffff' };
+// «Editar objeto» (pp-edit-shape / pp-edit-line) vuelca el grosor y el color DEL OBJETO en los valores vivos para que el panel los enseñe: eso
+// no es una elección del usuario y no debe convertirse en el estilo de los siguientes objetos al salir. Aquí queda lo que se volcó; solo un
+// valor que haya cambiado desde entonces (una elección real) se guarda. Se borra al entrar de nuevo (_edVecMemLoad).
+let _edVecEditLoad = null;   // {size, color} | null
+function _edVecMemSave(){
+  const ld = _edVecEditLoad;
+  if(Number.isFinite(edDrawSize) && edDrawSize >= 0 && !(ld && edDrawSize === ld.size)) _edVecMem.size = edDrawSize;
+  if(edDrawColor && !(ld && edDrawColor === ld.color)) _edVecMem.color = edDrawColor;
+  _edVecMem.fillOn  = !!_edVecNewFillOn;
+  _edVecMem.fillHex = _edVecNewFillHex || '#ffffff';
+}
+function _edVecMemLoad(){
+  edDrawSize = _edVecMem.size; edDrawColor = _edVecMem.color;
+  _edVecNewFillOn = !!_edVecMem.fillOn; _edVecNewFillHex = _edVecMem.fillHex || '#ffffff';
+  _edVecColorTarget = 'line'; _edVecEditLoad = null;
+}
+// Al SALIR de una sesión vectorial (OK, cerrar el panel sin OK, pegar con la sesión abierta): se guarda el estilo de los próximos objetos
+// (la siguiente sesión de esta obra parte de él) y el destino del cuentagotas vuelve a la línea. Idempotente: se llama más de una vez.
+function _edVecResetNewStyle(){ _edVecMemSave(); _edVecColorTarget = 'line'; }
 // v42.22 — Grosor de línea con el que nace el siguiente objeto vectorial. El 0 («sin contorno») es un valor válido: antes
 // `edDrawSize || 2` (y `|| 3` al soltar la forma) lo convertía en 2–3 px y el grosor elegido por el usuario no se respetaba.
 function _edVecLineW(){ return (Number.isFinite(edDrawSize) && edDrawSize >= 0) ? edDrawSize : 2; }
@@ -29630,20 +29697,11 @@ function edRenderOptionsPanel(mode){
         edActiveTool = 'draw';
         edCanvas.className = 'tool-draw';
         _edDodgeBurnActive = false;
-        // Color de tinta/lápiz (v40.45): también vuelve al default en cada
-        // entrada en dibujo — tras el OK no se mantiene (petición de Alberto),
-        // como el grosor. Dentro de la misma sesión de dibujo sí se conserva.
-        _edToolColor = {};
-        // Grosor de línea de tinta siempre a 2px al (re)entrar en dibujo a
-        // mano — petición de Alberto: se puede cambiar durante la sesión,
-        // pero no debe recordarse de una sesión a la siguiente.
-        edDrawSize = 2;
-        // v41.82: igual para el grosor y la opacidad de TODAS las herramientas
-        // (tinta, lápiz, acuarela, bote, iluminar/oscurecer y goma): cada una
-        // vuelve a sus defaults al empezar la creación/edición de un dibujo
-        // — _edSyncToolParams (más abajo) los carga al ir usando cada herramienta.
-        _edToolParams = {};
-        edEraserSize = ED_TOOL_PARAM_DEFAULTS.eraser.size;
+        // v43.04 — Color, grosor y opacidad de CADA herramienta (y el grosor de la goma) NO se reponen al abrir el panel: duran toda la edición
+        // de la obra (petición de Alberto, 21-dic-2026: «si se modifica el grosor de la goma, no debe volver a su estado default durante el
+        // resto de tiempo que se esté editando una obra»). Antes (v40.45 / v41.82) cada entrada en dibujo vaciaba _edToolColor y _edToolParams
+        // y reponía edDrawSize = 2 y la goma a 20. Ahora solo se parte de los valores por defecto al ABRIR una obra (EditorView_init →
+        // _edToolMemReset); _edSyncToolColor / _edSyncToolParams (más abajo) cargan en cada repintado la ficha de la herramienta activa.
       }
     }
     const _actIsWc     = _edTmp.active === 'watercolor';
@@ -31169,11 +31227,13 @@ function edRenderOptionsPanel(mode){
         _edLineType = 'select';
         edDrawColor = _sla.color || '#000000';
         edDrawSize  = _sla.lineWidth || 3;
+        _edVecEditLoad = { size: edDrawSize, color: edDrawColor };   // v43.04: volcado del objeto, no elección del usuario (ver _edVecMemSave)
         _edActivateLineTool(true);
       } else {
         _edShapeType = _sla.shape || 'rect';
         edDrawColor  = _sla.color || '#000000';
         edDrawSize   = _sla.lineWidth || 3;
+        _edVecEditLoad = { size: edDrawSize, color: edDrawColor };   // v43.04: ídem
         _edActivateShapeTool(true);
       }
     });
@@ -31184,6 +31244,7 @@ function edRenderOptionsPanel(mode){
       _edLineType = 'select';
       edDrawColor = _lla.color || '#000000';
       edDrawSize  = _lla.lineWidth || 3;
+      _edVecEditLoad = { size: edDrawSize, color: edDrawColor };   // v43.04: volcado del objeto, no elección del usuario (ver _edVecMemSave)
 
       // ── Capa unida (⊕ Unir): disolver en sub-capas independientes ──
       // Cada sub-camino pasa a ser una capa propia para poder seleccionarse,
@@ -35426,7 +35487,7 @@ function edInitShapeBar() {
   $('esb-ok')?.addEventListener('click', ()=>{
     if(_locked) return;
     if(_edEyeCancel) _edEyeCancel(true); // v41.84: un cuentagotas armado no sobrevive al OK
-    _edVecResetNewStyle();               // v41.84: el estilo del próximo objeto vuelve a su valor de partida
+    _edVecResetNewStyle();               // v43.04: guarda el estilo de los próximos objetos (la siguiente sesión de esta obra parte de él)
     _edShapeClearHistory(); _vsClear(); edPushHistory(); // limpiar _vs* antes para que edPushHistory no quede bloqueado
     // Desactivar V⟺C si estaba activo, y cerrar su slider
     const _curveBtn=$('esb-curve');
@@ -36840,7 +36901,7 @@ async function _edSaveProjectInner(_keepOverlay){
   {
     const _blank = _cxgScanBlank();
     if (_blank.length) {
-      _cxgLog('save_blank_ask', { n: _blank.length, ty: _blank.slice(0, 4).map(l => l.type).join(',') });
+      _cxgLog('save_blank_ask', { n: _blank.length, ty: _blank.slice(0, 4).map(l => l.type).join(','), lost: _cxgLostOf(_blank) });
       const _go = await new Promise(res => edConfirm(I18n.t('ed_guardBlankAsk', { n: _blank.length }), () => res(true), I18n.t('ed_guardSaveAnyway'), () => res(false), true));
       if (!_go) { _cxgLog('save_blank_declined', { n: _blank.length }); return null; }
       _blank.forEach(l => { l._cxgFp0 = 0; });   // aceptado: ese vacío es ahora el punto de partida
@@ -39817,7 +39878,7 @@ async function _edAutosaveWrite(immediate) {
     if (_edDrawSessionOrphan()) _edCommitDrawSession('autoguardado');
     else { window._cxg.n.autosave_skip_session = (window._cxg.n.autosave_skip_session || 0) + 1; return; }
   }
-  { const _bl = _cxgScanBlank(true); if (_bl.length) { _cxgLog('autosave_skip_blank', { n: _bl.length, ty: _bl.slice(0, 4).map(l => l.type).join(',') }); _cxgToast('ed_guardBlankWarn', null, 9000); return; } }
+  { const _bl = _cxgScanBlank(true); if (_bl.length) { _cxgLog('autosave_skip_blank', { n: _bl.length, ty: _bl.slice(0, 4).map(l => l.type).join(','), lost: _cxgLostOf(_bl) }); _cxgToast('ed_guardBlankWarn', null, 9000); return; } }
   // v40.49 — se capta ANTES de armar el snapshot (que es asíncrono y tarda):
   //  · obra y época del autoguardado (ver _edAsEpoch): el snapshot se descarta si
   //    mientras tanto se guardó/borró el autoguardado o se cambió de obra;
@@ -40882,6 +40943,8 @@ function edOpenViewer(){
   edHideGearIcon();
   edViewerIdx=0;
   _edVsCur = 0; _edMipFreeAll(); // v42.43: tinta HD — la ventana de lienzos HD empieza en la hoja 0 y la caché de mipmaps en blanco
+  try { _edVwCvReset(); } catch (e) {}   // v43.03: la cola de reconstrucción del visor empieza vacía (ver «MEMORIA DE LAS HOJAS EN EL VISOR»)…
+  try { _edBgEvictAll(); } catch (e) {}  // v43.03: …y los lienzos que precargó el cargador en segundo plano se sueltan (su copia exacta sigue valiendo): memoria para el visor
   try { CxDefocus.cacheClear(); } catch (e) {}   // v42.55: caché de desenfoques del visor (js/defocus.js) en blanco: puede haberse editado la obra desde la última vez
   try { _edVwReset(); } catch (e) {}              // v42.56: y el estado del precalentado (hojas hechas, grupos, retenciones)
   if (_edRo) _edRo.init(); // v42.10: giro nativo de la pantalla según la hoja (solo teléfono) — ver «Giro nativo» más arriba; init() vuelve a evaluar teléfono / interruptor en cada apertura
@@ -40933,6 +40996,7 @@ function edOpenViewer(){
     // Modo fixed (o PC siempre fixed)
     (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => {
       edUpdateViewer();
+      try { _edVwCvArrive(); } catch (e) {}   // v43.03: la hoja 1 se adelanta en segundo plano si cabe (la 0 ya está pedida)
       edInitViewerTap();
     });
   }
@@ -41298,6 +41362,7 @@ function _edOpenViewerScroll(navMode) {
           const ph = orient === 'vertical' ? ED_PAGE_H : ED_PAGE_W;
           const want = _edViewerK(pg, pw, ph, parseFloat(cv.style.width) || 0, j) > 1;
           if (want === (cv.width !== pw)) continue;           // su lienzo ya es el que toca
+          if (!want && _edVwCvShrink(pg, cv, pw, ph)) continue;   // v43.03: sale de la ventana con sus lienzos ya soltados → se reduce su bitmap, sin reconstruir la hoja
           edViewerIdx = j; edViewerTextStep = 0; _activateCanvas(j);
           edUpdateViewer();
         }
@@ -41307,6 +41372,8 @@ function _edOpenViewerScroll(navMode) {
       }
     }, 80);
   }
+
+  _edVsHiFn = _vsHiWindow;   // v43.03: ver _edVwCvAfterPrefetch (al adelantar una hoja contigua puede tocarle subir a HD)
 
   // ── Scroll nativo: detectar llegada a nuevo slide ──
   let _prevSI = 0, _scrollRaf = null, _settling = false;
@@ -41561,6 +41628,7 @@ const _edDeferredLoadPromises = {};
 // Arrancar animaciones de una hoja desde frame 0 — llamar al entrar a cada hoja del visor
 function _edStartPageAnims(pageIdx) {
   try { _edVwTrim(pageIdx); } catch (e) {}   // v42.56: ventana de memoria de los desenfoques precalculados (la hoja y sus contiguas)
+  try { _edVwCvArrive(); } catch (e) {}      // v43.03: y la de los lienzos pesados de las hojas (ver «MEMORIA DE LAS HOJAS EN EL VISOR»)
   // v42.10 — llegada a la hoja visible del visor: giro nativo de la pantalla y espera de animaciones hasta que el usuario gira
   // el teléfono (solo teléfono; ver el bloque «Giro nativo» más arriba y js/orient-lock.js). Si hay giro pendiente la hoja
   // queda en su primer fotograma y las animaciones/trayectorias arrancan al soltarse la espera (onHold(false) vuelve aquí).
@@ -41907,6 +41975,8 @@ function edCloseViewer(){
   _edMipFreeAll();   // v42.43: mipmaps de la tinta HD (y sus lienzos) fuera de la memoria
   try { CxDefocus.cacheClear(); } catch (e) {}   // v42.55: y los bitmaps de la caché de desenfoques del visor
   try { _edVwReset(); } catch (e) {}              // v42.56: y el estado del precalentado (un precalentado en curso se abandona)
+  try { _edVwCvReset(); } catch (e) {}            // v43.03: y los lienzos pesados que reconstruyó el visor (hasta ahora se quedaban cargados: ver «MEMORIA DE LAS HOJAS EN EL VISOR»)
+  _edVsHiFn = null;
   // Limpiar modo scroll si estaba activo
   _viewerScrollMode = false;
   const sc = $('viewerScroll');
@@ -42024,6 +42094,174 @@ function _edViewerK(page, pw, ph, cssW, idx){
   return k > 1.05 ? k : 1;
 }
 
+/* ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   v43.03 — MEMORIA DE LAS HOJAS EN EL VISOR INTERNO
+   Alberto (2026-12-20): «han dejado de verse los dibujos en todas las hojas de la obra (extensa)… tampoco en la previsualización… las
+   capas siguen apareciendo, pero vacías… tampoco se ven sus miniaturas». Hasta v43.02 el visor reconstruía los lienzos pesados (relleno /
+   lápiz / acuarela / dibujo / trazo, hasta ≈25 MB cada uno) de cada hoja que pintaba con _edLoadPageCanvases y NO los soltaba nunca: en
+   modo fijo cada hoja visitada se quedaba cargada, y en los modos de scroll táctil (horizontal / vertical) TODAS las hojas se reconstruían
+   a la vez al abrir y seguían cargadas al cerrar el visor y al volver al editor (medido con una obra de 10-12 hojas: todas «cargadas»
+   tras cerrar). En una obra de ~25 hojas son del orden de 1-2 GB de lienzos en un móvil: justo la presión de memoria con la que el
+   navegador puede dejar lienzos en blanco (el resto de objetos —imágenes, textos, formas— se pinta de sus datos y sigue viéndose, que es
+   lo que se observó). Y como esas capas se guardaban volviendo a codificar su lienzo, uno vaciado se grababa vacío (autoguardado /
+   guardado / instantáneas del historial).
+   Ahora:
+     1) la reconstrucción pasa por _edTempLoadPage (la misma carga temporal de las miniaturas y del guardado: suelta SOLO lo que
+        reconstruyó ella y solo si nadie más lo ha pedido ni se ha entrado en la hoja) y se hace de una hoja cada vez, la más cercana a la
+        activa primero (al abrir en modo scroll se pintan todas las hojas, pero ya no a la vez);
+     2) ventana: la hoja activa y sus contiguas (igual que la ventana HD y la de desenfoques, ver _edVwTrim). Las demás —y cualquiera de la
+        ventana si se pasa del presupuesto de lienzos, _edBgBudget— sueltan sus lienzos justo después de pintarse. La siguiente y la
+        anterior se adelantan en segundo plano solo si caben en el presupuesto;
+     3) lo que reconstruye el visor se marca _bgExact (copia cacheada exacta, ver el bloque del cargador en segundo plano): guardar o
+        autoguardar entretanto devuelve esa copia y no el lienzo, que si el navegador lo vació grabaría la hoja en blanco; y al llegar
+        a una hoja se comprueba que sus lienzos exactos no estén vacíos (_cxgHealPage);
+     4) al abrir el visor se sueltan los lienzos que precargó el cargador en segundo plano (memoria para el visor) y al cerrarlo, todo lo
+        que reconstruyó el visor.
+   ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+const _edVwCvHeld = new Map();   // hoja (objeto) → [release…] de _edTempLoadPage: lo que reconstruyó ESTE visor y puede soltar
+let   _edVwCvQ    = [];          // cola de reconstrucciones { page, prefetch, ps:[resolve…] } — se atiende de una en una
+let   _edVwCvFly  = null;        // la reconstrucción en vuelo (las peticiones nuevas de esa misma hoja se unen a ella)
+let   _edVwCvBusy = false;
+let   _edVwCvGen  = 0;           // sube al abrir/cerrar el visor: lo que estaba en vuelo se descarta
+let   _edVsHiFn   = null;        // modo scroll: _vsHiWindow de la sesión abierta (ver _edOpenViewerScroll)
+function _edVwCvOpen()   { return !!$('editorViewer')?.classList.contains('open'); }
+// Hoja activa: en modo scroll la del slide visible (edViewerIdx se va moviendo mientras se pintan los demás), en modo fijo edViewerIdx.
+function _edVwCvActive() { return _viewerScrollMode ? _edVsCur : edViewerIdx; }
+// Píxeles de lienzo pesado cargados ahora mismo en TODAS las hojas (la actual del editor incluida).
+function _edVwCvPx() {
+  let px = 0;
+  (edPages || []).forEach(pg => (pg && pg.layers || []).forEach(l => {
+    if (l && _ED_BG_HEAVY.includes(l.type) && !l._canvasUnloaded) px += _edBgLayerPx(l);
+  }));
+  return px;
+}
+// Pide reconstruir los lienzos pesados de la hoja pageIdx. La promesa SIEMPRE se cumple (nunca rechaza): cuando acaba (o se abandona).
+function _edVwCvLoad(pageIdx, prefetch) {
+  const page = edPages[pageIdx];
+  if (!page || !page.layers || !page.layers.some(l => l && l._canvasUnloaded && !l._hydrateFail)) return Promise.resolve();
+  return new Promise(res => {
+    const q = (_edVwCvFly && _edVwCvFly.page === page) ? _edVwCvFly : _edVwCvQ.find(x => x.page === page);
+    if (q) { q.ps.push(res); if (!prefetch) q.prefetch = false; }
+    else _edVwCvQ.push({ page, prefetch: !!prefetch, ps: [res] });
+    _edVwCvPump();
+  });
+}
+async function _edVwCvPump() {
+  if (_edVwCvBusy) return;
+  _edVwCvBusy = true;
+  const gen = _edVwCvGen;
+  try {
+    while (_edVwCvQ.length && gen === _edVwCvGen) {
+      // la hoja más cercana a la activa (a igual distancia, la siguiente antes que la anterior): una llegada nunca espera a las lejanas
+      const act = _edVwCvActive();
+      let bi = 0, bk = Infinity;
+      for (let i = 0; i < _edVwCvQ.length; i++) {
+        const ix = edPages.indexOf(_edVwCvQ[i].page);
+        const k = ix < 0 ? 1e9 : Math.abs(ix - act) * 2 + (ix < act ? 1 : 0);
+        if (k < bk) { bk = k; bi = i; }
+      }
+      const q = _edVwCvQ.splice(bi, 1)[0];
+      _edVwCvFly = q;
+      // Modo fijo: una petición de pintado de una hoja que ya no es la visible no sirve (el repintado la descartaría, ver edUpdateViewer): no se reconstruye.
+      const _stale = !_viewerScrollMode && !q.prefetch && edPages.indexOf(q.page) !== act;
+      if (!_stale) { try { await _edVwCvOne(q.page, gen); } catch (e) { try { console.warn('[visor] reconstrucción de la hoja:', e); } catch (_) {} } }
+      if (_edVwCvFly === q) _edVwCvFly = null;
+      q.ps.forEach(r => { try { r(); } catch (_) {} });   // los repintados que esperaban se ejecutan al cederse el hilo (siguiente await)
+      if (q.prefetch && gen === _edVwCvGen) { try { _edVwCvAfterPrefetch(); } catch (_) {} }
+    }
+  } finally {
+    if (gen === _edVwCvGen) _edVwCvBusy = false;
+  }
+}
+async function _edVwCvOne(page, gen) {
+  if (!_edVwCvOpen()) return;
+  const ix = edPages.indexOf(page);
+  if (ix < 0) return;
+  const seq = page._visitSeq || 0;
+  const rel = await _edTempLoadPage(ix);
+  if (gen !== _edVwCvGen || !_edVwCvOpen()) { try { rel(); } catch (_) {} return; }   // el visor se cerró mientras tanto
+  let rs = _edVwCvHeld.get(page);
+  if (!rs) { rs = []; _edVwCvHeld.set(page, rs); }
+  rs.push(rel);
+  // Copia exacta (ver _edBgExactOK): el lienzo es la decodificación de su dataUrl cacheado y la hoja no es la actual ni se ha entrado en ella.
+  if ((page._visitSeq || 0) === seq && page.layers !== edLayers) {
+    (rel.layers || []).forEach(l => {
+      if (l && !l._canvasUnloaded && (l._unloadedFullDataUrl || l._unloadedDataUrl) && _edBgExactOK(l)) l._bgExact = true;
+    });
+  }
+}
+// Suelta lo que el visor tiene cargado fuera de su ventana (hoja activa ± 1) y, si aún se pasa del presupuesto, lo más lejano de la ventana.
+function _edVwCvTrim() {
+  if (!_edVwCvHeld.size) return;
+  const act = _edVwCvActive();
+  const free = pg => { const rs = _edVwCvHeld.get(pg); _edVwCvHeld.delete(pg); (rs || []).forEach(r => { try { r(); } catch (_) {} }); };
+  for (const pg of Array.from(_edVwCvHeld.keys())) {
+    const ix = edPages.indexOf(pg);
+    if (ix < 0 || Math.abs(ix - act) > 1) free(pg);
+  }
+  if (!_edVwCvHeld.size) return;
+  const budget = _edBgBudget();
+  const cand = Array.from(_edVwCvHeld.keys()).filter(pg => edPages.indexOf(pg) !== act)
+    .sort((a, b) => Math.abs(edPages.indexOf(b) - act) - Math.abs(edPages.indexOf(a) - act));
+  for (const pg of cand) { if (_edVwCvPx() <= budget) break; free(pg); }
+}
+// Tras adelantar una hoja contigua (modo scroll): si ahora le toca ir a HD, se repinta (ver _vsHiWindow); y se respeta el presupuesto.
+function _edVwCvAfterPrefetch() {
+  _edVwCvTrim();
+  if (_viewerScrollMode && typeof _edVsHiFn === 'function') _edVsHiFn(_edVsCur);
+}
+// Llegada a una hoja del visor (gancho de _edStartPageAnims). Antes de pintarla: sus lienzos exactos no pueden estar vaciados por el navegador.
+function _edVwCvArrive() {
+  if (!_edVwCvOpen()) return;
+  const act = _edVwCvActive(), pg = edPages[act];
+  if (pg && pg.layers && pg.layers !== edLayers) { try { _cxgHealPage(pg); } catch (_) {} }   // vaciados → se sueltan; el pintado los reconstruye
+  _edVwCvTrim();
+  const budget = _edBgBudget();
+  for (const d of [1, -1]) {            // la siguiente y la anterior, en segundo plano y solo si caben
+    const nb = edPages[act + d];
+    if (!nb || !nb.layers || nb.layers === edLayers) continue;
+    let need = 0;
+    nb.layers.forEach(l => { if (l && _ED_BG_HEAVY.includes(l.type) && l._canvasUnloaded && !l._hydrateFail) need += _edBgLayerPx(l); });
+    if (need && _edVwCvPx() + need <= budget) _edVwCvLoad(act + d, true);
+  }
+}
+// Abrir / cerrar el visor: se descarta lo pendiente y se suelta todo lo que reconstruyó (cada release comprueba que nadie más lo use).
+function _edVwCvReset() {
+  _edVwCvGen++;
+  _edVwCvBusy = false;
+  const q = _edVwCvQ; _edVwCvQ = []; _edVwCvFly = null;
+  q.forEach(x => x.ps.forEach(r => { try { r(); } catch (_) {} }));   // nadie se queda esperando (los repintados comprueban que el visor siga abierto)
+  const held = Array.from(_edVwCvHeld.values()); _edVwCvHeld.clear();
+  held.forEach(rs => rs.forEach(r => { try { r(); } catch (_) {} }));
+}
+// Una hoja que sale de la ventana HD del modo scroll y ya soltó sus lienzos: se baja a 1× reduciendo su propio bitmap, sin reconstruirla.
+function _edVwCvShrink(pg, cv, pw, ph) {
+  try {
+    if (!pg || !pg.layers || !pg.layers.some(l => l && l._canvasUnloaded)) return false;   // cargada: se repinta como siempre
+    const t = document.createElement('canvas');
+    t.width = pw; t.height = ph;
+    const tx = t.getContext('2d');
+    if (!tx) return false;
+    tx.imageSmoothingQuality = 'high';
+    tx.drawImage(cv, 0, 0, cv.width, cv.height, 0, 0, pw, ph);
+    cv.width = pw; cv.height = ph;   // reasignar el tamaño vacía el lienzo
+    cv.getContext('2d').drawImage(t, 0, 0);
+    t.width = 0; t.height = 0;
+    cv._edHiK = false;
+    return true;
+  } catch (_) { return false; }
+}
+// De vuelta a la app (con el visor abierto): los lienzos exactos que el navegador haya vaciado se sueltan y se repinta la hoja visible.
+document.addEventListener('visibilitychange', () => {
+  try {
+    if (document.hidden || !_edVwCvOpen()) return;
+    for (const pg of _edVwCvHeld.keys()) { try { _cxgHealPage(pg); } catch (_) {} }
+    const pg = edPages[_edVwCvActive()];
+    if (pg && pg.layers !== edLayers) { try { _cxgHealPage(pg); } catch (_) {} }
+    edUpdateViewer();
+  } catch (_) {}
+});
+
 // Canvas de trabajo reutilizable para edUpdateViewer — evita crear 2700x2340 en cada frame.
 // Se crea una sola vez y se reutiliza mientras el visor esté abierto (crítico en Android).
 let _edViewerFullCanvas = null;
@@ -42048,13 +42286,20 @@ function edUpdateViewer(){
     // visor). Sin esto, la reconstrucción de la hoja 2 podría acabar
     // redibujando por error el slide que esté activo en ese momento.
     const _pIdx = edViewerIdx, _cv = edViewerCanvas, _cx = edViewerCtx;
-    _edLoadPageCanvases(_pIdx).then(() => {
+    // v43.03: reconstrucción de una hoja cada vez y suelta de lo que queda fuera de la ventana (ver «MEMORIA DE LAS HOJAS EN EL VISOR»).
+    _edVwCvLoad(_pIdx).then(() => {
       if (!$('editorViewer')?.classList.contains('open')) return;
       if (!edPages[_pIdx]) return; // la página pudo borrarse mientras tanto
+      // Modo fijo: el lienzo del visor es UNO solo y las reconstrucciones ya no acaban en el orden en que se pidieron (se atiende antes la más
+      // cercana a la hoja visible): una petición de una hoja que ya no es la visible no debe pintar encima de la que sí lo es.
+      if (!_viewerScrollMode && _pIdx !== edViewerIdx) { try { _edVwCvTrim(); } catch (_) {} return; }
       const _savedIdx = edViewerIdx, _savedCv = edViewerCanvas, _savedCx = edViewerCtx;
       edViewerIdx = _pIdx; edViewerCanvas = _cv; edViewerCtx = _cx;
-      edUpdateViewer();
-      edViewerIdx = _savedIdx; edViewerCanvas = _savedCv; edViewerCtx = _savedCx;
+      try { edUpdateViewer(); }
+      finally {
+        edViewerIdx = _savedIdx; edViewerCanvas = _savedCv; edViewerCtx = _savedCx;
+        try { _edVwCvTrim(); } catch (_) {}
+      }
     });
     return;
   }
@@ -42598,8 +42843,11 @@ async function _edLoadScript(url) {
    · sólo descomprime RLE (lo que GIMP guarda por defecto) y NO mira la propiedad de compresión: un XCF guardado con la casilla opcional «zlib» saldría corrupto sin ningún error →
      se detecta leyendo la cabecera (formato documentado en developer.gimp.org/core/standards/xcf).
    · las imágenes en luz LINEAL (precisión 100/200/300/500/600/700) las entrega sin la curva sRGB y se verían más oscuras → se les aplica la curva sRGB (comprobado: float32.xcf frente a int32.xcf).
-   No lee máscaras de capa (se ven sin ella) y sólo traduce los modos de mezcla con equivalente EXACTO en Canvas (el resto pasa a Normal, igual criterio que _edMapPsdBlendMode).
-   Los grupos se aplanan (como en PSD), pero una capa dentro de un grupo oculto cuenta como oculta y su opacidad se multiplica por la de sus grupos. Sin probar con ficheros de GIMP 3. */
+   v43.04: las MÁSCARAS de capa (y las de los grupos) se leen aquí mismo (_edXcfMask) y se hornean en el alfa de la capa; la librería no las lee. Sólo traduce los modos de mezcla con
+   equivalente EXACTO en Canvas (el resto pasa a Normal, igual criterio que _edMapPsdBlendMode). NO se reproducen los efectos de capa no destructivos de GIMP 3 (XCF >= 22) ni la
+   mezcla en luz lineal con la que GIMP compone las opacidades parciales y los modos (la app compone en sRGB, como PSD): con opacidad 100 % y modo Normal el resultado es idéntico.
+   Los grupos se aplanan (como en PSD), pero una capa dentro de un grupo oculto cuenta como oculta y su opacidad se multiplica por la de sus grupos.
+   Probado con ficheros REALES guardados por GIMP 2.10.36 (v011/v012) y GIMP 3.2.2 (v011-v023): ambos guardan RLE, salvo que el fichero venga de uno ya en zlib. */
 const _EDXCF_BLEND = {   // número de PROP_MODE (0–22 antiguos, 23–61 de GIMP 2.10; tabla de developer.gimp.org) → nombre tipo PSD que entiende _edMapPsdBlendMode
   3:'multiply', 30:'multiply', 4:'screen', 31:'screen', 23:'overlay', 6:'difference', 32:'difference', 52:'exclusion',
   9:'darken', 35:'darken', 10:'lighten', 36:'lighten', 16:'color dodge', 42:'color dodge', 17:'color burn', 43:'color burn', 18:'hard light', 44:'hard light'
@@ -42609,6 +42857,7 @@ const _EDXCF_BLEND = {   // número de PROP_MODE (0–22 antiguos, 23–61 de GI
 //   ok   = false si el fichero se acaba antes de terminar las propiedades de la imagen o las listas de punteros a capas y canales (cortado, o no es un XCF).
 //   comp = PROP_COMPRESSION: 0 ninguna, 1 RLE, 2 zlib; null si no la declara (= RLE, el valor por defecto del formato).
 //   ver  = número de versión del formato (0 = «file», 1–3 = v001–v003, y así hasta 26 de GIMP 3.2).
+//   lptrs = (v43.04) posiciones en el fichero de los registros de las capas, de arriba a abajo (el mismo orden que parser.layers), para leer sus máscaras (_edXcfMask).
 function _edXcfHeader(buf){
   const dv = new DataView(buf), n = dv.byteLength, bad = { ok: false, comp: null, ver: -1 };
   if(n < 40) return bad;
@@ -42623,14 +42872,16 @@ function _edXcfHeader(buf){
   }
   if(!end) return bad;
   const ps = ver >= 11 ? 8 : 4;                     // tamaño de los punteros (64 bits desde la versión 11)
+  const lptrs = [];
   for(let lista = 0; lista < 2; lista++){            // punteros a capas y punteros a canales: cada lista acaba con un puntero nulo
     for(;;){
       if(o + ps > n) return bad;
       let nulo = true; for(let b = 0; b < ps; b++) if(dv.getUint8(o + b)) nulo = false;
+      if(!nulo && lista === 0) lptrs.push(ps === 8 ? dv.getUint32(o) * 4294967296 + dv.getUint32(o + 4) : dv.getUint32(o));
       o += ps; if(nulo) break;
     }
   }
-  return { ok: true, comp, ver };
+  return { ok: true, comp, ver, lptrs };
 }
 
 /* Dos defectos de xcfreader 1.1.0 que se corrigen DESDE FUERA (la librería queda tal cual):
@@ -42667,6 +42918,78 @@ function _edXcfUncompress(src, xpoints, ypoints, bpp){
   return out;
 }
 
+/* v43.04 — MÁSCARAS DE CAPA de GIMP. xcfreader 1.1.0 no lee sus píxeles: hasta la v43.03 la capa se veía ENTERA, como si no tuviera máscara.
+   Formato (developer.gimp.org/core/standards/xcf): el registro de cada capa acaba con el puntero a su jerarquía y el puntero a su MÁSCARA (0 = no tiene); la máscara es un «canal»
+   (ancho, alto, nombre, propiedades, puntero a su jerarquía); la jerarquía (ancho, alto, bytes por muestra, punteros a niveles) y su primer nivel (ancho, alto, punteros a teselas de
+   64×64 por filas) son como los de una capa, y cada tesela se descomprime con el mismo RLE (_edXcfUncompress). Devuelve:
+     null          → la capa no tiene máscara, o está DESACTIVADA (propiedad APPLY_MASK = 0: GIMP enseña la capa entera), o el registro no cuadra con el que lee la librería (nada se toca);
+     { fail:true } → tiene máscara activa pero no se pudo leer con seguridad (se importa SIN ella y se avisa);
+     { w, h, v }   → v = Uint8Array w×h con el valor 0–255 de cada píxel (u8, u16, u32, half, float y double, big endian; es un dato lineal que multiplica el alfa, sin curva de color). */
+function _edXcfMask(buf, hd, layer, idx, precision){
+  try {
+    const dv = new DataView(buf), n = dv.byteLength, ps = hd.ver >= 11 ? 8 : 4;
+    const rdp = o => ps === 8 ? dv.getUint32(o) * 4294967296 + dv.getUint32(o + 4) : dv.getUint32(o);
+    let o = hd.lptrs && hd.lptrs[idx];
+    if(!(o > 0) || o + 16 > n) return null;
+    const lw = dv.getUint32(o), lh = dv.getUint32(o + 4); o += 12;                        // ancho, alto y tipo de la capa
+    if(lw !== layer.width || lh !== layer.height) return null;
+    o += 4 + dv.getUint32(o);                                                              // nombre (la longitud incluye el NUL final)
+    let apply = true;
+    for(let k = 0; k < 4096; k++){                                                         // propiedades de la capa; la que importa aquí: APPLY_MASK (11)
+      if(o + 8 > n) return null;
+      const t = dv.getUint32(o), len = dv.getUint32(o + 4); o += 8;
+      if(t === 0) break;
+      if(t === 11 && len >= 4) apply = dv.getUint32(o) !== 0;
+      o += len;
+    }
+    if(o + 2 * ps > n) return null;
+    const mp = rdp(o + ps);                                                                // tras el puntero a la jerarquía va el de la máscara
+    if(!mp || !apply) return null;
+    // ── desde aquí la capa TIENE una máscara activa: cualquier problema es un fallo (se avisa) ──
+    const FAIL = { fail: true };
+    let m = mp; if(m + 12 > n) return FAIL;
+    const mw = dv.getUint32(m), mh = dv.getUint32(m + 4); m += 8;
+    if(mw !== lw || mh !== lh) return FAIL;
+    m += 4 + dv.getUint32(m);
+    for(let k = 0; k < 4096; k++){ if(m + 8 > n) return FAIL; const t = dv.getUint32(m), len = dv.getUint32(m + 4); m += 8; if(t === 0) break; m += len; }
+    if(m + ps > n) return FAIL;
+    const hp = rdp(m);                                                                     // jerarquía de la máscara
+    if(!hp || hp + 12 + ps > n) return FAIL;
+    const hw = dv.getUint32(hp), hh = dv.getUint32(hp + 4), bpp = dv.getUint32(hp + 8);
+    if(hw !== mw || hh !== mh) return FAIL;
+    const prec = precision | 0;                                                            // mismo reparto de bytes por muestra que la librería (bytesPerChannel)
+    const kind = prec >= 700 ? 'f64' : prec >= 600 ? 'f32' : prec >= 500 ? 'f16' : prec >= 300 ? 'u32' : prec >= 200 ? 'u16' : 'u8';
+    if(bpp !== { f64: 8, f32: 4, f16: 2, u32: 4, u16: 2, u8: 1 }[kind]) return FAIL;
+    const lv = rdp(hp + 12);                                                               // primer nivel (el de tamaño real)
+    if(!lv || lv + 8 > n) return FAIL;
+    if(dv.getUint32(lv) !== mw || dv.getUint32(lv + 4) !== mh) return FAIL;
+    const nx = Math.ceil(mw / 64), ny = Math.ceil(mh / 64), total = nx * ny;
+    if(!(total > 0) || total > 1e6 || lv + 8 + total * ps > n) return FAIL;
+    const out = new Uint8Array(mw * mh), bytes = new Uint8Array(buf);
+    for(let ty = 0; ty < ny; ty++) for(let tx = 0; tx < nx; tx++){
+      const p = rdp(lv + 8 + (ty * nx + tx) * ps);
+      if(!p || p >= n) return FAIL;
+      const tw = Math.min(64, mw - tx * 64), th = Math.min(64, mh - ty * 64);
+      const d = _edXcfUncompress(bytes.subarray(p), tw, th, bpp);                         // lanza si faltan datos
+      const dt = bpp > 1 ? new DataView(d.buffer, d.byteOffset, d.byteLength) : null;
+      for(let yy = 0; yy < th; yy++){
+        let oo = (ty * 64 + yy) * mw + tx * 64, s = yy * tw * bpp;
+        for(let xx = 0; xx < tw; xx++, oo++, s += bpp){
+          let v;                                                                           // 0–1 (el valor de una máscara es una cobertura: no lleva curva de color)
+          if(kind === 'u8') v = d[s] / 255;
+          else if(kind === 'u16') v = dt.getUint16(s, false) / 65535;
+          else if(kind === 'u32') v = dt.getUint32(s, false) / 4294967295;
+          else if(kind === 'f32') v = dt.getFloat32(s, false);
+          else if(kind === 'f64') v = dt.getFloat64(s, false);
+          else { const t = dt.getUint16(s, false), e = (t >> 10) & 31, f = t & 1023; v = (t >> 15 ? -1 : 1) * (e === 0 ? f * 5.960464477539063e-8 : e === 31 ? (f ? 0 : 1) : (1 + f / 1024) * Math.pow(2, e - 15)); }   // half float
+          out[oo] = v >= 1 ? 255 : v > 0 ? Math.round(v * 255) : 0;                        // NaN → 0
+        }
+      }
+    }
+    return { w: mw, h: mh, v: out };
+  } catch(e){ return { fail: true }; }
+}
+
 // Capas de un XCF en el formato de rawLayers de edImportLayers, de ARRIBA a ABAJO (el llamador las invierte). Las ocultas van con visible:false y sin leer sus píxeles.
 function _edXcfRawLayers(buf){
   const hd = _edXcfHeader(buf);
@@ -42687,6 +43010,16 @@ function _edXcfRawLayers(buf){
   const where = new Map(); paths.forEach((p, i) => where.set(p.join('/'), i));
   const parentOf = i => { const p = paths[i]; return p.length > 1 ? where.get(p.slice(0, -1).join('/')) : undefined; };
   const meta = layers.map(l => ({ group: l.isGroup, vis: l.isVisible, op: l.opacity / 255, mode: l.mode }));   // valores ORIGINALES, antes de sombrear nada
+  // v43.04 — máscaras (propias y de los grupos que contienen la capa), leídas una sola vez y sólo para las capas que se importan; si la lista de punteros no cuadra con la de la librería, ninguna
+  const mcache = new Map(); let maskFails = 0;
+  const maskOf = k => {
+    if(!mcache.has(k)){
+      const m = hd.lptrs && hd.lptrs.length === layers.length ? _edXcfMask(buf, hd, layers[k], k, parser.precision) : null;
+      if(m && m.fail) maskFails++;
+      mcache.set(k, m);
+    }
+    return mcache.get(k);
+  };
   let lut = null;   // luz lineal → curva sRGB
   if(parser.precision % 100 === 0){
     lut = new Uint8ClampedArray(256);
@@ -42708,6 +43041,20 @@ function _edXcfRawLayers(buf){
         l.makeImage(img, false);
         const px = img.getDataBuffer();
         if(lut) for(let p = 0; p < px.length; p += 4){ px[p] = lut[px[p]]; px[p + 1] = lut[px[p + 1]]; px[p + 2] = lut[px[p + 2]]; }
+        // v43.04: la máscara de la capa y las de sus grupos multiplican el alfa (la capa se queda con la forma que GIMP le da)
+        const mks = [];
+        for(let k = i, g = 0; k !== undefined && g++ < 64; k = parentOf(k)){ const mk = maskOf(k); if(mk && !mk.fail) mks.push({ mk, own: k === i, x: layers[k].x || 0, y: layers[k].y || 0 }); }
+        if(mks.length){
+          const W = l.width, H = l.height, X0 = l.x || 0, Y0 = l.y || 0;
+          for(let yy = 0; yy < H; yy++) for(let xx = 0; xx < W; xx++){
+            let mv = 255;
+            for(let c2 = 0; c2 < mks.length && mv; c2++){
+              const e = mks[c2], mx = e.own ? xx : X0 + xx - e.x, my = e.own ? yy : Y0 + yy - e.y;   // la de un grupo está en coordenadas del documento
+              if(mx >= 0 && my >= 0 && mx < e.mk.w && my < e.mk.h) mv = mv * e.mk.v[my * e.mk.w + mx] / 255;
+            }
+            if(mv < 255){ const a = (yy * W + xx) * 4 + 3; px[a] = Math.round(px[a] * mv / 255); }
+          }
+        }
         const c = document.createElement('canvas'); c.width = l.width; c.height = l.height;
         c.getContext('2d').putImageData(new ImageData(px, l.width, l.height), 0, 0);
         rl.canvas = c;
@@ -42715,6 +43062,7 @@ function _edXcfRawLayers(buf){
     }
     out.push(rl);
   }
+  out.maskFails = maskFails;   // cuántas máscaras activas no se pudieron leer (edImportLayers lo avisa)
   return out;
 }
 
@@ -42730,6 +43078,7 @@ async function edImportLayers(file) {
   // Alberto: la posición y el tamaño de cada capa se descartaban del todo,
   // amontonando todo en el centro del lienzo).
   let rawLayers = [];
+  let _xcfMaskFails = 0;   // v43.04: máscaras activas de un XCF que no se pudieron leer (se avisa al final)
 
   try {
     if(ext === 'psd') {
@@ -42843,6 +43192,7 @@ async function edImportLayers(file) {
       // paquete (la 0.0.6 no trae versión de navegador ni la API que se usaba aquí), así que importar un .xcf falló siempre.
       await _edLoadScript('js/vendor/xcfreader-1.1.0.js');   // expone window.XCFReader
       rawLayers = _edXcfRawLayers(buf);
+      _xcfMaskFails = rawLayers.maskFails || 0;   // v43.04
       // _edXcfRawLayers devuelve las capas de arriba a abajo → invertir para orden inferior→superior
       rawLayers.reverse();
 
@@ -42950,7 +43300,9 @@ async function edImportLayers(file) {
 
   edPages[edCurrentPage].layers = edLayers;
   edPushHistory(); edRedraw(); edRenderOptionsPanel('props');
-  edToast(`${visible.length} capa${visible.length>1?'s':''} importada${visible.length>1?'s':''} ✓`);
+  const _okMsg = `${visible.length} capa${visible.length>1?'s':''} importada${visible.length>1?'s':''} ✓`;
+  if(_xcfMaskFails) edToast(_okMsg + ' · ' + I18n.t('ed_xcfMaskFail', { n: _xcfMaskFails }), 7000);
+  else edToast(_okMsg);
 }
 
 function EditorView_destroy(){
@@ -43590,6 +43942,10 @@ function EditorView_init(){
   // después la paleta guardada de esta obra, si la tiene.
   edColorPalette = ED_DEFAULT_PALETTE.slice();
   edSelectedPaletteIdx = 0;
+  // v43.04: lo mismo con los ajustes de las herramientas de dibujo (color, grosor, opacidad, goma, estilo vectorial): son de CADA obra. Solo
+  // se reinician al abrir una obra DISTINTA de la que se estaba editando: salir a «Mis obras» (o a iniciar sesión) y volver a abrir la misma
+  // obra no los pierde.
+  if (_edToolMemWorkId !== editId) { _edToolMemReset(); _edToolMemWorkId = editId; }
   // Pre-pintar el título con lo que ya tiene WorkStore (ligero, síncrono)
   // para evitar el flash de "Sin título" mientras edLoadProject carga async.
   try {
@@ -44000,18 +44356,13 @@ function EditorView_init(){
     if (shapeType && _edLineLayer) _edFinishLine();
     edSelectedIdx = -1;
     edDrawFillColor = '#ffffff';
-    // v41.84: al ENTRAR en dibujo vectorial los objetos nuevos nacen sin relleno y el destino del cuentagotas es la
-    // línea; si solo se cambia de herramienta dentro de la sesión (popup de la barra) se conserva lo elegido.
-    if (!keepStyle) _edVecResetNewStyle();
+    // v43.04: al ENTRAR en dibujo vectorial se repone el estilo de los próximos objetos de la última sesión vectorial de ESTA obra (grosor,
+    // color de línea, relleno sí/no y su color; la primera vez, los de partida: 2 px, negro y sin relleno) y el destino del cuentagotas es la
+    // línea. Si solo se cambia de herramienta dentro de la sesión (popup de la barra o menú con la sesión ya abierta) los valores vivos son los
+    // últimos que eligió el usuario y no se tocan. (Antes —v41.84 / v42.22— cada entrada volvía a 2 px, negro y sin relleno.)
+    if (!_esbWasOpen) _edVecMemLoad();
     // Si hay sesión vectorial activa (objetos ya creados), preservarla al cambiar de modo
     const _esbContSession = _vsHistory.length > 0;
-    // Grosor de línea siempre a 2px al entrar en dibujo vectorial DE NUEVO
-    // (no al cambiar de sub-herramienta dentro de una sesión ya activa) —
-    // petición de Alberto: se puede cambiar durante la sesión, pero no debe
-    // recordarse de una sesión a la siguiente (igual que en dibujo a mano).
-    // v42.22: el color de línea sigue la misma regla —lo que el usuario fija durante la sesión (grosor y color) se conserva al cambiar
-    // de herramienta vectorial hasta el OK, y la sesión siguiente vuelve a partir de 2 px y negro— (en dibujo a mano ya era así).
-    if (!_esbContSession) { edDrawSize = 2; edDrawColor = '#000000'; }
     if(shapeType) {
       _edShapeType = shapeType;
       edActiveTool = 'shape';
@@ -44168,7 +44519,7 @@ function EditorView_init(){
     // v41.85: un polígono a medias se confirma (≥2 puntos) o se descarta SIEMPRE, sea cual sea la herramienta activa. Antes solo con la
     // herramienta polígono: si se había cambiado a rectángulo/elipse quedaba «vivo» y, ya fuera de la edición, bloqueaba toda selección.
     if(_edLineLayer) _edFinishLine();
-    _edVecResetNewStyle();               // v41.84: el estilo del próximo objeto vuelve a su valor de partida
+    _edVecResetNewStyle();               // v43.04: guarda el estilo de los próximos objetos (la siguiente sesión de esta obra parte de él)
     _edVecCommitSession();               // v42.23: apunta el «después» (limpiando antes _vs*) y une los objetos creados en la sesión
     edCloseOptionsPanel();               // v41.85: primero el panel (le quita «plegado»)…
     edShapeBarHide(true);                // …y la barra se oculta SIEMPRE (con el panel plegado, edShapeBarHide() sin force no hacía nada)
@@ -49970,7 +50321,10 @@ function _gcpHandleUp(e) {
 
 // Variables globales GCP — mismo patrón que: let edCanvas, edCtx;
 // Opciones de comportamiento para exportar APNG (fps → delay ms, num_plays)
-window._gcpFrameDelay   = 100;  // ms por frame (default 10fps)
+// v43.04: valores por defecto del menú «Comportamiento» en una animación NUEVA (petición de Alberto, 21-dic-2026): 12 fps, repeticiones
+// infinitas, inicio inmediato e invisibilidad desactivada. La fuente única es _gcpResetBehaviour (más abajo): gcpOpen la llama al abrir.
+const GCP_DEFAULT_FPS = 12;
+window._gcpFrameDelay   = Math.round(1000 / GCP_DEFAULT_FPS);  // ms por frame (83 ms = 12 fps; antes 100 = 10 fps)
 window._gcpRepeatCount  = 0;    // 0 = infinito
 window._gcpStopAtEnd    = false; // true = detener en el último frame
 window._gcpRestartDelay = 0;    // 0 = desactivado, 1-60 = segundos antes de reiniciar
@@ -49980,6 +50334,22 @@ window._gcpInvisBeforeStart = false; // true = capa invisible durante el startDe
 window._gcpInvisAtEnd       = false; // true = capa se desvanece al terminar todas las reproducciones
 window._gcpInvisGradual     = true;  // false = aparición/desaparición inmediata, sin fade (por defecto true = gradual, como ya era el comportamiento antes de esta opción)
 window._gcpDirty       = false; // true si hay cambios sin guardar
+// v43.04 — «Comportamiento» vuelve a sus valores por defecto: repeticiones infinitas, 12 fps, inicio inmediato (sin espera ni reinicio) e
+// invisibilidad desactivada (antes inicio / al final; «gradual» es solo el modo de esa invisibilidad y arranca marcado, como siempre).
+// Hasta la v43.03 gcpOpen solo reponía las tres casillas de invisibilidad: velocidad, repeticiones, reinicio y espera de una animación NUEVA
+// heredaban lo de la última animación abierta en la sesión. Una animación que se vuelve a editar parte también de aquí y luego carga lo suyo
+// (si le falta algún campo, ya no hereda el de otra animación).
+function _gcpResetBehaviour(){
+  window._gcpFrameDelay   = Math.round(1000 / GCP_DEFAULT_FPS);
+  window._gcpRepeatCount  = 0;
+  window._gcpStopAtEnd    = false;
+  window._gcpRestartDelay = 0;
+  window._gcpBehavMode    = 'vel';
+  window._gcpStartDelay   = 0;
+  window._gcpInvisBeforeStart = false;
+  window._gcpInvisAtEnd       = false;
+  window._gcpInvisGradual     = true;
+}
 // Posición de scroll de la Matriz (horizontal/vertical) — persistente entre
 // reconstrucciones. Se actualiza SOLO desde los listeners de 'scroll' reales
 // (ver _gcpSyncFrameRowsScroll y el listener de scrollWrap en
@@ -54774,10 +55144,8 @@ function gcpOpen(edLayerIdx) {
   }
   _gcpUpdateTitlePill();
   // Leer comportamientos guardados de la capa y reflejarlos en la UI
-  // Resetear valores por defecto antes de leer de la capa
-  window._gcpInvisBeforeStart = false;
-  window._gcpInvisAtEnd       = false;
-  window._gcpInvisGradual     = true;
+  // Resetear valores por defecto antes de leer de la capa (v43.04: todos, no solo la invisibilidad — ver _gcpResetBehaviour)
+  _gcpResetBehaviour();
   if (window._gcpEdLayerIdx >= 0) {
     const _gl = edLayers[window._gcpEdLayerIdx];
     if (_gl) {

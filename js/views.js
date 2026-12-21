@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v43.02</footer>
+    <footer class="app-version">v43.05</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -1289,7 +1289,7 @@ Router.register('editor', {
               <div id="gcpTimerLabel" style="display:none;padding:0 14px 2px;font-family:var(--font-body);font-size:.73rem;color:var(--gray-500);text-align:center;line-height:1.3" data-i18n="gcp_waitTimeLabel">Tiempo espera para inicio animación</div>
               <!-- Slider único adaptable -->
               <div style="padding:6px 14px 4px">
-                <input type="range" id="gcpBehavSlider" min="1" max="24" value="10" step="1"
+                <input type="range" id="gcpBehavSlider" min="1" max="24" value="12" step="1"
                   style="width:100%;accent-color:var(--black);cursor:pointer">
               </div>
               <!-- Sección invisibilidad (visible solo en modo timer) -->
@@ -1307,7 +1307,7 @@ Router.register('editor', {
               </div>
               <!-- Resumen editable (teclado PC/Android además del slider) -->
               <div id="gcpBehaviourSummary" style="padding:2px 14px 8px;font-family:var(--font-body);font-size:.78rem;font-weight:700;color:var(--gray-500);text-align:center;display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;gap:2px 5px;line-height:1.7">
-                <span><input id="gcpSumVel" type="text" inputmode="numeric" maxlength="2" value="10" autocomplete="off" data-i18n-title="gcp_speedFpsTitle" title="Velocidad (fps)" style="width:20px;text-align:right;border:none;border-bottom:1px dashed var(--gray-300);background:transparent;color:inherit;font:inherit;font-weight:inherit;padding:0 1px"> fps</span>
+                <span><input id="gcpSumVel" type="text" inputmode="numeric" maxlength="2" value="12" autocomplete="off" data-i18n-title="gcp_speedFpsTitle" title="Velocidad (fps)" style="width:20px;text-align:right;border:none;border-bottom:1px dashed var(--gray-300);background:transparent;color:inherit;font:inherit;font-weight:inherit;padding:0 1px"> fps</span>
                 <span>·</span>
                 <span><input id="gcpSumRep" type="text" inputmode="numeric" maxlength="3" value="∞" autocomplete="off" data-i18n-title="gcp_repetitionsTitle" title="Repeticiones (0 = ∞)" style="width:24px;text-align:center;border:none;border-bottom:1px dashed var(--gray-300);background:transparent;color:inherit;font:inherit;font-weight:inherit;padding:0 1px"></span>
                 <span id="gcpSumTotalWrap" style="display:none">= <span id="gcpSumTotal" data-i18n-title="gcp_totalDurationTitle" title="Duración total de la animación"></span></span>
