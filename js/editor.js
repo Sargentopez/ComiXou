@@ -18821,21 +18821,13 @@ function edOnStart(e){
     for(let i = _vecLayers.length - 1; i >= 0; i--){
       if(!_vecLayers[i].hidden && _vecLayers[i].contains(c.nx, c.ny)){ _hitVec = _vecLayers[i]; break; }
     }
-    // Pasada 2 (solo táctil): bbox expandido 28px de pantalla para facilitar la selección
+    // Pasada 2 (solo táctil, y solo si no hay nada PINTADO bajo el dedo): v43.06 — PROXIMIDAD AL TRAZO. Antes aquí valía la caja entera del objeto
+    // +28 px de pantalla, de arriba abajo: con objetos sin relleno el de más arriba se llevaba todo su interior vacío (tapaba a los pequeños de
+    // dentro y su blanco no se podía tocar para deseleccionar — Alberto, 22-dic-2026). Ahora gana el objeto cuya LÍNEA queda más cerca del dedo,
+    // a un máximo de 28 px de pantalla de ella (la holgura junto a la línea sigue siendo generosa, por los dos lados); más lejos de toda línea no
+    // se ha tocado ningún objeto → marquesina / deseleccionar. Ver _edVecNearestStroke.
     if(!_hitVec && e.pointerType === 'touch'){
-      const _vecTolN = 28 / (edCamera.z * Math.min(edPageW(), edPageH()));
-      const _vecPw = edPageW(), _vecPh = edPageH();
-      for(let i = _vecLayers.length - 1; i >= 0; i--){
-        const _lv = _vecLayers[i];
-        if(_lv.hidden) continue;
-        const _vRot = (_lv.rotation || 0) * Math.PI / 180;
-        const _vDx = (c.nx - _lv.x) * _vecPw, _vDy = (c.ny - _lv.y) * _vecPh;
-        const _vLx = (_vDx * Math.cos(-_vRot) - _vDy * Math.sin(-_vRot)) / _vecPw;
-        const _vLy = (_vDx * Math.sin(-_vRot) + _vDy * Math.cos(-_vRot)) / _vecPh;
-        if(Math.abs(_vLx) <= _lv.width/2 + _vecTolN && Math.abs(_vLy) <= _lv.height/2 + _vecTolN){
-          _hitVec = _lv; break;
-        }
-      }
+      _hitVec = _edVecNearestStroke(_vecLayers, c.nx, c.ny, 28);
     }
     if(_hitVec){
       const _vsPrevSel = edSelectedIdx >= 0 ? edLayers[edSelectedIdx] : null;   // v42.36
@@ -18929,28 +18921,17 @@ function edOnStart(e){
   // redirección de relleno/lápiz/acuarela a su dibujo; pasada de ayuda de 10 px solo para dibujos a mano y solo si nada tiene
   // píxeles ahí). Ver el comentario de cabecera de esa función.
   let found = _edPickAt(c.nx, c.ny);
-  // Pasada 4 (solo táctil): bbox expandido para line/shape sin relleno.
-  // Los trazos vectoriales sin fill solo tienen hit en el contorno (línea fina),
-  // lo que en táctil exige precisión milimétrica. Ampliamos 28px de pantalla.
+  // Pasada 4 (solo táctil, y solo si no hay nada pintado bajo el dedo): vectoriales SIN relleno. Solo tienen acierto exacto en su contorno (línea
+  // fina), lo que en táctil exige precisión milimétrica → holgura de 28 px de pantalla. v43.06: medida desde la LÍNEA de cada objeto (gana la más
+  // cercana) y no desde su caja: antes el objeto de más arriba se llevaba todo su interior vacío — tapaba a los de dentro y su blanco no se podía
+  // tocar para deseleccionar (Alberto, 22-dic-2026). Ver _edVecNearestStroke.
   if(found < 0 && _isTouch){
-    const _p4Tol = 28 / (edCamera.z * Math.min(edPageW(), edPageH()));
-    const _p4Pw = edPageW(), _p4Ph = edPageH();
-    const _p4Acs = _edPickAnimStates();   // v42.20: con «Ver control de animaciones», la caja ampliada sigue al objeto tal como se VE
-    for(let i = edLayers.length - 1; i >= 0; i--){
-      const l = edLayers[i];
-      if(l.hidden) continue;
-      if(l.type !== 'line' && l.type !== 'shape') continue;
-      const _noFill = !_edVecHasPaintedFill(l);   // v41.84: contorno abierto con color de relleno = sin relleno
-      if(!_noFill) continue; // con relleno ya se detecta bien en pasada 1
-      const _p4Rot = (l.rotation || 0) * Math.PI / 180;
-      const _p4Q = _p4Acs ? _edPickToBase(l, c.nx, c.ny, _p4Acs.get(l)) : null;   // punto tocado en el sistema base del objeto
-      const _p4Dx = ((_p4Q ? _p4Q.x : c.nx) - l.x) * _p4Pw, _p4Dy = ((_p4Q ? _p4Q.y : c.ny) - l.y) * _p4Ph;
-      const _p4Lx = (_p4Dx * Math.cos(-_p4Rot) - _p4Dy * Math.sin(-_p4Rot)) / _p4Pw;
-      const _p4Ly = (_p4Dx * Math.sin(-_p4Rot) + _p4Dy * Math.cos(-_p4Rot)) / _p4Ph;
-      if(Math.abs(_p4Lx) <= l.width/2 + _p4Tol && Math.abs(_p4Ly) <= l.height/2 + _p4Tol){
-        found = i; break;
-      }
-    }
+    const _p4Acs = _edPickAnimStates();   // v42.20: con «Ver control de animaciones», la línea se mide donde se VE el objeto
+    const _p4L = _edVecNearestStroke(edLayers, c.nx, c.ny, 28, {
+      skip: l => _edVecHasPaintedFill(l),   // con relleno ya se detecta bien en la pasada exacta (v41.84: contorno abierto con color de relleno = sin relleno)
+      base: _p4Acs ? (l => _edPickToBase(l, c.nx, c.ny, _p4Acs.get(l))) : null
+    });
+    if(_p4L) found = edLayers.indexOf(_p4L);
   }
   if(found>=0){
     const _fla = edLayers[found];
@@ -28740,6 +28721,135 @@ function _edVecHasPaintedFill(l){
   if(l.type==='line' && !l.closed && !l.grouped && !(l.points && l.points.includes(null))) return false;
   return true;
 }
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+// v43.06 — SELECCIÓN DE VECTORIALES POR PROXIMIDAD AL TRAZO
+// Alberto (22-dic-2026): «cuando se está creando un dibujo vectorial que incluye varios objetos sin relleno, es imposible seleccionar un objeto que
+// está dentro de otro más grande aunque toque directamente sobre él, siempre se selecciona el más grande que lo contiene; además es imposible
+// deseleccionar el objeto grande tocando en el espacio en blanco de su interior, y como se eliminó la lupa no se puede reducir el canvas sin
+// reducir el objeto grande que sigue seleccionado. Debe haber una jerarquía de selección clara: el toque debe seleccionar el objeto cuyo trazado
+// esté más cerca o cuyo relleno esté en primer plano. Ocurre igual en el canvas. No se trata de reducir el área de detección de los objetos sin
+// relleno (a menudo es difícil tocar exactamente la línea) sino de que haya jerarquía por proximidad y que un toque claramente en el blanco del
+// interior no cuente como toque en el propio objeto».
+// CAUSA: tras la pasada exacta (contains: píxel pintado), el dedo tenía una 2.ª pasada —en la sesión vectorial— y una 4.ª —en el lienzo general—
+// que aceptaban la CAJA entera del objeto (+ 28 px de pantalla), de arriba abajo y sin comparar distancias. Un objeto sin relleno tiene la caja
+// llena de «nada», así que el de más arriba se llevaba todo su interior (con los pequeños de dentro y con el blanco que no se podía tocar).
+// SOLUCIÓN (la regla estándar: SVG pointer-events «visiblePainted», Illustrator, Inkscape, Figma, Affinity — el interior vacío de un objeto sin
+// relleno no es del objeto — más la holgura táctil de siempre, medida desde la LÍNEA y no desde la caja):
+//   1. Lo que está PINTADO bajo el dedo (relleno o línea, el de más arriba) manda: es la pasada exacta de siempre, no cambia.
+//   2. Si no hay nada pintado bajo el dedo (solo con el dedo), manda el trazo MÁS CERCANO a menos de 28 px de pantalla (por los dos lados de
+//      la línea; empate → el de más arriba). El hueco que queda más lejos de 28 px de toda línea no es de ningún objeto: deselecciona / marquesina.
+// _edVecNearestStroke es la única copia de la regla 2; la usan la sesión vectorial, el lienzo general y el grupo de selección múltiple.
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+// Contornos de un objeto vectorial como polilíneas en px de página, relativas a su centro y SIN girar: [{ p:[{x,y}…], closed, lw }]. Mismo trazado
+// que pintan ShapeLayer/LineLayer (vértices, cierre, contornos separados por null y esquinas redondeadas con cornerRadii: curva cuadrática con el
+// vértice como punto de control, muestreada en 6 tramos — error < 1 px). Los radios solo se aplican al contorno único (como en el pintado, los
+// índices de cornerRadii de una unión ⊕ son otros); en una unión las esquinas cuentan como vivas (error ≤ el radio, irrelevante frente a 28 px).
+function _edVecStrokePolys(l){
+  const pw = edPageW(), ph = edPageH(), out = [];
+  const lw0 = Math.max(0, +l.lineWidth || 0);
+  if(l.type === 'shape'){
+    const hw = l.width * pw / 2, hh = l.height * ph / 2;
+    if(l.shape === 'ellipse'){
+      const n = Math.max(24, Math.min(160, Math.ceil(Math.PI * (hw + hh) / 5)));
+      const p = [];
+      for(let i = 0; i < n; i++){ const a = i / n * Math.PI * 2; p.push({ x: Math.cos(a) * hw, y: Math.sin(a) * hh }); }
+      out.push({ p, closed: true, lw: lw0 });
+    } else {
+      const maxR = Math.min(hw, hh), crs = l.cornerRadii;
+      let r = [0, 0, 0, 0];   // TL, TR, BR, BL — como ShapeLayer.draw
+      if(crs && crs.length === 4 && crs.some(v => v > 0)) r = crs.map(v => Math.min(v || 0, maxR));
+      else if(l.cornerRadius > 0){ const v = Math.min(l.cornerRadius, maxR); r = [v, v, v, v]; }
+      const p = [];
+      const arc = (cx, cy, rr, a0) => {   // esquina: arco de 90° desde a0 (rad); sin radio, el propio vértice
+        if(!(rr > 0)){ p.push({ x: cx, y: cy }); return; }
+        for(let k = 0; k <= 6; k++){ const a = a0 + k / 6 * Math.PI / 2; p.push({ x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr }); }
+      };
+      arc(-hw + r[0], -hh + r[0], r[0], Math.PI);
+      arc( hw - r[1], -hh + r[1], r[1], Math.PI * 1.5);
+      arc( hw - r[2],  hh - r[2], r[2], 0);
+      arc(-hw + r[3],  hh - r[3], r[3], Math.PI / 2);
+      out.push({ p, closed: true, lw: lw0 });
+    }
+  } else if(l.type === 'line' && l.points && l.points.length >= 2){
+    const pts = l.points, cr = l.cornerRadii || {};
+    const contours = []; let cur = [];
+    for(const q of pts){ if(q === null){ if(cur.length >= 2) contours.push(cur); cur = []; } else cur.push(q); }
+    if(cur.length >= 2) contours.push(cur);
+    const multi = contours.length > 1;
+    const gSt = (multi && l.grouped) ? (l.groupedStyles || []) : [];
+    contours.forEach((C, ci) => {
+      const st = gSt[ci] || {};
+      const closed = st.closed !== undefined ? !!st.closed : !!l.closed;
+      const lw = st.lineWidth !== undefined ? Math.max(0, +st.lineWidth || 0) : lw0;
+      const n = C.length, P = C.map(q => ({ x: q.x * pw, y: q.y * ph }));
+      const p = [];
+      for(let i = 0; i < n; i++){
+        const cu = P[i];
+        const round = !multi && (closed || (i > 0 && i < n - 1)) ? (+cr[i] || 0) : 0;
+        if(round > 0){
+          const pr = P[(i - 1 + n) % n], nx = P[(i + 1) % n];
+          const d1 = Math.hypot(cu.x - pr.x, cu.y - pr.y), d2 = Math.hypot(nx.x - cu.x, nx.y - cu.y);
+          const rr = Math.max(0, Math.min(round, d1 / 2, d2 / 2));
+          if(rr > 0 && d1 > 0 && d2 > 0){
+            const a = { x: cu.x - (cu.x - pr.x) / d1 * rr, y: cu.y - (cu.y - pr.y) / d1 * rr };
+            const b = { x: cu.x + (nx.x - cu.x) / d2 * rr, y: cu.y + (nx.y - cu.y) / d2 * rr };
+            for(let k = 0; k <= 6; k++){
+              const t = k / 6, u = 1 - t;
+              p.push({ x: u * u * a.x + 2 * u * t * cu.x + t * t * b.x, y: u * u * a.y + 2 * u * t * cu.y + t * t * b.y });
+            }
+            continue;
+          }
+        }
+        p.push(cu);
+      }
+      out.push({ p, closed, lw });
+    });
+  }
+  return out;
+}
+// Distancia (px de página) del punto (lx,ly) —ya en el espacio local del objeto: relativo a su centro y sin girar— al BORDE de su trazo; 0 si cae
+// dentro del grosor de la línea. Infinity si el objeto no tiene trazado.
+function _edVecStrokeDist(l, lx, ly){
+  let best = Infinity;
+  for(const P of _edVecStrokePolys(l)){
+    const pts = P.p, n = pts.length;
+    if(n < 2) continue;
+    const m = P.closed ? n : n - 1, half = P.lw / 2;
+    for(let i = 0; i < m; i++){
+      const a = pts[i], b = pts[(i + 1) % n];
+      const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy;
+      let t = L2 > 1e-9 ? ((lx - a.x) * dx + (ly - a.y) * dy) / L2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const d = Math.hypot(lx - (a.x + t * dx), ly - (a.y + t * dy)) - half;
+      if(d < best) best = d;
+    }
+  }
+  return best < 0 ? 0 : best;
+}
+// Objeto de `list` (orden de apilado: el último es el de más arriba) cuyo trazado queda MÁS CERCA del punto (nx,ny), a no más de `tolPx` px de
+// PANTALLA del borde de su línea (por los dos lados). Empate (diferencia ≤ 1 px de pantalla) → el de más arriba. null si ningún trazo llega:
+// el interior vacío de un objeto sin relleno, lejos de su línea, no cuenta como acierto en él.
+// o.skip(l) → true = ignorar esa capa · o.base(l) → {x,y} punto tocado en el sistema BASE de la capa (animación) o null.
+function _edVecNearestStroke(list, nx, ny, tolPx, o){
+  o = o || {};
+  const pw = edPageW(), ph = edPageH(), z = edCamera.z || 1;
+  const tol = tolPx / z, eps = 1 / z;
+  let best = null, bestD = Infinity;
+  for(let i = list.length - 1; i >= 0; i--){
+    const l = list[i];
+    if(!l || l.hidden || (l.type !== 'line' && l.type !== 'shape') || (o.skip && o.skip(l))) continue;
+    if(l.type === 'line' && (!l.points || l.points.length < 2)) continue;
+    const q = o.base ? o.base(l) : null;
+    const rot = (l.rotation || 0) * Math.PI / 180, cs = Math.cos(-rot), sn = Math.sin(-rot);
+    const dx = ((q ? q.x : nx) - l.x) * pw, dy = ((q ? q.y : ny) - l.y) * ph;
+    const lx = dx * cs - dy * sn, ly = dx * sn + dy * cs;
+    const mg = tol + (+l.lineWidth || 0) / 2;   // descarte rápido por la caja del objeto con el margen
+    if(Math.abs(lx) > l.width * pw / 2 + mg || Math.abs(ly) > l.height * ph / 2 + mg) continue;
+    const d = _edVecStrokeDist(l, lx, ly);
+    if(d <= tol && d < bestD - eps){ best = l; bestD = d; }
+  }
+  return best;
+}
 // Historial: solo los cambios de un objeto REAL (el estilo del próximo objeto no es deshacible).
 function _edVecPush(la){ if(la && !la.isNewStyle) _edShapePushHistory(); }
 // Vigilante de selección (lo llama edRedraw; coste: una comparación). Cuando cambia el objeto vectorial
@@ -34146,19 +34256,12 @@ function _vsMultiDraw(){
   }
   edCtx.restore();
 }
-// Objeto de la sesión que hay bajo el punto (el de más arriba): acierto exacto y, en táctil, caja ampliada 28 px (como el clic normal).
+// Objeto de la sesión que hay bajo el punto: acierto exacto (el de más arriba) y, en táctil, el trazo más cercano a menos de 28 px de pantalla
+// (v43.06: antes la caja ampliada 28 px, que daba el interior vacío al de más arriba — ver _edVecNearestStroke; es la misma regla que el clic normal).
 function _vsPickTop(c, isTouch){
   const list = edLayers.filter(_vsSelectable);
   for(let i = list.length - 1; i >= 0; i--){ if(list[i].contains(c.nx, c.ny)) return list[i]; }
-  if(isTouch){
-    const pw = edPageW(), ph = edPageH(), tol = 28 / (edCamera.z * Math.min(pw, ph));
-    for(let i = list.length - 1; i >= 0; i--){
-      const l = list[i], r = (l.rotation || 0) * Math.PI / 180;
-      const dx = (c.nx - l.x) * pw, dy = (c.ny - l.y) * ph;
-      const lx = (dx * Math.cos(-r) - dy * Math.sin(-r)) / pw, ly = (dx * Math.sin(-r) + dy * Math.cos(-r)) / ph;
-      if(Math.abs(lx) <= l.width / 2 + tol && Math.abs(ly) <= l.height / 2 + tol) return l;
-    }
-  }
+  if(isTouch) return _edVecNearestStroke(list, c.nx, c.ny, 28);
   return null;
 }
 // Pulsación con un grupo vigente. true = la ha resuelto (tirador → redimensionar; sobre un miembro o en un hueco de la caja → arrastrar el
