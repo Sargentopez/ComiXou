@@ -25879,6 +25879,10 @@ function edCloseMenus(){
 // Posiciona un dropdown centrado bajo su botón con clamp a bordes de pantalla.
 // Llamar DESPUÉS de que el dropdown ya esté en el DOM con display!=none.
 function _edPositionDropdown(dd, btnRect) {
+  _edSheetBind(dd);   // v43.07: arrastre vertical (ver «SUBMENÚS Y PANELES DESPLAZABLES HACIA ARRIBA»)
+  // v43.07: un desplegable que se reabre empieza SIEMPRE sin desplazar (el arrastre vertical hacia arriba bajo la cabecera, ver «SUBMENÚS Y PANELES
+  // DESPLAZABLES» más abajo, solo vale mientras está abierto)
+  if(dd._edSheetY){ dd._edSheetY = 0; dd.style.transform = ''; dd.style.clipPath = ''; }
   dd.style.position = 'fixed';
   dd.style.top  = (btnRect.bottom + 2) + 'px';
   dd.style.zIndex = '9999';
@@ -25899,10 +25903,199 @@ function _edPositionDropdown(dd, btnRect) {
     dd.style.left = left + 'px';
     // Vertical: si el menú se va de pantalla hacia abajo, abrirlo hacia arriba del botón
     let top = btnRect.bottom + 2;
-    if (ddH > 0 && top + ddH + PAD > vh) top = Math.max(PAD, btnRect.top - ddH - 2);
+    if (ddH > 0 && top + ddH + PAD > vh) {
+      // v43.07: darle la vuelta (encima del botón, tapando la cabecera) solo si así CABE ENTERO en la pantalla, como siempre. Si no cabe ni
+      // arriba ni abajo (móvil apaisado: «Selección» mide 496 px en 360 de alto), se queda debajo del botón y se desplaza con el dedo hacia
+      // arriba, bajo la cabecera (antes se pegaba arriba tapando la cabecera y seguía saliéndose por abajo)
+      const above = Math.max(PAD, btnRect.top - ddH - 2);
+      if (above + ddH + PAD <= vh) top = above;
+    }
     dd.style.top = top + 'px';
     dd.style.visibility = '';
   });
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   v43.07 — SUBMENÚS Y PANELES DESPLAZABLES HACIA ARRIBA, BAJO LA CABECERA
+   Alberto (24-dic): «cuando se trabaja en dispositivo móvil en posición horizontal, muy a menudo los submenús del editor quedan fuera de
+   pantalla. Quiero que todos se puedan desplazar hacia arriba, quedando bajo la cabecera, pero hay que tener cuidado de que los toques
+   en los submenús diferencien cuando se está eligiendo una opción de cuando se está arrastrando hacia arriba; nunca deben quedar
+   completamente tapados por la cabecera, porque debe ser posible volver a arrastrarlos hacia abajo. [...] Aunque ya pueden colapsarse los
+   menús de las herramientas de dibujo a mano y vectorial, también quiero que puedan desplazarse igualmente, así como los paneles de
+   propiedades.» Y después: «el desplazamiento de los paneles no [debe afectar] al canvas, debe mantenerse siempre como esté».
+
+   CÓMO (un solo controlador para todos; no se inventa nada: es el patrón estándar de «hoja arrastrable» con Pointer Events):
+   · TOQUE O ARRASTRE (la pregunta de Alberto). Se decide por la distancia, como hace Android (ViewConfiguration.getScaledTouchSlop = 8 dp):
+     mientras el dedo se mueva menos de _ED_SHEET_SLOP px es un TOQUE y no se hace NADA (la opción se elige con su click de siempre).
+     Al pasar de ese umbral en vertical (más vertical que horizontal) pasa a ser un ARRASTRE: el submenú/panel sigue al dedo, el puntero se
+     captura en él (la opción tocada no recibe ni pointerup ni click) y un click suelto posterior se descarta. Si el movimiento es más
+     horizontal se abandona (lo resuelve el control o el navegador) y si no hay nada que desplazar tampoco se interviene.
+   · touch-action: pan-x en los submenús y paneles (css/editor.css): así el navegador no se queda con los gestos verticales (si no, mandaría
+     un pointercancel al primer movimiento) y los horizontales siguen siendo suyos. Lo que ya se desplaza solo (la lista de fuentes, las
+     filas de miniaturas…) conserva su desplazamiento nativo: el controlador solo actúa sobre lo demás. Los campos de texto, selectores y
+     deslizadores no inician arrastre (_ED_SHEET_NODRAG).
+   · SUBMENÚS (.ed-dropdown, también los de animaciones y textos): se mueven enteros (transform) y lo que queda por encima de la cabecera
+     se recorta (clip-path), de modo que pasa BAJO ella sin tocar z-index (los hay en tres editores con cabeceras distintas) y los toques
+     en esa zona llegan a la cabecera. Siempre queda a la vista una franja de _ED_SHEET_STRIP px (el último trozo) para volver a agarrarlo.
+     Si se abrió por encima de la cabecera porque así cabe entero (ver _edPositionDropdown) no se desplaza: no hace falta.
+   · PANELES (#edOptionsPanel: dibujo a mano, vectorial, propiedades…; #gcpPropsPanel): sube su CONTENIDO bajo el borde superior del panel
+     (que está pegado a la cabecera), NO el panel. Así su hueco en el diseño no cambia ni un píxel: edFitCanvas sigue midiendo la misma
+     altura, el lienzo y la cámara no se mueven, y el cálculo del espacio libre al escribir (que lee el borde inferior del panel) tampoco.
+     Se desplazan con una variable CSS (--cx-sheet-y) y una clase (cx-sheet-up) en el panel; la regla de css/editor.css traslada sus hijos
+     directos, así que sobrevive a que el panel se vuelva a pintar entero (innerHTML) sin tocar los 35 sitios que lo hacen. El desplazamiento
+     se vuelve a 0 al cerrarse, plegarse (▲), ocultarse (OCULTAR) o cambiar de modo, y se recorta si el contenido se acorta. La biblioteca
+     queda como estaba (tiene su propio desplazamiento y el arrastre de miniaturas).
+   · Solo dedo y lápiz (el ratón en PC no lo necesita y arrastrar con él es otra cosa).
+   No se toca el historial de deshacer/rehacer, ni el lienzo, ni la cámara. */
+const _ED_SHEET_SLOP  = 8;    // px CSS: por debajo es un toque, por encima un arrastre (umbral táctil de Android, 8 dp)
+const _ED_SHEET_STRIP = 44;   // px que SIEMPRE quedan a la vista bajo la cabecera (tamaño mínimo de un objetivo táctil)
+const _ED_SHEET_NODRAG = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]), textarea, select, canvas, [contenteditable=""], [contenteditable="true"], .cx-no-sheet-drag';
+let _edSheetDrag = null;      // gesto en curso: { el, kind:'dd'|'panel', id, x0, y0, s0, on, max }
+let _edSheetClickEl = null, _edSheetClickUntil = 0;   // el click que remata un arrastre no debe elegir una opción (vale para UN click; un gesto nuevo lo anula)
+
+// Qué submenú/panel hay bajo el puntero (o null). La biblioteca, el menú contextual (siempre cabe) y lo plegado/oculto no se desplazan.
+function _edSheetTarget(t){
+  if(!t || !t.closest) return null;
+  const dd = t.closest('.ed-dropdown.open');
+  if(dd && dd.id !== 'edContextMenu') return { el: dd, kind: 'dd' };
+  const pn = t.closest('#edOptionsPanel, #gcpPropsPanel');
+  if(pn && pn.classList.contains('open') && !pn.classList.contains('panel-collapsed') && pn.style.visibility !== 'hidden' && pn.dataset.mode !== 'biblioteca') return { el: pn, kind: 'panel' };
+  return null;
+}
+// Borde inferior de la cabecera visible (barra superior + barra de menús del editor que corresponda): 0 si está oculta (OCULTAR).
+function _edSheetHeaderBottom(){
+  let t = 0;
+  for(const id of ['edTopbar', 'edMenuBar', 'gcpTopbar', 'gcpMenuBar', 'tdTopbar', 'tdMenuBar']){
+    const e = document.getElementById(id); if(!e) continue;
+    const r = e.getBoundingClientRect();
+    if(r.width > 0 && r.height > 0 && r.top < window.innerHeight * 0.3 && r.bottom > t && r.bottom < window.innerHeight * 0.6 && getComputedStyle(e).visibility !== 'hidden') t = r.bottom;
+  }
+  return t;
+}
+function _edSheetBaseTop(dd){   // dónde está el desplegable SIN desplazar (su top en la hoja de estilos en línea, que pone _edPositionDropdown)
+  const t = parseFloat(dd.style.top);
+  return isNaN(t) ? dd.getBoundingClientRect().top + (dd._edSheetY || 0) : t;
+}
+// Cuánto se puede subir como máximo: siempre queda a la vista una franja de _ED_SHEET_STRIP px.
+function _edSheetMax(el, kind){
+  if(kind === 'dd'){
+    if(_edSheetBaseTop(el) < _edSheetHeaderBottom() - 1) return 0;   // abierto por encima de la cabecera (así cabía entero): no se mueve
+    return Math.max(0, el.offsetHeight - _ED_SHEET_STRIP);
+  }
+  let h = 0;   // panel: lo que mide su contenido (offsetTop/offsetHeight no cuentan transformaciones, así que no depende del desplazamiento actual)
+  for(const c of el.children){
+    const cs = getComputedStyle(c);
+    if(cs.display === 'none' || cs.position === 'fixed' || cs.position === 'absolute') continue;
+    h = Math.max(h, c.offsetTop + c.offsetHeight);
+  }
+  return Math.max(0, h - el.scrollTop - _ED_SHEET_STRIP);   // (el.scrollTop: si el panel se desplazó solo, p. ej. al enfocar un campo, ya hay contenido subido)
+}
+function _edSheetApply(el, kind, s){
+  el._edSheetY = s;
+  if(kind === 'dd'){
+    if(s > 0){
+      el.style.transform = 'translateY(' + (-s) + 'px)';
+      // lo que queda por encima del borde inferior de la cabecera se recorta (pasa «bajo» ella); los -24 px laterales/inferior dejan la sombra
+      const c = Math.max(0, _edSheetHeaderBottom() - (_edSheetBaseTop(el) - s));
+      el.style.clipPath = c > 0 ? 'inset(' + c.toFixed(1) + 'px -24px -24px -24px)' : '';
+    } else { el.style.transform = ''; el.style.clipPath = ''; }
+    el._edSheetTop = el.style.top;   // para detectar que se reabrió en otro sitio (ver _edSheetDown)
+  } else if(s > 0){
+    const v = s + 'px';
+    if(el.style.getPropertyValue('--cx-sheet-y') !== v) el.style.setProperty('--cx-sheet-y', v);   // (solo si cambia: el observador del panel vigila su style y no debe realimentarse)
+    if(!el.classList.contains('cx-sheet-up')) el.classList.add('cx-sheet-up');
+  } else {
+    if(el.style.getPropertyValue('--cx-sheet-y')) el.style.removeProperty('--cx-sheet-y');
+    if(el.classList.contains('cx-sheet-up')) el.classList.remove('cx-sheet-up');
+  }
+}
+function _edSheetKind(el){ return el.classList.contains('ed-dropdown') ? 'dd' : 'panel'; }
+function _edSheetClamp(el){   // tras cambiar el contenido/la pantalla: nunca más arriba de lo que permite la franja visible
+  const y = el._edSheetY || 0; if(!y) return;
+  const k = _edSheetKind(el), m = _edSheetMax(el, k);
+  _edSheetApply(el, k, Math.min(y, m));
+}
+// Un panel vuelve a 0 si se cierra, se pliega (▲), se oculta (OCULTAR), pasa a otro modo o es la biblioteca.
+function _edSheetPanelSync(p){
+  if(!p || !p.isConnected) return;
+  const mode = p.dataset.mode || '';
+  const ok = p.classList.contains('open') && !p.classList.contains('panel-collapsed') && p.style.visibility !== 'hidden' && mode !== 'biblioteca';
+  if(!ok || p._edSheetMode !== mode){ p._edSheetMode = mode; if(p._edSheetY) _edSheetApply(p, 'panel', 0); return; }
+  _edSheetClamp(p);
+}
+function _edSheetClosePopups(){   // lo que cuelga del panel (lista de fuentes, paletas…) se queda donde estaba: se cierra al empezar a moverlo
+  try { edCloseMenus(); } catch(_) {}
+  try { if(typeof _edbCloseAllPopovers === 'function') _edbCloseAllPopovers(); } catch(_) {}
+}
+function _edSheetDown(e){
+  _edSheetDrag = null; _edSheetClickEl = null;   // un gesto nuevo: el click que llegue es suyo, no el de un arrastre anterior
+  if(e.pointerType === 'mouse' || e.isPrimary === false) return;
+  const T = _edSheetTarget(e.target); if(!T) return;
+  if(e.target.closest(_ED_SHEET_NODRAG)) return;
+  const el = T.el;
+  if(T.kind === 'dd' && el._edSheetTop !== undefined && el._edSheetTop !== el.style.top) _edSheetApply(el, 'dd', 0);   // se reabrió en otro sitio
+  _edSheetDrag = { el, kind: T.kind, id: e.pointerId, x0: e.clientX, y0: e.clientY, s0: el._edSheetY || 0, on: false, max: 0 };
+}
+function _edSheetMove(e){
+  const d = _edSheetDrag; if(!d || e.pointerId !== d.id) return;
+  const dx = e.clientX - d.x0, dy = e.clientY - d.y0;
+  if(!d.on){
+    if(Math.abs(dx) < _ED_SHEET_SLOP && Math.abs(dy) < _ED_SHEET_SLOP) return;          // todavía es un toque: no se hace nada
+    if(Math.abs(dy) < Math.abs(dx)){ _edSheetDrag = null; return; }                      // hacia un lado: no es de esto
+    d.max = _edSheetMax(d.el, d.kind);
+    if(d.max <= 0){ _edSheetDrag = null; return; }                                       // nada que desplazar: todo sigue como siempre
+    d.on = true; d.y0 = e.clientY; d.s0 = d.el._edSheetY || 0;                           // arranca desde aquí: sin salto de los píxeles del umbral
+    try { d.el.setPointerCapture(d.id); } catch(_) {}                                   // la opción tocada ya no recibe pointerup ni click
+    if(d.kind === 'panel') _edSheetClosePopups();
+  }
+  _edSheetApply(d.el, d.kind, Math.max(0, Math.min(d.max, d.s0 - (e.clientY - d.y0))));
+}
+// Mientras se arrastra, se cancela el touchmove: así el navegador NO inicia su propio gesto de desplazamiento (que aquí no tiene nada que desplazar)
+// y no «lanza» el dedo al soltarlo. Sin esto Chrome descarta el primer toque de los ~0,5 s siguientes a un arrastre rápido (supresión de toque tras
+// «fling»; reproducido en una página mínima, ver pruebas-v43-07/repro_chrome/). Va ligado a cada submenú/panel (no a document) para no volver «bloqueante»
+// el desplazamiento del resto de la app.
+function _edSheetTouchMove(e){ if(_edSheetDrag && _edSheetDrag.on && e.cancelable) e.preventDefault(); }
+function _edSheetBind(el){
+  if(!el || el._edSheetBound) return;
+  el._edSheetBound = true;
+  el.addEventListener('touchmove', _edSheetTouchMove, { passive: false });
+}
+function _edSheetUp(e){
+  const d = _edSheetDrag; if(!d || e.pointerId !== d.id) return;
+  _edSheetDrag = null;
+  if(!d.on) return;
+  try { d.el.releasePointerCapture(d.id); } catch(_) {}
+  if(e.type === 'pointerup'){ _edSheetClickEl = d.el; _edSheetClickUntil = performance.now() + 600; }
+}
+function _edSheetClick(e){   // en CAPTURA: el click que remata un arrastre no elige la opción; y tras cualquier click el desplegable puede haber cambiado de alto
+  const blk = _edSheetClickEl; _edSheetClickEl = null;
+  if(blk && performance.now() < _edSheetClickUntil && blk.contains(e.target)){ e.stopImmediatePropagation(); e.preventDefault(); return; }
+  const dd = e.target && e.target.closest ? e.target.closest('.ed-dropdown.open') : null;
+  if(dd && dd._edSheetY) requestAnimationFrame(() => _edSheetClamp(dd));
+}
+function _edSheetOnResize(){
+  ['edOptionsPanel', 'gcpPropsPanel'].forEach(id => _edSheetPanelSync(document.getElementById(id)));
+  document.querySelectorAll('.ed-dropdown.open').forEach(dd => { if(dd._edSheetY) _edSheetClamp(dd); });
+}
+function _edSheetInit(){   // al abrir el editor (los listeners van en window._edListeners, que se retiran al salir)
+  _edSheetDone();
+  if(typeof MutationObserver === 'undefined') return;
+  const obs = [];
+  ['edOptionsPanel', 'gcpPropsPanel'].forEach(id => {
+    const p = document.getElementById(id); if(!p) return;
+    _edSheetBind(p);
+    let raf = 0;
+    const sync = () => { if(raf) return; raf = requestAnimationFrame(() => { raf = 0; _edSheetPanelSync(p); }); };
+    const mo = new MutationObserver(sync);
+    mo.observe(p, { attributes: true, attributeFilter: ['class', 'data-mode', 'style'], childList: true });
+    obs.push(mo);
+    if(typeof ResizeObserver !== 'undefined'){ const ro = new ResizeObserver(sync); ro.observe(p); obs.push(ro); }
+  });
+  window._edSheetObs = obs;
+}
+function _edSheetDone(){
+  if(window._edSheetObs){ window._edSheetObs.forEach(o => { try { o.disconnect(); } catch(_) {} }); window._edSheetObs = null; }
+  _edSheetDrag = null; _edSheetClickEl = null;
 }
 
 function edToggleMenu(id){
@@ -43414,6 +43607,7 @@ function EditorView_destroy(){
     window._edListeners.forEach(([el,evt,fn,opts])=>el.removeEventListener(evt,fn,opts));
     window._edListeners = null;
   }
+  _edSheetDone(); // v43.07: observadores de los paneles desplazables
   if(window._edCurObs){ window._edCurObs.disconnect(); window._edCurObs = null; } // v42.14: acoplamiento cursor nativo ⇔ círculo
   if(window._edClsObs){ window._edClsObs.disconnect(); window._edClsObs = null; }
   if(window._edWheelFn){
@@ -44152,8 +44346,17 @@ function EditorView_init(){
     [document, 'pointerover',  _edBrushCursorTrack, {capture:true, passive:true}],
     [document, 'pointerup',    _edGhostUpSweep,     {capture:true, passive:true}],
     [document, 'pointercancel',_edGhostUpSweep,     {capture:true, passive:true}],
+    // v43.07 — submenús y paneles desplazables hacia arriba bajo la cabecera (ver «SUBMENÚS Y PANELES DESPLAZABLES HACIA ARRIBA»). En CAPTURA para
+    // que ningún stopPropagation de un control lo impida; no llaman a preventDefault (un toque sigue siendo un toque).
+    [document, 'pointerdown',  _edSheetDown,        {capture:true, passive:true}],
+    [document, 'pointermove',  _edSheetMove,        {capture:true, passive:true}],
+    [document, 'pointerup',    _edSheetUp,          {capture:true, passive:true}],
+    [document, 'pointercancel',_edSheetUp,          {capture:true, passive:true}],
+    [document, 'click',        _edSheetClick,       {capture:true}],
+    [window,   'resize',       _edSheetOnResize,    {passive:true}],
   ];
   window._edListeners.forEach(([el, evt, fn, opts]) => el.addEventListener(evt, fn, opts));
+  _edSheetInit();
   _edBrushCursorInit(); // v42.14: cursor nativo oculto ⇔ círculo propio visible
   // Ocultar cursor circular al salir del canvas (PC)
   if(edCanvas){

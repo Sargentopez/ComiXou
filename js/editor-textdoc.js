@@ -1973,6 +1973,36 @@ function _tdSanitizePastedHTML(html){
   }catch(_e){ return html; }
 }
 
+// v43.07 — ELEGIR AL SOLTAR, no al pulsar (opciones de los desplegables del editor de textos).
+// Hasta v43.06 estas opciones actuaban en "pointerdown": un arrastre que EMPEZABA sobre una
+// opción (para subir el submenú y dejarlo bajo la cabecera, ver "SUBMENÚS Y PANELES
+// DESPLAZABLES" en editor.js) la elegía y cerraba el menú antes de poder saber si era un toque
+// o un arrastre. Patrón estándar de toque (Android: View.performClick() se dispara en ACTION_UP
+// si el dedo no se ha movido más del touch slop, 8 dp): "pointerdown" sigue haciendo
+// preventDefault() — eso es lo que mantiene el foco y la selección dentro de Trix, ver el
+// comentario CRÍTICO de _tdWireFontControls — pero la ACCIÓN espera al "pointerup", y solo si el
+// dedo no se ha movido más de 8 px. Si el gesto pasa a ser un arrastre del submenú, el controlador
+// de editor.js captura el puntero y este "pointerup" ya no llega a la opción (además se anula en
+// pointercancel / lostpointercapture / pointerleave).
+function _tdOnTap(el, fn){
+  if(!el) return;
+  let down = null;
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    down = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  });
+  el.addEventListener('pointerup', e => {
+    const d = down; down = null;
+    if(!d || d.id !== e.pointerId) return;
+    if(Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) return;
+    fn(e);
+  });
+  const cancel = () => { down = null; };
+  el.addEventListener('pointercancel', cancel);
+  el.addEventListener('lostpointercapture', cancel);
+  el.addEventListener('pointerleave', cancel);
+}
+
 // Tamaño y tipo de letra de la selección: atributos de texto personalizados de
 // Trix (con valor, no solo on/off — ver _tdRegisterCustomTrixAttributes), con
 // controles propios fuera de <trix-toolbar> porque Trix no genera selects.
@@ -2052,9 +2082,10 @@ function _tdWireFontControls(){
   // absoluto (bug reportado: "las alineaciones no se aplican"). Usando
   // "pointerdown" + preventDefault(), igual que el propio Trix, el
   // navegador nunca llega a mover el foco fuera del editor.
+  // (v43.07: el preventDefault sigue en "pointerdown", pero la ACCIÓN espera al
+  // "pointerup" — ver _tdOnTap — para poder distinguir un toque de un arrastre.)
   document.querySelectorAll('#dd-tdFontFamily .ed-dropdown-item[data-value]').forEach(btn => {
-    btn.addEventListener('pointerdown', e => {
-      e.preventDefault();
+    _tdOnTap(btn, () => {
       const _appliedToWhole = _tdApplyScoped(() => {
         try{ editorEl.editor?.activateAttribute('fontFamily', btn.dataset.value); }catch(_e){}
       });
@@ -2080,8 +2111,7 @@ function _tdWireFontControls(){
   // el foco lleva rato fuera del editor. Se guarda el rango ahora (todavía
   // válido) y se restaura justo antes de aplicar el atributo, igual que hace
   // _tdApplyScoped consigo mismo pero salvando el hueco asíncrono de en medio.
-  document.getElementById('tdFontSearchBtn')?.addEventListener('pointerdown', e => {
-    e.preventDefault();
+  _tdOnTap(document.getElementById('tdFontSearchBtn'), () => {
     freeze();
     const _savedRange = editorEl.editor?.getSelectedRange();
     // v41.91 — muestra del buscador = el texto al que se aplicaría la fuente,
@@ -2116,8 +2146,7 @@ function _tdWireFontControls(){
     );
   });
   document.querySelectorAll('#dd-tdFontSize .ed-dropdown-item').forEach(btn => {
-    btn.addEventListener('pointerdown', e => {
-      e.preventDefault();
+    _tdOnTap(btn, () => {
       const _appliedToWhole = _tdApplyScoped(() => {
         try{ editorEl.editor?.activateAttribute('fontSize', btn.dataset.value); }catch(_e){}
       });
@@ -2136,8 +2165,7 @@ function _tdWireFontControls(){
   // la variable global única _tdLineHeightMult de antes. "Normal" es la
   // ausencia de ambas, igual que "A la izquierda" en alineación.
   document.querySelectorAll('#dd-tdLineHeight .ed-dropdown-item').forEach(btn => {
-    btn.addEventListener('pointerdown', e => {
-      e.preventDefault();
+    _tdOnTap(btn, () => {
       const value = btn.dataset.value; // lineCompact | lineNormal | lineAmplio
       _tdApplyScoped(() => {
         const editor = editorEl.editor;
@@ -2174,8 +2202,7 @@ function _tdWireFontControls(){
   // no solo los de alineación). "A la izquierda" es quitar las otras tres
   // sin poner nada — es como se comporta el texto sin marcar ninguna.
   document.querySelectorAll('#dd-tdAlign .ed-dropdown-item').forEach(btn => {
-    btn.addEventListener('pointerdown', e => {
-      e.preventDefault();
+    _tdOnTap(btn, () => {
       const value = btn.dataset.value; // alignLeft | alignCenter | alignRight | alignJustify
       _tdApplyScoped(() => {
         const editor = editorEl.editor;
@@ -2263,8 +2290,7 @@ function _tdWireParrafoControls(){
   // alineación — con "click" el editor ya habría perdido el foco/la
   // selección real para cuando llega el evento.
   document.querySelectorAll('#dd-tdParrafo .ed-dropdown-item').forEach(item => {
-    item.addEventListener('pointerdown', e => {
-      e.preventDefault();
+    _tdOnTap(item, () => {
       const attr = item.dataset.value; // quote | bullet | number
       try{
         const editor = editorEl.editor;

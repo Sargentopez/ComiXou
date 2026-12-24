@@ -500,6 +500,22 @@ body.editor-page #appView {
 }
 .ed-dropdown-item:hover > .ed-subdropdown { display: block; }
 
+/* v43.07 — submenús y paneles que se desplazan con el dedo hacia arriba, bajo la cabecera (ver «SUBMENÚS Y PANELES DESPLAZABLES HACIA ARRIBA» en
+   editor.js). touch-action: pan-x → el navegador deja de quedarse con los gestos VERTICALES (si no, mandaría un pointercancel al primer movimiento
+   y el controlador no podría distinguir un toque de un arrastre); los horizontales siguen siendo suyos. Lo que se desplaza solo por dentro (lista
+   de fuentes, filas de miniaturas) conserva su desplazamiento: un contenedor con scroll propio no hereda esta restricción. Los deslizadores
+   (range) se quedan con todos sus gestos, como siempre. La biblioteca no entra (tiene su propio desplazamiento y arrastre de miniaturas). */
+.ed-dropdown,
+#edOptionsPanel.open:not([data-mode="biblioteca"]),
+#gcpPropsPanel.open { touch-action: pan-x; }
+.ed-dropdown input[type="range"],
+#edOptionsPanel input[type="range"],
+#gcpPropsPanel input[type="range"] { touch-action: none; }
+/* Paneles: lo que sube es el CONTENIDO (hijos directos), no el panel — su hueco en el diseño no cambia, así que el lienzo y la cámara tampoco.
+   La clase solo está puesta mientras hay desplazamiento (un transform, aunque sea 0, haría de bloque contenedor de lo que tenga en fixed). */
+#edOptionsPanel.cx-sheet-up > *,
+#gcpPropsPanel.cx-sheet-up > * { transform: translateY(calc(var(--cx-sheet-y, 0px) * -1)); }
+
 /* ── Submenú inline para exportar (se despliega hacia abajo dentro del dropdown) ── */
 .ed-dropdown-submenu { position: relative; }
 .ed-submenu {
