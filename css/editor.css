@@ -511,10 +511,8 @@ body.editor-page #appView {
 .ed-dropdown input[type="range"],
 #edOptionsPanel input[type="range"],
 #gcpPropsPanel input[type="range"] { touch-action: none; }
-/* Paneles: lo que sube es el CONTENIDO (hijos directos), no el panel — su hueco en el diseño no cambia, así que el lienzo y la cámara tampoco.
-   La clase solo está puesta mientras hay desplazamiento (un transform, aunque sea 0, haría de bloque contenedor de lo que tenga en fixed). */
-#edOptionsPanel.cx-sheet-up > *,
-#gcpPropsPanel.cx-sheet-up > * { transform: translateY(calc(var(--cx-sheet-y, 0px) * -1)); }
+/* v43.08 — los paneles suben ENTEROS con su `top` (lo pone el controlador de hojas en editor.js, sin transform: así lo que cuelgue del panel en
+   position:fixed —p. ej. #op-offset-pop— sigue colocándose respecto a la pantalla y no respecto al panel). Aquí no hace falta regla. */
 
 /* ── Submenú inline para exportar (se despliega hacia abajo dentro del dropdown) ── */
 .ed-dropdown-submenu { position: relative; }

@@ -7500,7 +7500,21 @@ function edFitCanvas(resetCamera){
   const menuH = (!edMinimized && menu)    ? menu.getBoundingClientRect().height    : 0;
   // Si el panel está colapsado (panel-collapsed), su altura efectiva es 0 aunque tenga 'open'
   const _optsCollapsed = opts && opts.classList.contains('panel-collapsed');
-  const optsH = (opts && opts.classList.contains('open') && !_optsCollapsed && opts.style.visibility !== 'hidden') ? opts.getBoundingClientRect().height : 0;
+  // v43.08 — el panel puede estar SUBIDO bajo la cabecera (ver «SUBMENÚS Y PANELES DESPLAZABLES HACIA ARRIBA» en el controlador de hojas, más abajo):
+  // lo que sube deja de ocupar sitio y ese hueco es lienzo. _sheetY (px) lo valida primero (si el panel ya no está abierto/visible/en el
+  // mismo modo vuelve a 0). Un ajuste PROVOCADO POR ese desplazamiento (_sheetFit) no vuelve a medir el panel: reutiliza la altura con la que
+  // se midió el lienzo la última vez (_edPrevOptsFull), así un panel que solo SOLAPABA el lienzo (se midió con la animación de apertura a
+  // medias) sigue solapándolo y lo único que hace es destaparlo, y uno que ya estaba pegado a él lo sigue por arriba.
+  const _sheetFit = !!window._edSheetFitting;
+  if(opts) _edSheetPanelValidate(opts);
+  const _sheetY = (opts && opts._edSheetY) ? opts._edSheetY : 0;
+  const _optsMeasured = (opts && opts.classList.contains('open') && !_optsCollapsed && opts.style.visibility !== 'hidden') ? opts.getBoundingClientRect().height : 0;
+  const _optsFull = (_sheetFit && window._edPrevOptsFull !== undefined) ? window._edPrevOptsFull : _optsMeasured;
+  const optsH = Math.max(0, _optsFull - _sheetY);
+  if(_sheetFit && optsH === window._edPrevOptsH){   // el lienzo no depende de este desplazamiento: solo se mueve el panel
+    if(opts) opts.style.top = (topH + menuH - _sheetY) + 'px';
+    return;
+  }
   // v40.94 — cuánto ha cambiado optsH desde la última vez (para separarlo
   // más abajo de otros cambios de altura, p.ej. minimizar la cabecera — ver
   // ahí). window._edPrevOptsH persiste entre llamadas, igual que _edWinW/
@@ -7508,6 +7522,7 @@ function edFitCanvas(resetCamera){
   // previo, se trata como "sin cambio" (igual criterio que _windowItselfResized).
   const _deltaOpts = (window._edPrevOptsH !== undefined) ? (optsH - window._edPrevOptsH) : 0;
   window._edPrevOptsH = optsH;
+  window._edPrevOptsFull = _optsFull;
   // v40.94 — rectificación de Alberto: en PC/tablet el paneo de más abajo
   // (por el panel de propiedades) solo debe ocurrir la PRIMERA vez, al
   // empezar de verdad a editar (panel cerrado del todo → abierto).
@@ -7521,7 +7536,7 @@ function edFitCanvas(resetCamera){
   const _panelJustStarted = (window._edPrevPanelTrulyOpen === false) && _panelTrulyOpen === true;
   window._edPrevPanelTrulyOpen = _panelTrulyOpen;
   if(menu && !edMinimized) menu.style.top = topH + 'px';
-  if(opts) opts.style.top = (topH + menuH) + 'px';
+  if(opts) opts.style.top = (topH + menuH - _sheetY) + 'px';   // v43.08: subido _sheetY px bajo la cabecera (0 salvo que el usuario lo haya desplazado)
   const totalBarsH = topH + menuH + optsH;
 
   const availW = window.innerWidth;
@@ -7589,8 +7604,13 @@ function edFitCanvas(resetCamera){
         //     (comportamiento EXISTENTE de ancla de borde), de modo que la
         //     cámara "queda como esté" — incluyendo cualquier zoom/pan
         //     manual que el usuario haya hecho mientras tanto.
+        //
+        // v43.08 — subir o bajar el panel con el dedo (_sheetFit) es otra cosa: Alberto, «el desplazamiento de los paneles no [debe afectar]
+        // al canvas, debe mantenerse siempre como esté» y «el objeto de que los menús se suban es que quede disponible el canvas que estaba
+        // cubierto». El lienzo crece/mengua por arriba lo mismo que se mueve el panel y el dibujo NO se mueve: se compensa del todo en
+        // cualquier dispositivo (así el trozo de lienzo que se destapa es el que ya había «debajo» del panel).
         const _skipOptsCompensation = (edGetDeviceClass() === 'phone') ? true : _panelJustStarted;
-        const _deltaOptsToSkip = _skipOptsCompensation ? _deltaOpts : 0;
+        const _deltaOptsToSkip = (_skipOptsCompensation && !_sheetFit) ? _deltaOpts : 0;
         _savedCam.y -= (_prevH - newH) - _deltaOptsToSkip;
       }
     }
@@ -25932,21 +25952,30 @@ function _edPositionDropdown(dd, btnRect) {
      horizontal se abandona (lo resuelve el control o el navegador) y si no hay nada que desplazar tampoco se interviene.
    · touch-action: pan-x en los submenús y paneles (css/editor.css): así el navegador no se queda con los gestos verticales (si no, mandaría
      un pointercancel al primer movimiento) y los horizontales siguen siendo suyos. Lo que ya se desplaza solo (la lista de fuentes, las
-     filas de miniaturas…) conserva su desplazamiento nativo: el controlador solo actúa sobre lo demás. Los campos de texto, selectores y
+     filas de miniaturas…) conserva su desplazamiento nativo mientras pueda avanzar hacia donde va el dedo (_edSheetInnerScrolls; en su tope el gesto
+     pasa al submenú/panel, como el encadenado nativo): el controlador solo actúa sobre lo demás. Los campos de texto, selectores y
      deslizadores no inician arrastre (_ED_SHEET_NODRAG).
    · SUBMENÚS (.ed-dropdown, también los de animaciones y textos): se mueven enteros (transform) y lo que queda por encima de la cabecera
      se recorta (clip-path), de modo que pasa BAJO ella sin tocar z-index (los hay en tres editores con cabeceras distintas) y los toques
      en esa zona llegan a la cabecera. Siempre queda a la vista una franja de _ED_SHEET_STRIP px (el último trozo) para volver a agarrarlo.
      Si se abrió por encima de la cabecera porque así cabe entero (ver _edPositionDropdown) no se desplaza: no hace falta.
-   · PANELES (#edOptionsPanel: dibujo a mano, vectorial, propiedades…; #gcpPropsPanel): sube su CONTENIDO bajo el borde superior del panel
-     (que está pegado a la cabecera), NO el panel. Así su hueco en el diseño no cambia ni un píxel: edFitCanvas sigue midiendo la misma
-     altura, el lienzo y la cámara no se mueven, y el cálculo del espacio libre al escribir (que lee el borde inferior del panel) tampoco.
-     Se desplazan con una variable CSS (--cx-sheet-y) y una clase (cx-sheet-up) en el panel; la regla de css/editor.css traslada sus hijos
-     directos, así que sobrevive a que el panel se vuelva a pintar entero (innerHTML) sin tocar los 35 sitios que lo hacen. El desplazamiento
-     se vuelve a 0 al cerrarse, plegarse (▲), ocultarse (OCULTAR) o cambiar de modo, y se recorta si el contenido se acorta. La biblioteca
+   · PANELES (#edOptionsPanel: dibujo a mano, vectorial, propiedades…; #gcpPropsPanel) — REHECHO en v43.08. La v43.07 subía solo el CONTENIDO
+     dentro de la caja del panel, que seguía tapando el lienzo con un fondo vacío (Alberto: «el objeto de que los menús se suban es para que
+     quede disponible el canvas que estaba cubierto por el panel… ahora queda tapado por un fondo inutilizable»). Ahora sube el PANEL ENTERO
+     (su `top` baja de la cabecera −s px: lo que pasa por encima queda tapado por la cabecera, que tiene mayor z-index; el panel del editor de
+     animaciones, que está por ENCIMA de su cabecera, recorta con clip-path lo que sube) y el hueco que deja es lienzo:
+       – si el lienzo estaba pegado al panel (edFitCanvas lo midió ya abierto), el lienzo crece por arriba esos s px: el desplazamiento llama a
+         edFitCanvas con window._edSheetFitting, que sigue midiendo el panel con la altura de la última vez (_edPrevOptsFull) menos s y compensa
+         la cámara del todo en cualquier dispositivo → el dibujo no se mueve ni un píxel ni cambia el zoom, solo se ve más lienzo por encima;
+       – si el panel solo lo SOLAPABA (el primer ajuste se hace con la animación de apertura a medias y mide ~0), el lienzo ya ocupaba ese
+         sitio: basta con destaparlo, no se redimensiona nada. #gcpPropsPanel es siempre así (no entra en edFitCanvas).
+     Nunca sube más de lo que deja a la vista _ED_SHEET_STRIP px de contenido (+ el relleno del panel) para poder volver a agarrarlo. El
+     desplazamiento (el._edSheetY, en px enteros: así los ajustes sucesivos no acumulan redondeos) vuelve a 0 al cerrarse, plegarse (▲),
+     ocultarse (OCULTAR) o cambiar de modo —edFitCanvas lo valida al medir—, y se recorta si el panel se acorta. Al ser el `top` del panel, lo
+     que lee el borde inferior del panel (el espacio libre al escribir, _edFollowTextCursor…) ve el hueco real sin tocar nada. La biblioteca
      queda como estaba (tiene su propio desplazamiento y el arrastre de miniaturas).
    · Solo dedo y lápiz (el ratón en PC no lo necesita y arrastrar con él es otra cosa).
-   No se toca el historial de deshacer/rehacer, ni el lienzo, ni la cámara. */
+   No se toca el historial de deshacer/rehacer. */
 const _ED_SHEET_SLOP  = 8;    // px CSS: por debajo es un toque, por encima un arrastre (umbral táctil de Android, 8 dp)
 const _ED_SHEET_STRIP = 44;   // px que SIEMPRE quedan a la vista bajo la cabecera (tamaño mínimo de un objetivo táctil)
 const _ED_SHEET_NODRAG = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]), textarea, select, canvas, [contenteditable=""], [contenteditable="true"], .cx-no-sheet-drag';
@@ -25982,17 +26011,53 @@ function _edSheetMax(el, kind){
     if(_edSheetBaseTop(el) < _edSheetHeaderBottom() - 1) return 0;   // abierto por encima de la cabecera (así cabía entero): no se mueve
     return Math.max(0, el.offsetHeight - _ED_SHEET_STRIP);
   }
-  let h = 0;   // panel: lo que mide su contenido (offsetTop/offsetHeight no cuentan transformaciones, así que no depende del desplazamiento actual)
-  for(const c of el.children){
-    const cs = getComputedStyle(c);
-    if(cs.display === 'none' || cs.position === 'fixed' || cs.position === 'absolute') continue;
-    h = Math.max(h, c.offsetTop + c.offsetHeight);
+  // panel: sube la caja entera; queda a la vista su último trozo (_ED_SHEET_STRIP px de contenido + el relleno y el borde inferiores).
+  // offsetHeight no depende de dónde esté (ni de transformaciones), así que el tope es el mismo con el panel arriba o abajo.
+  const cs = getComputedStyle(el);
+  const marco = (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  return Math.max(0, Math.floor(el.offsetHeight - _ED_SHEET_STRIP - marco));
+}
+// ── Paneles (v43.08): la caja entera sube bajo la cabecera ──────────────────────────────────────────────────────────────────────────────────
+function _edPanelBaseTop(){   // dónde empieza #edOptionsPanel sin desplazar: justo bajo la cabecera (la misma cuenta que hace edFitCanvas)
+  const tb = $('edTopbar'), mn = $('edMenuBar');
+  return ((!edMinimized && tb) ? tb.getBoundingClientRect().height : 0) + ((!edMinimized && mn) ? mn.getBoundingClientRect().height : 0);
+}
+function _edSheetPanelPlace(p){   // pone el panel donde toca según su desplazamiento (p._edSheetY, en px enteros)
+  const s = p._edSheetY || 0;
+  if(p.id === 'edOptionsPanel'){ p.style.top = (_edPanelBaseTop() - s) + 'px'; return; }   // su cabecera tiene más z-index: lo que sube pasa por debajo
+  // #gcpPropsPanel (z-index 515) está POR ENCIMA de su cabecera (510): lo que sube por encima de ella se recorta para que pase «bajo» ella y los toques lleguen a la cabecera
+  if(s > 0){
+    if(p._edSheetBase === undefined) p._edSheetBase = parseFloat(getComputedStyle(p).top) || 0;   // su top de la hoja de estilos (92 px), mientras no hay uno en línea
+    p.style.top = (p._edSheetBase - s) + 'px';
+    p.style.clipPath = 'inset(' + s + 'px -9999px -9999px -9999px)';   // (los demás lados se dejan sin recortar: lo que cuelgue del panel no se corta)
+  } else {
+    if(p.style.top) p.style.top = '';
+    if(p.style.clipPath) p.style.clipPath = '';
+    p._edSheetBase = undefined;
   }
-  return Math.max(0, h - el.scrollTop - _ED_SHEET_STRIP);   // (el.scrollTop: si el panel se desplazó solo, p. ej. al enfocar un campo, ya hay contenido subido)
+}
+// ¿Sigue valiendo el desplazamiento del panel? No si se cierra, se pliega (▲), se oculta (OCULTAR), pasa a otro modo o es la biblioteca.
+function _edSheetPanelOk(p){
+  const mode = p.dataset.mode || '';
+  return p.classList.contains('open') && !p.classList.contains('panel-collapsed') && p.style.visibility !== 'hidden' && mode !== 'biblioteca' && p._edSheetMode === mode;
+}
+// Desde edFitCanvas, antes de medir: deja en p._edSheetY lo que vale ahora (0 si ya no procede; acotado a lo que cabe) y lo devuelve.
+// Solo recoloca el panel: el ajuste del lienzo lo hace quien llama.
+function _edSheetPanelValidate(p){
+  const s = p._edSheetY || 0; if(!s) return 0;
+  const v = _edSheetPanelOk(p) ? Math.min(s, _edSheetMax(p, 'panel')) : 0;
+  if(v !== s){ p._edSheetY = v; _edSheetPanelPlace(p); }
+  return v;
+}
+// El hueco que ocupa el panel ha cambiado por el desplazamiento: el lienzo lo sigue por arriba y la cámara se compensa (ver edFitCanvas).
+function _edSheetFit(){
+  if(window._edSheetFitting) return;
+  window._edSheetFitting = true;
+  try { edFitCanvas(); } finally { window._edSheetFitting = false; }
 }
 function _edSheetApply(el, kind, s){
-  el._edSheetY = s;
   if(kind === 'dd'){
+    el._edSheetY = s;
     if(s > 0){
       el.style.transform = 'translateY(' + (-s) + 'px)';
       // lo que queda por encima del borde inferior de la cabecera se recorta (pasa «bajo» ella); los -24 px laterales/inferior dejan la sombra
@@ -26000,14 +26065,15 @@ function _edSheetApply(el, kind, s){
       el.style.clipPath = c > 0 ? 'inset(' + c.toFixed(1) + 'px -24px -24px -24px)' : '';
     } else { el.style.transform = ''; el.style.clipPath = ''; }
     el._edSheetTop = el.style.top;   // para detectar que se reabrió en otro sitio (ver _edSheetDown)
-  } else if(s > 0){
-    const v = s + 'px';
-    if(el.style.getPropertyValue('--cx-sheet-y') !== v) el.style.setProperty('--cx-sheet-y', v);   // (solo si cambia: el observador del panel vigila su style y no debe realimentarse)
-    if(!el.classList.contains('cx-sheet-up')) el.classList.add('cx-sheet-up');
-  } else {
-    if(el.style.getPropertyValue('--cx-sheet-y')) el.style.removeProperty('--cx-sheet-y');
-    if(el.classList.contains('cx-sheet-up')) el.classList.remove('cx-sheet-up');
+    return;
   }
+  s = Math.max(0, Math.round(s));   // px enteros: la altura del lienzo se redondea en cada ajuste y así no se acumula error en los sucesivos
+  const prev = el._edSheetY || 0;
+  if(s === prev) return;            // (el observador del panel vigila su style: sin cambio real no se toca nada y no se realimenta)
+  if(!prev) el._edSheetMode = el.dataset.mode || '';   // en qué modo se subió: si cambia, vuelve a 0
+  el._edSheetY = s;
+  _edSheetPanelPlace(el);
+  if(el.id === 'edOptionsPanel') _edSheetFit();
 }
 function _edSheetKind(el){ return el.classList.contains('ed-dropdown') ? 'dd' : 'panel'; }
 function _edSheetClamp(el){   // tras cambiar el contenido/la pantalla: nunca más arriba de lo que permite la franja visible
@@ -26015,17 +26081,37 @@ function _edSheetClamp(el){   // tras cambiar el contenido/la pantalla: nunca m�
   const k = _edSheetKind(el), m = _edSheetMax(el, k);
   _edSheetApply(el, k, Math.min(y, m));
 }
-// Un panel vuelve a 0 si se cierra, se pliega (▲), se oculta (OCULTAR), pasa a otro modo o es la biblioteca.
+// Un panel vuelve a 0 si deja de valer su desplazamiento (cerrado, plegado, oculto, otro modo, biblioteca) y se recorta si se acorta.
+// (edFitCanvas ya lo valida al medir; esto lo repasa cuando algo cambia sin pasar por él.)
 function _edSheetPanelSync(p){
   if(!p || !p.isConnected) return;
-  const mode = p.dataset.mode || '';
-  const ok = p.classList.contains('open') && !p.classList.contains('panel-collapsed') && p.style.visibility !== 'hidden' && mode !== 'biblioteca';
-  if(!ok || p._edSheetMode !== mode){ p._edSheetMode = mode; if(p._edSheetY) _edSheetApply(p, 'panel', 0); return; }
-  _edSheetClamp(p);
+  const s = p._edSheetY || 0; if(!s) return;
+  if(!_edSheetPanelOk(p)){
+    p._edSheetY = 0; _edSheetPanelPlace(p);
+    if(p.id === 'edOptionsPanel') edFitCanvas();   // ajuste normal: con el panel ya cerrado/plegado/en otro modo lo mide él
+    return;
+  }
+  const m = _edSheetMax(p, 'panel');
+  if(s > m) _edSheetApply(p, 'panel', m);
 }
 function _edSheetClosePopups(){   // lo que cuelga del panel (lista de fuentes, paletas…) se queda donde estaba: se cierra al empezar a moverlo
   try { edCloseMenus(); } catch(_) {}
   try { if(typeof _edbCloseAllPopovers === 'function') _edbCloseAllPopovers(); } catch(_) {}
+}
+// ¿Hay, entre lo tocado y el submenú/panel, una lista con desplazamiento vertical PROPIO (la de fuentes…) que todavía pueda desplazarse hacia donde va el dedo?
+// Entonces el gesto es suyo —desplazamiento nativo, como en cualquier página— y el controlador no interviene. Si la lista ya está en su tope en ese sentido,
+// el gesto sigue al submenú/panel (encadenado, igual que el desplazamiento nativo pasa al contenedor de fuera). Se mira UNA vez, al pasar el umbral.
+// (v43.08: la v43.07 movía el submenú aunque el dedo estuviese sobre una lista con desplazamiento propio —visto en vertical con la de fuentes—.)
+function _edSheetInnerScrolls(t, root, dy){
+  for(let n = t; n && n !== root; n = n.parentElement){
+    if(n.nodeType !== 1) continue;
+    const oy = getComputedStyle(n).overflowY;
+    if(oy !== 'auto' && oy !== 'scroll') continue;
+    const room = n.scrollHeight - n.clientHeight;
+    if(room < 12) continue;                                         // un par de píxeles de sobra (filas horizontales, bordes…) no es una lista
+    if(dy < 0 ? n.scrollTop < room - 1 : n.scrollTop > 0) return true;   // dedo hacia arriba → la lista avanza; hacia abajo → retrocede
+  }
+  return false;
 }
 function _edSheetDown(e){
   _edSheetDrag = null; _edSheetClickEl = null;   // un gesto nuevo: el click que llegue es suyo, no el de un arrastre anterior
@@ -26034,7 +26120,7 @@ function _edSheetDown(e){
   if(e.target.closest(_ED_SHEET_NODRAG)) return;
   const el = T.el;
   if(T.kind === 'dd' && el._edSheetTop !== undefined && el._edSheetTop !== el.style.top) _edSheetApply(el, 'dd', 0);   // se reabrió en otro sitio
-  _edSheetDrag = { el, kind: T.kind, id: e.pointerId, x0: e.clientX, y0: e.clientY, s0: el._edSheetY || 0, on: false, max: 0 };
+  _edSheetDrag = { el, kind: T.kind, id: e.pointerId, x0: e.clientX, y0: e.clientY, s0: el._edSheetY || 0, on: false, max: 0, t: e.target };
 }
 function _edSheetMove(e){
   const d = _edSheetDrag; if(!d || e.pointerId !== d.id) return;
@@ -26042,6 +26128,7 @@ function _edSheetMove(e){
   if(!d.on){
     if(Math.abs(dx) < _ED_SHEET_SLOP && Math.abs(dy) < _ED_SHEET_SLOP) return;          // todavía es un toque: no se hace nada
     if(Math.abs(dy) < Math.abs(dx)){ _edSheetDrag = null; return; }                      // hacia un lado: no es de esto
+    if(_edSheetInnerScrolls(d.t, d.el, dy)){ _edSheetDrag = null; return; }              // una lista con desplazamiento propio se desplaza ella sola
     d.max = _edSheetMax(d.el, d.kind);
     if(d.max <= 0){ _edSheetDrag = null; return; }                                       // nada que desplazar: todo sigue como siempre
     d.on = true; d.y0 = e.clientY; d.s0 = d.el._edSheetY || 0;                           // arranca desde aquí: sin salto de los píxeles del umbral
@@ -26096,6 +26183,10 @@ function _edSheetInit(){   // al abrir el editor (los listeners van en window._e
 function _edSheetDone(){
   if(window._edSheetObs){ window._edSheetObs.forEach(o => { try { o.disconnect(); } catch(_) {} }); window._edSheetObs = null; }
   _edSheetDrag = null; _edSheetClickEl = null;
+  ['edOptionsPanel', 'gcpPropsPanel'].forEach(id => {   // al salir del editor ningún panel se queda subido
+    const p = document.getElementById(id);
+    if(p && p._edSheetY){ p._edSheetY = 0; try { _edSheetPanelPlace(p); } catch(_) {} }
+  });
 }
 
 function edToggleMenu(id){
