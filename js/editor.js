@@ -1448,6 +1448,56 @@ function _edInDrawingSession(){
   return !!(document.getElementById('edShapeBar')?.classList.contains('visible') ||
             document.getElementById('edDrawBar')?.classList.contains('visible'));
 }
+// ── v43.09 — AISLAR EL DIBUJO EN EDICIÓN (botón abajo a la derecha) ────────────────────────────────────────────────
+// Petición de Alberto (2026-12-24): «Cuando se está creando un dibujo a mano o vectorial, sigue viéndose el contenido del
+// canvas y el rectángulo que marca el lienzo. Quiero que añadas un pequeño botón en el extremo inferior derecho durante las
+// ediciones. Este botón debe permitir que no se visualice ni el marco del lienzo ni el contenido del canvas cuando esté
+// activado». Es SOLO una opción de VISTA de la sesión de dibujo (la de _edInDrawingSession): mientras está activa, el pintado
+// de pantalla (_edRenderFrameInner, _edRenderOverlays y _edDrawOnionGhost) se salta el marco azul de la hoja, las capas que la
+// sesión atenúa al 50 % (todo lo que no es el dibujo en edición: imágenes, textos, bocadillos, otros trazos, formas…) y el
+// fantasma de las hojas contiguas; queda solo lo que se dibuja, sobre la zona de trabajo blanca. NO toca datos: ni capas, ni
+// su orden, ni el historial de deshacer, ni miniaturas, exportación o guardado (esos caminos pintan por su cuenta:
+// edRenderPage/_edRenderPageThumb no pasan por aquí). La cuadrícula, las reglas/guías y los controles de selección siguen
+// como estén: son ayudas que el usuario enciende o la propia interfaz de la edición.
+//  · Estado: window._edIsoOn. Se apaga al abrir el editor y al empezar y terminar cada sesión (_edIsoSync, que edRedraw llama
+//    ANTES de pintar, así ni el primer fotograma de una sesión nueva sale aislado por un resto de la anterior).
+//  · Con el cuentagotas activo el contenido se ve igual (_isDimmed devuelve false con _anyEditing apagado): hay que ver los
+//    colores reales de la hoja para poder elegirlos.
+//  · El botón (#edIsoBtn) solo se ve durante la sesión y no deja pasar sus toques al lienzo (edStopCanvasLeak): sin eso, el
+//    «toque fuera» de edOnStart apagaría la herramienta de dibujo y el toque podría empezar un trazo.
+window._edIsoOn = false;
+let _edIsoSeen = false;   // ¿había sesión de dibujo en la última comprobación? (para detectar su inicio y su final)
+function _edIsolated(){
+  return window._edIsoOn === true && !window._gcpActive && _edInDrawingSession();
+}
+function _edIsoSync(){
+  const on = !window._gcpActive && _edInDrawingSession();
+  if(on === _edIsoSeen) return;
+  _edIsoSeen = on;
+  window._edIsoOn = false;   // cada sesión empieza con la vista normal, y al terminar vuelve a ella
+  const b = document.getElementById('edIsoBtn');
+  if(!b) return;
+  b.classList.toggle('visible', on);
+  b.setAttribute('aria-pressed', 'false');
+}
+function _edIsoToggle(){
+  if(!_edIsoSeen) return;
+  window._edIsoOn = !window._edIsoOn;
+  const b = document.getElementById('edIsoBtn');
+  if(b) b.setAttribute('aria-pressed', window._edIsoOn ? 'true' : 'false');
+  // Las cachés estáticas del trazo y del arrastre se pintaron con la vista anterior (un segundo dedo puede pulsar el botón a mitad de un gesto)
+  _edDragStatic.valid = false; _edPaintStatic.valid = false;
+  edRedraw();
+}
+function _edIsoInit(){   // al abrir el editor (el botón es DOM nuevo en cada apertura)
+  window._edIsoOn = false; _edIsoSeen = false;
+  const b = document.getElementById('edIsoBtn');
+  if(!b || b.dataset.isoBound === '1') return;
+  b.dataset.isoBound = '1';
+  b.classList.remove('visible'); b.setAttribute('aria-pressed', 'false');
+  edStopCanvasLeak(b);
+  b.addEventListener('click', _edIsoToggle);
+}
 // Estado herramienta shape
 let _edShapeType  = 'rect';   // 'rect' | 'ellipse'
 let _edShapeStart = null;     // {x,y} inicio drag normalizado
@@ -6386,6 +6436,7 @@ const _ED_TICK_EXCLUDE_SELECTOR = [
   '#edProjectModal', '#_edExitCloudMetaDlg',
   'dialog.cx-link-dlg', // v42.81: aviso de un enlace en la vista previa (js/read-rules.js)
   '#_cxQuotaOv',        // v42.85: ventana «cuota de almacenamiento online superada» (js/quota.js): solo informa; pulsar sus botones no modifica ninguna hoja
+  '#edIsoBtn',          // v43.09: «Ocultar marco y contenido del lienzo» (_edIsolated): solo cambia la vista de la sesión de dibujo; pulsarlo no modifica ninguna hoja (contarlo daría un «¿Guardar cambios?» falso al salir)
 ].join(', ');
 // Listener global de "cualquier tap/click", con las excepciones de arriba.
 // No comprueba si el gesto se completó o se canceló: basta con haber
@@ -8650,6 +8701,8 @@ function _edRenderFrameInner(ctx, excludeLayerIdx = -1, drawTmpMode = 'inline') 
   // ¿Sesión de dibujo a mano o vectorial? UNA sola evaluación por fotograma: manda
   // tanto el color de la zona de trabajo como la sombra de la hoja (v40.47/v40.48).
   const _drawSession = _edInDrawingSession();
+  // v43.09 — vista aislada (botón #edIsoBtn, ver _edIsolated): en la sesión de dibujo no se pinta lo que la sesión atenúa.
+  const _isolate = _drawSession && window._edIsoOn === true && !window._gcpActive;
 
   // Reset transform → limpiar todo el viewport
   ctx.setTransform(1,0,0,1,0,0);
@@ -8879,6 +8932,7 @@ function _edRenderFrameInner(ctx, excludeLayerIdx = -1, drawTmpMode = 'inline') 
     if(_editingDraw && l.type==='pencil'     && _linkedPencil     && l===_linkedPencil)     return;
     if(_editingDraw && l.type==='watercolor' && _linkedWatercolor && l===_linkedWatercolor) return;
     if(l.hidden) return; // capa oculta por el usuario desde el panel de capas
+    if(_isolate && _isDimmed(l, i)) return; // v43.09: vista aislada — lo atenuado de la sesión no se pinta
     _paintNonTextLayer(l, _isDimmed(l, i) ? 0.5 : 1);
   });
   // Textos/bocadillos: aplicar dimming individual por capa (siempre encima de todo, salvo del
@@ -8888,6 +8942,7 @@ function _edRenderFrameInner(ctx, excludeLayerIdx = -1, drawTmpMode = 'inline') 
     const i = edLayers.indexOf(l);
     if(i === excludeLayerIdx) return; // capa excluida (drag)
     if(_liftSet && _liftSet.has(l)) return; // v41.49: el objeto en edición se pinta al final
+    if(_isolate && _isDimmed(l, i)) return; // v43.09: vista aislada (ver arriba)
     const dimFactor = _isDimmed(l, i) ? 0.5 : 1;
     ctx.globalAlpha = _textGroupAlpha * dimFactor;
     l.draw(ctx, edCanvas);
@@ -9030,7 +9085,8 @@ function _edRenderOverlays() {
   if (edGridVisible && !(window._gcpActive && _gcpGridOnTop())) _edDrawGrid(edCtx);
   // ── Borde azul del lienzo: siempre encima, 1px en coords workspace ──
   // (v41.67: misma función que usa el editor de animaciones — ver _edDrawCanvasBorder)
-  _edDrawCanvasBorder(edCtx);
+  // v43.09: con la vista aislada del botón #edIsoBtn (ver _edIsolated) no se pinta el marco de la hoja.
+  if (!_edIsolated()) _edDrawCanvasBorder(edCtx);
   // Overlay de recorte: contorno del polígono + zona exterior oscurecida
   if (_edCropMode && _edCropLayer) _edCropDrawOverlay();
   // ── Overlay trayectoria de animación ──────────────────────────────────────
@@ -9082,6 +9138,7 @@ function edRedraw(){
   if (_edInlineTextEditFor) _edInlineTextEditReposition(); // v40.14 — barato, no-op si no hay edición activa
   if(window._edRedrawOverride && window._gcpActive){ _gcpRedraw(); return; }
   if(!edCtx || !edCanvas)return;
+  _edIsoSync(); // v43.09: botón «aislar el dibujo»: visible solo en sesión, y la vista aislada se apaga al empezar/terminar una — ANTES de pintar
   _edVecWatchSel(); // v41.84: muestras de color vectoriales al día cuando cambia el objeto seleccionado
 
   // ── Fast path: canvas estático durante drag de capa cacheable ──────────
@@ -12564,6 +12621,7 @@ function _edDrawOnionGhost(ctx) {
     return;
   }
   if (window._edEyedropActive) return;
+  if (_edIsolated()) return; // v43.09: vista aislada del botón #edIsoBtn — sin el fantasma de las hojas contiguas
   _edOnionSkinEnsure();
   const P = _edOnionPrevCanvas, N = _edOnionNextCanvas;
   if (!P && !N) { o.ok = false; o.prev = o.next = null; return; } // aún se están (re)generando: no retener los lienzos viejos
@@ -44448,6 +44506,7 @@ function EditorView_init(){
   ];
   window._edListeners.forEach(([el, evt, fn, opts]) => el.addEventListener(evt, fn, opts));
   _edSheetInit();
+  _edIsoInit();   // v43.09: botón «aislar el dibujo» (abajo a la derecha, solo en sesión de dibujo)
   _edBrushCursorInit(); // v42.14: cursor nativo oculto ⇔ círculo propio visible
   // Ocultar cursor circular al salir del canvas (PC)
   if(edCanvas){

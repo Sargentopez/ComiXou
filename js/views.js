@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v43.08</footer>
+    <footer class="app-version">v43.09</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -716,6 +716,12 @@ Router.register('editor', {
 
       <!-- ── BOTÓN FLOTANTE (cuando está minimizado) ── -->
       <div id="edFloatBtn" data-i18n-title="ed_floatMenuTitle" title="Menú">☰</div>
+
+      <!-- v43.09 — Botón «Ocultar marco y contenido del lienzo» (abajo a la derecha). Solo se ve durante una sesión de dibujo a mano o
+           vectorial; pulsado, la vista deja de pintar el marco azul de la hoja y todo lo que la sesión atenúa (ver _edIsolated en
+           editor.js). Solo vista: no toca capas, historial, miniaturas ni exportación. Es DOM fuera del canvas y recoge sus propios
+           toques (edStopCanvasLeak) para que no lleguen al lienzo. -->
+      <button type="button" id="edIsoBtn" class="ed-iso-btn" aria-pressed="false" data-i18n-title="ed_isoTitle" data-i18n-aria="ed_isoTitle" title="Ocultar marco y contenido del lienzo" aria-label="Ocultar marco y contenido del lienzo"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12C5 6.5 8.5 5 12 5s7 1.5 10 7c-3 5.5-6.5 7-10 7s-7-1.5-10-7z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/></svg></button>
 
       <!-- ── BARRA HERRAMIENTAS DIBUJO (minimizado + draw activo) ── -->
       <div id="edDrawBar">

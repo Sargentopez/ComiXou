@@ -556,6 +556,45 @@ body.editor-page #appView {
 #edFloatBtn:active { cursor: grabbing; }
 
 /* ══════════════════════════════
+   BOTÓN «OCULTAR MARCO Y CONTENIDO DEL LIENZO» (v43.09)
+   ══════════════════════════════
+   Abajo a la derecha, solo durante una sesión de dibujo a mano o vectorial (la clase .visible la pone _edIsoSync, en editor.js).
+   Pulsado (aria-pressed="true") se ve amarillo, igual que los controles de animación al pulsarlos. z-index 205: por ENCIMA del panel
+   de opciones (200) —aunque un panel alto llegue hasta abajo, el botón no queda inaccesible; mismo criterio que #edFloatBtn— y por
+   debajo de los selectores de color y demás ventanas emergentes. Margen de 20 px: deja libres las barras de desplazamiento del ratón
+   (12 px) y el gesto de navegación de Android. En tablet crece con --edb-scale, como el resto de controles flotantes. */
+.ed-iso-btn {
+  position: absolute;
+  right: calc(20px + env(safe-area-inset-right, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  z-index: 205;
+  width: calc(40px * var(--edb-scale, 1));
+  height: calc(40px * var(--edb-scale, 1));
+  padding: 0;
+  display: none;
+  align-items: center; justify-content: center;
+  background: rgba(80,80,80,.92);
+  color: #fff;
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgba(0,0,0,.25);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.ed-iso-btn.visible { display: flex; }
+.ed-iso-btn svg { width: 60%; height: 60%; display: block; pointer-events: none; }
+.ed-iso-btn[aria-pressed="true"] { background: #FFE135; color: #111; border-color: rgba(0,0,0,.25); }
+.ed-iso-btn:focus-visible { outline: 2px solid #FFE135; outline-offset: 2px; }
+@media (hover: hover) {
+  .ed-iso-btn:hover { background: rgba(110,110,110,.95); }
+  .ed-iso-btn[aria-pressed="true"]:hover { background: #FFE135; }
+}
+
+/* ══════════════════════════════
    ESCALADO PARA TABLET
    ══════════════════════════════
    body.ed-scale-tablet la aplica edApplyDeviceClass() (js/editor.js) cuando
