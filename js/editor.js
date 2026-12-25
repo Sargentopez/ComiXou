@@ -1786,7 +1786,12 @@ function _edFCFlagIncident(reason){
 function _edValidateDrawLayerGroup(dl, page){
   if (!dl) return { ok:false, reason:'dl inexistente' };
   const uid = dl._uid || dl._fillLayerId;
-  if (!uid) return { ok:false, reason:'dl sin _uid ni _fillLayerId (grupo sin identificador)' };
+  if (!uid) {
+    // v43.10 — DIBUJO DISPERSO: un dibujo solo de tinta (sin relleno/lápiz/acuarela) no tiene por qué llevar identificador de grupo: no hay nada que
+    // enlazar. Solo es un grupo mal formado si declara alguna capa enlazada (flag puesto) y no tiene identificador con el que encontrarla.
+    if (!dl._fillLayerId && !dl._pencilLayerId && !dl._watercolorLayerId) return { ok:true, reason:'ok (dibujo sin capas enlazadas)' };
+    return { ok:false, reason:'dl sin _uid ni _fillLayerId (grupo sin identificador)' };
+  }
   const missing = [];
   if (dl._fillLayerId       && !page.layers.some(l => l.type==='fill'       && l._drawLayerId===uid)) missing.push('fill');
   if (dl._pencilLayerId     && !page.layers.some(l => l.type==='pencil'     && l._drawLayerId===uid)) missing.push('pencil');
@@ -17031,6 +17036,40 @@ function _edLayerEffHidden(la, layers){
   if(la.type !== 'stroke' && la.type !== 'draw') return true;
   return _edDrawingSubLayers(la, layers).every(s => s.hidden);
 }
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+// v43.10 — DIBUJO A MANO «DISPERSO»: solo existen las capas que tienen contenido.
+// Alberto: «las capas que no tengan contenido no se generen al insertarse en el canvas, para ahorrar memoria […] sin que ello impida que en
+// cualquier momento se pueda editar el dibujo, añadiendo otras capas».
+// Un dibujo a mano son hasta 4 capas vinculadas (relleno, acuarela, lápiz y tinta). Hasta ahora, al dar OK, las 4 quedaban en la hoja aunque 3
+// estuvieran en blanco: cada una con un lienzo del tamaño de la caja del dibujo (RGBA, 4 bytes por píxel) que además se pintaba en cada repintado.
+// Ahora, al congelar un dibujo (_edFreezeDrawLayer), al convertir un texto o un vector en dibujo (_edTextToDrawing, _edVectorToDrawing) y al
+// unir dibujos (edMergeSelected), relleno / acuarela / lápiz vacíos NO se crean, y la tinta —que es el «dueño» del dibujo (guarda el id, la caja,
+// el giro, la trayectoria…) y no puede faltar— sin tinta tiene un lienzo transparente de 1×1 px (el mismo marcador que ya usan las capas aún sin
+// reconstruir). La marca *LayerId del dueño existe SOLO si esa capa existe en la hoja (lo mismo que ya deja _edNormalizeCropPieces).
+// Lo que falte se crea al vuelo cuando hace falta: al pintar con esa herramienta al reeditar (_edGetOrCreateDrawLayer) y, por si algo escribiera en
+// un temporal sin pasar por ahí, justo antes de volcar los temporales al congelar. Nada de esto toca el formato guardado: un dibujo disperso es lo
+// que ya salía de unir o recortar dibujos (v41.06), y el lector, la biblioteca y el historial ya lo leen.
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+// ¿Tiene tinta este dibujo? Un trazo sin tinta lleva un lienzo de 1×1; una tinta real nunca mide 1×1 (StrokeLayer._boundingBox da ≥ 3 px). Las
+// capas aún sin reconstruir (carga ligera) también llevan un 1×1 provisional: ahí manda la medida del PNG guardado.
+function _edStrokeHasInk(l){
+  if(!l || l.type !== 'stroke') return true;
+  if(l._canvasUnloaded) return (l._unloadedCanvasW || 0) > 1 || (l._unloadedCanvasH || 0) > 1;
+  const c = l._canvas;
+  return !c || c.width !== 1 || c.height !== 1;
+}
+function _edNoInkCanvas(){ const c = document.createElement('canvas'); c.width = 1; c.height = 1; return c; }
+// ¿Tiene píxeles (alfa > 10: el mismo criterio de «vacío» de todo el congelado) el lienzo de un temporal de la sesión? Lee el lienzo entero (≈25 MB):
+// solo se usa en los casos raros en que falta la capa real y hay que decidir si crearla (ver _edFreezeDrawLayer). Ante la duda → true (que exista).
+function _edTmpHasPixels(t){
+  try { return !!(t && t._canvas && t._canvas.width > 1 && StrokeLayer._boundingBox(t._canvas)); } catch(_) { return true; }
+}
+// Quita de la hoja una capa vinculada (relleno / acuarela / lápiz) que ha quedado en blanco y suelta su lienzo YA (en Android no se espera al GC).
+function _edDropSubLayer(layers, la){
+  if(!la) return;
+  const i = layers.indexOf(la); if(i >= 0) layers.splice(i, 1);
+  try { if(la._canvas){ la._canvas.width = 0; la._canvas.height = 0; } } catch(_){}
+}
 // Plan de pintado de una lista de capas → { main, texts }. main: las que se pintan (visibles) en el orden del array; texts: textos y bocadillos
 // visibles, que van después. `only` (Set de capas, opcional) lo restringe a una selección.
 function _edPaintPlan(layers, only){
@@ -21856,9 +21895,21 @@ function _edDrawInitAbort() {
 /* ══════════════════════════════════════════
    DIBUJO LIBRE  (DrawLayer)
    ══════════════════════════════════════════ */
-function _edGetOrCreateDrawLayer(){
+// v43.10 — POSICIÓN CANÓNICA de una subcapa que se crea DESPUÉS en un dibujo ya existente (lo normal en un dibujo disperso: solo tiene las capas con contenido y
+// las demás nacen al pintar con su herramienta). La pila de un dibujo a mano es SIEMPRE, de abajo arriba, relleno → acuarela → lápiz → tinta: la nueva se mete justo
+// DEBAJO de la subcapa más baja de las que van por encima de ella (o justo debajo de la tinta si no hay ninguna). Antes (dibujos de 4 capas) el relleno se metía justo
+// debajo de la tinta, es decir, ENCIMA de la acuarela y el lápiz: con el relleno creado a posteriori el color habría tapado la acuarela.
+function _edGroupInsertIdx(page, dl, type){
+  const rank = { fill: 0, watercolor: 1, pencil: 2 };
+  let at = page.layers.indexOf(dl);
+  page.layers.forEach((l, i) => { if (l._drawLayerId === dl._uid && rank[l.type] !== undefined && rank[l.type] > rank[type] && i < at) at = i; });
+  return at;
+}
+function _edGetOrCreateDrawLayer(only){
   const page = edPages[edCurrentPage]; if(!page) return null;
   let dl = page.layers.find(l => l.type === 'draw');
+  // v43.10 — «only»: lista opcional de tipos ('fill' | 'pencil' | 'watercolor') a completar en un dibujo YA existente; sin ella, los tres (como siempre).
+  const _want = (t) => !only || only.indexOf(t) >= 0;
 
   // Helper: crear canvas workspace completo para capas del grupo
   function _wsCanvas(layer) {
@@ -21894,14 +21945,15 @@ function _edGetOrCreateDrawLayer(){
     // bloque solo actuaba si dl._fillLayerId era falsy, así que ese caso no
     // se reparaba nunca, ni siquiera llamando de nuevo a esta función.
     const _flExists = dl._fillLayerId && page.layers.some(l => l.type==='fill' && l._drawLayerId===dl._uid);
-    if (!_flExists) {
+    if (!_flExists && _want('fill')) {
       const _flWasOrphan = !!dl._fillLayerId;
       dl._fillLayerId = dl._uid;
       const fl = new FillLayer();
       fl._drawLayerId = dl._uid;
       fl._uid = 'fl_' + dl._uid;
       _wsCanvas(fl);
-      page.layers.splice(dlIdx, 0, fl);
+      _edCopyDf(fl, dl._carryAttrs);   // v43.10: una capa que se crea al reeditar un dibujo disperso lleva el mismo desenfoque que el dibujo
+      page.layers.splice(_edGroupInsertIdx(page, dl, 'fill'), 0, fl);   // v43.10: posición canónica (la más baja del grupo), no «justo debajo de la tinta»
       edLayers = page.layers;
       _edFCL('_edGetOrCreateDrawLayer: FillLayer (re)creada en dl EXISTENTE (dl._uid=' + dl._uid + ', ' +
         (_flWasOrphan ? 'id ya estaba puesto pero SIN capa real — DESACOPLADA' : 'id no estaba puesto') + ') — ' +
@@ -21912,48 +21964,48 @@ function _edGetOrCreateDrawLayer(){
       // NUEVO, dl._fillLayerId ya quedó fijado de una vez en la rama "no
       // existe" (más abajo) y este backfill nunca debería hacer falta. Que se
       // dispare aquí es en sí mismo la anomalía a capturar.
-      _edFCFlagIncident('_edGetOrCreateDrawLayer: backfill de FillLayer en dl ya existente (dl._uid=' + dl._uid + ', ' + (_flWasOrphan ? 'desacoplada' : 'id ausente') + ')');
+      // v43.10 — dibujo disperso: que falte la capa Y su marca (id ausente) ya NO es una anomalía, es lo normal (solo existen las capas con
+      // contenido; esta es la creación «al vuelo»). Solo se anota el caso desacoplado: marca puesta y capa perdida.
+      if (_flWasOrphan) _edFCFlagIncident('_edGetOrCreateDrawLayer: backfill de FillLayer en dl ya existente (dl._uid=' + dl._uid + ', desacoplada)');
     }
     // Crear PencilLayer vinculado si no existe (v40.92: idem, cubre también
     // el caso desacoplado, no solo el id ausente)
     const _pcExists = dl._pencilLayerId && page.layers.some(l => l.type==='pencil' && l._drawLayerId===dl._uid);
-    if (!_pcExists) {
+    if (!_pcExists && _want('pencil')) {
       const _pcWasOrphan = !!dl._pencilLayerId;
       dl._pencilLayerId = dl._uid;
       const pencilL = new PencilLayer();
       pencilL._drawLayerId = dl._uid;
       pencilL._uid = 'pencil_' + dl._uid;
       _wsCanvas(pencilL);
-      // Insertar entre FillLayer y DrawLayer: buscar FillLayer vinculado
-      const flIdx = page.layers.findIndex(l => l.type==='fill' && l._drawLayerId===dl._uid);
-      const insertPencil = flIdx >= 0 ? flIdx + 1 : page.layers.indexOf(dl);
-      page.layers.splice(insertPencil, 0, pencilL);
+      _edCopyDf(pencilL, dl._carryAttrs);   // v43.10 (ver arriba)
+      // v43.10: el lápiz va justo debajo de la tinta, por encima del relleno y de la acuarela (orden canónico; antes: justo encima del relleno, DEBAJO de la acuarela)
+      page.layers.splice(_edGroupInsertIdx(page, dl, 'pencil'), 0, pencilL);
       edLayers = page.layers;
       _edFCL('_edGetOrCreateDrawLayer: PencilLayer (re)creada en dl EXISTENTE (dl._uid=' + dl._uid + ', ' +
         (_pcWasOrphan ? 'id ya estaba puesto pero SIN capa real — DESACOPLADA' : 'id no estaba puesto') + ') — ' +
         (window._edDrawSessionActive ? 'SESIÓN YA ACTIVA — posible recreación a media sesión' : 'sesión aún no marcada activa') +
         ' | _edTmp.pencil en ese momento: ' + _edFCCanvasInfo(_edTmp?.pencil?._canvas, _edTmp?.pencil?._ctx));
-      _edFCFlagIncident('_edGetOrCreateDrawLayer: backfill de PencilLayer en dl ya existente (dl._uid=' + dl._uid + ', ' + (_pcWasOrphan ? 'desacoplada' : 'id ausente') + ')');
+      if (_pcWasOrphan) _edFCFlagIncident('_edGetOrCreateDrawLayer: backfill de PencilLayer en dl ya existente (dl._uid=' + dl._uid + ', desacoplada)');   // v43.10: id ausente = lo normal (dibujo disperso)
     }
     // Crear WatercolorLayer vinculado si no existe (v40.92: idem)
     const _wcExists = dl._watercolorLayerId && page.layers.some(l => l.type==='watercolor' && l._drawLayerId===dl._uid);
-    if (!_wcExists) {
+    if (!_wcExists && _want('watercolor')) {
       const _wcWasOrphan = !!dl._watercolorLayerId;
       dl._watercolorLayerId = dl._uid;
       const wcL = new WatercolorLayer();
       wcL._drawLayerId = dl._uid;
       wcL._uid = 'wc_' + dl._uid;
       _wsCanvas(wcL);
-      // Insertar entre FillLayer y PencilLayer
-      const flIdx2 = page.layers.findIndex(l => l.type==='fill' && l._drawLayerId===dl._uid);
-      const insertWc = flIdx2 >= 0 ? flIdx2 + 1 : page.layers.indexOf(dl);
-      page.layers.splice(insertWc, 0, wcL);
+      _edCopyDf(wcL, dl._carryAttrs);   // v43.10 (ver arriba)
+      // v43.10: la acuarela va entre el relleno y el lápiz (justo debajo del lápiz si existe; si no, justo debajo de la tinta)
+      page.layers.splice(_edGroupInsertIdx(page, dl, 'watercolor'), 0, wcL);
       edLayers = page.layers;
       _edFCL('_edGetOrCreateDrawLayer: WatercolorLayer (re)creada en dl EXISTENTE (dl._uid=' + dl._uid + ', ' +
         (_wcWasOrphan ? 'id ya estaba puesto pero SIN capa real — DESACOPLADA' : 'id no estaba puesto') + ') — ' +
         (window._edDrawSessionActive ? 'SESIÓN YA ACTIVA — posible recreación a media sesión' : 'sesión aún no marcada activa') +
         ' | _edTmp.watercolor en ese momento: ' + _edFCCanvasInfo(_edTmp?.watercolor?._canvas, _edTmp?.watercolor?._ctx));
-      _edFCFlagIncident('_edGetOrCreateDrawLayer: backfill de WatercolorLayer en dl ya existente (dl._uid=' + dl._uid + ', ' + (_wcWasOrphan ? 'desacoplada' : 'id ausente') + ')');
+      if (_wcWasOrphan) _edFCFlagIncident('_edGetOrCreateDrawLayer: backfill de WatercolorLayer en dl ya existente (dl._uid=' + dl._uid + ', desacoplada)');   // v43.10: id ausente = lo normal (dibujo disperso)
     }
     return dl;
   }
@@ -27447,7 +27499,7 @@ function _edFinishLine(keepTool) {
 // Congela TODOS los DrawLayers de la página actual, de abajo a arriba.
 // Usado tras un recorte de DrawLayer, que deja temporalmente 2 DrawLayers.
 // Convierte una capa de texto/burbuja en un StrokeLayer correctamente congelado
-// con FillLayer (texto renderizado), PencilLayer y WatercolorLayer vacíos.
+// con FillLayer (texto renderizado). v43.10: lápiz, acuarela y tinta (vacíos) ya no se crean (dibujo disperso).
 function _edTextToDrawing(idx) {
   const page = edPages[edCurrentPage]; if (!page) return;
   const la = edLayers[idx];
@@ -27473,14 +27525,14 @@ function _edTextToDrawing(idx) {
   const uFh = uH / ph;
   const uid = 'dl_' + Date.now().toString(36);
 
-  // ── 3. StrokeLayer (pen vacío, pero con bbox correcto) ───────────────────
-  const penCanvas = document.createElement('canvas');
-  penCanvas.width = uW; penCanvas.height = uH; // vacío transparente
+  // ── 3. StrokeLayer (el «dueño» del dibujo: caja correcta, sin tinta) ─────
+  // v43.10 — DIBUJO DISPERSO: el texto vive en el RELLENO; tinta, lápiz y acuarela estarían en blanco y ya no se crean (antes: dos lienzos en
+  // blanco del tamaño del texto además del provisional de la tinta). El dueño lleva el marcador de «sin tinta» (lienzo de 1×1, ver _edStrokeHasInk).
+  const penCanvas = _edNoInkCanvas();
   const sl = new StrokeLayer(penCanvas);
+  sl._canvas = penCanvas;
   sl._uid               = uid;
   sl._fillLayerId       = uid;
-  sl._pencilLayerId     = uid;
-  sl._watercolorLayerId = uid;
   sl.x      = uCx; sl.y      = uCy;
   sl.width  = uFw; sl.height = uFh;
   sl.rotation = 0;
@@ -27511,28 +27563,10 @@ function _edTextToDrawing(idx) {
   _edCopyDf(fl, la);   // v42.51
   if (la.groupId) fl.groupId = la.groupId;
 
-  // ── 5. PencilLayer vacío recortado ────────────────────────────────────────
-  const pl = new PencilLayer();
-  pl._drawLayerId = uid; pl._uid = 'pencil_' + uid;
-  pl._canvas = _cropWs(pl._canvas); pl._ctx = pl._canvas.getContext('2d');
-  pl._isWorkspaceCanvas = false;
-  pl._bboxOriginX = uX0; pl._bboxOriginY = uY0;
-  pl.x = uCx; pl.y = uCy; pl.width = uFw; pl.height = uFh; pl.rotation = 0;
-  _edCopyDf(pl, la);   // v42.51
-  if (la.groupId) pl.groupId = la.groupId;
+  // ── 5-6. (v43.10) lápiz y acuarela: no se crean, estarían vacíos (dibujo disperso). Se crean al reeditar el dibujo si hacen falta. ──
 
-  // ── 6. WatercolorLayer vacío recortado ───────────────────────────────────
-  const wl = new WatercolorLayer();
-  wl._drawLayerId = uid; wl._uid = 'wc_' + uid;
-  wl._canvas = _cropWs(wl._canvas); wl._ctx = wl._canvas.getContext('2d');
-  wl._isWorkspaceCanvas = false;
-  wl._bboxOriginX = uX0; wl._bboxOriginY = uY0;
-  wl.x = uCx; wl.y = uCy; wl.width = uFw; wl.height = uFh; wl.rotation = 0;
-  _edCopyDf(wl, la);   // v42.51
-  if (la.groupId) wl.groupId = la.groupId;
-
-  // ── 7. Sustituir el texto: orden visual fill→watercolor→pencil→stroke ────
-  page.layers.splice(idx, 1, fl, wl, pl, sl);
+  // ── 7. Sustituir el texto: orden visual fill→stroke ──────────────────────
+  page.layers.splice(idx, 1, fl, sl);
   edLayers = page.layers;
   edSelectedIdx = page.layers.indexOf(sl);
   edCloseOptionsPanel();
@@ -27552,6 +27586,7 @@ function _edTextToDrawing(idx) {
 //     $('pp-opacity'), que la sincroniza con relleno/lápiz/acuarela). El giro sí queda horneado (rotation = 0).
 //   · Conserva grupo, bloqueo, oculto, nombre, botón-acción y trayectoria de animación.
 //   · Devuelve true si convirtió; false —sin tocar nada y avisando— si no había nada visible o falló.
+//   · v43.10 (dibujo disperso): solo se crean las capas con contenido —relleno si lo hay, tinta si hay contorno; acuarela y lápiz no—.
 function _edVectorToDrawing(idx) {
   const page = edPages[edCurrentPage]; if (!page) return false;
   const la = page.layers[idx];
@@ -27612,13 +27647,14 @@ function _edVectorToDrawing(idx) {
       if (la.locked) l.locked = true;   // mismo criterio que $('pp-lock'): el bloqueo del trazo baja a sus capas
       return l;
     };
-    const fl = _sub(FillLayer,       'fl_',     _crop(fillWs));
-    const wl = _sub(WatercolorLayer, 'wc_',     _crop(null));
-    const pl = _sub(PencilLayer,     'pencil_', _crop(null));
-    const penCrop = _crop(penWs);
+    // v43.10 — DIBUJO DISPERSO: solo existen las capas con contenido. El relleno solo si lo hay; acuarela y lápiz nunca (salen vacíos de aquí);
+    // la tinta solo si el contorno se ve (si no, el dueño lleva el marcador de «sin tinta» de 1×1, ver _edStrokeHasInk).
+    const fl = bbFill ? _sub(FillLayer, 'fl_', _crop(fillWs)) : null;
+    const penCrop = bbPen ? _crop(penWs) : _edNoInkCanvas();
     const sl = new StrokeLayer(penCrop);   // el constructor mide y recorta a SU caja; abajo se fija la del conjunto
     sl._canvas = penCrop;
-    sl._uid = uid; sl._fillLayerId = uid; sl._pencilLayerId = uid; sl._watercolorLayerId = uid;
+    sl._uid = uid;
+    if (fl) sl._fillLayerId = uid;
     sl.x = uCx; sl.y = uCy; sl.width = uFw; sl.height = uFh; sl.rotation = 0;
     sl._bboxOriginX = x0; sl._bboxOriginY = y0;
     sl.opacity = op;
@@ -27629,7 +27665,7 @@ function _edVectorToDrawing(idx) {
     if (la.name)    sl.name    = la.name;
     if (la._buttonAction) sl._buttonAction = Object.assign({}, la._buttonAction);
     _edCarryMotionPath(la, sl);   // v41.56: sustituir una capa por otra no borra la trayectoria
-    built = { fl, wl, pl, sl };
+    built = { fl, sl };
   } catch (e) {
     console.warn('[rasterizar] falló el horneado:', e);
     edToast(I18n.t('ed_rasterizeFailed'));
@@ -27640,13 +27676,14 @@ function _edVectorToDrawing(idx) {
   }
   if (!built) return false;
   // ── 4. Sustituir el vector por el grupo, en un solo paso, y registrarlo como UN paso de historial ─────
-  const { fl, wl, pl, sl } = built;
+  const { fl, sl } = built;
+  const _ins = fl ? [fl, sl] : [sl];   // v43.10: solo las capas con contenido (antes siempre 4)
   edPushHistory();   // estado «antes» (no duplica si ya estaba)
-  page.layers.splice(idx, 1, fl, wl, pl, sl);
+  page.layers.splice(idx, 1, ..._ins);
   edLayers = page.layers;
   edSelectedIdx = page.layers.indexOf(sl);
-  if (edMultiSel && edMultiSel.length) {   // índices de selección múltiple: el vector (1 capa) pasa a ser 4
-    edMultiSel = edMultiSel.map(i => i === idx ? edSelectedIdx : (i > idx ? i + 3 : i));
+  if (edMultiSel && edMultiSel.length) {   // índices de selección múltiple: el vector (1 capa) pasa a ser _ins.length
+    edMultiSel = edMultiSel.map(i => i === idx ? edSelectedIdx : (i > idx ? i + (_ins.length - 1) : i));
   }
   edPushHistory();
   edRedraw();
@@ -28386,6 +28423,20 @@ function _edFreezeDrawLayer(){
   _edInkBaselineAlpha = null;
   // Compositar las 4 capas temporales sobre DrawLayer/FillLayer antes de congelar
   if(_edTmp.pen || _edTmp.pencil || _edTmp.watercolor || _edTmp.bucket){
+    // v43.10 — DIBUJO DISPERSO: un dibujo reeditado puede no tener relleno / acuarela / lápiz (solo existen los que tenían contenido). Normalmente
+    // se crean al empezar a pintar con esa herramienta (_edGetOrCreateDrawLayer), pero hay escritores de los temporales que no pasan por ahí (p. ej.
+    // «Convertir en relleno»): sin su capa real, _edTmpComposite no tendría dónde volcar y el contenido se perdería. Se completa el grupo aquí, con la
+    // misma función (no hace nada si ya está completo); lo que acabe en blanco se suelta más abajo. Crear las capas inserta antes de dl: se resincroniza dlIdx.
+    try {
+      const _uidEns = dl._uid || dl._fillLayerId;
+      const _hasSub = (t) => !!(_uidEns && page.layers.some(l => l.type===t && l._drawLayerId===_uidEns));
+      const _need = [];   // solo se crea la capa que falta Y cuyo temporal tiene contenido (si no, quedaría en blanco y se soltaría enseguida)
+      if (!_hasSub('fill')       && _edTmpHasPixels(_edTmp.bucket))     _need.push('fill');
+      if (!_hasSub('watercolor') && _edTmpHasPixels(_edTmp.watercolor)) _need.push('watercolor');
+      if (!_hasSub('pencil')     && _edTmpHasPixels(_edTmp.pencil))     _need.push('pencil');
+      if (_need.length) _edGetOrCreateDrawLayer(_need);
+    } catch(_e) { console.warn('[Dibujo disperso] no se pudo completar el grupo antes de volcar los temporales:', _e); }
+    dlIdx = page.layers.indexOf(dl);
     _edTmpComposite();
   }
   {
@@ -28406,9 +28457,9 @@ function _edFreezeDrawLayer(){
     // DrawLayer (pen/estilógrafo) vacío: comprobar TODAS las sub-capas del grupo
     _edFCL('RAMA TINTA VACÍA: dl._canvas no tenía ningún píxel de tinta');
     const _uid0 = dl._uid || dl._fillLayerId;
-    const _flEm = _uid0 ? page.layers.find(l => l.type==='fill'       && l._drawLayerId===_uid0) : null;
-    const _pcEm = _uid0 ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_uid0) : null;
-    const _wcEm = _uid0 ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_uid0) : null;
+    let _flEm = _uid0 ? page.layers.find(l => l.type==='fill'       && l._drawLayerId===_uid0) : null;   // v43.10: let — las vacías se sueltan (ver abajo)
+    let _pcEm = _uid0 ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_uid0) : null;
+    let _wcEm = _uid0 ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_uid0) : null;
     _edFCL('RAMA TINTA VACÍA: fl encontrada=' + !!_flEm + ' (' + _edFCCanvasInfo(_flEm?._canvas, _flEm?._ctx) + ')');
     const _bbFm = _flEm?._canvas ? StrokeLayer._boundingBox(_flEm._canvas) : null;
     const _bbPm = _pcEm?._canvas ? StrokeLayer._boundingBox(_pcEm._canvas) : null;
@@ -28436,8 +28487,10 @@ function _edFreezeDrawLayer(){
     }
     const _uWE=Math.max(1,_uX1E-_uX0E), _uHE=Math.max(1,_uY1E-_uY0E);
     // Crear StrokeLayer con canvas transparente (pen estaba vacío) y bbox union
-    const _slE=new StrokeLayer(dl._canvas);
-    const _slCropE=document.createElement('canvas'); _slCropE.width=_uWE; _slCropE.height=_uHE;
+    // v43.10 — dibujo disperso: sin tinta, el lienzo del trazo es el marcador transparente de 1×1 (antes: uno del tamaño de la caja, en blanco);
+    // la caja y la posición (x/y/width/height) siguen siendo las de la unión de las capas con contenido.
+    const _slCropE=_edNoInkCanvas();
+    const _slE=new StrokeLayer(_slCropE);
     _slE._canvas=_slCropE;
     _slE.x=(_uX0E+_uWE/2-_mxE)/_fpwE; _slE.y=(_uY0E+_uHE/2-_myE)/_fphE;
     _slE.width=_uWE/_fpwE; _slE.height=_uHE/_fphE;
@@ -28462,6 +28515,11 @@ function _edFreezeDrawLayer(){
       la._bboxOriginX=_uX0E; la._bboxOriginY=_uY0E;
       la.x=_slE.x; la.y=_slE.y; la.width=_slE.width; la.height=_slE.height; la.rotation=0;
     };
+    // v43.10 — dibujo disperso: lo que está en blanco no se conserva (se quita de la hoja y el dueño deja de apuntarlo)
+    if (_flEm && !_bbFm) { _edDropSubLayer(page.layers, _flEm); _flEm = null; delete _slE._fillLayerId; }
+    if (_pcEm && !_bbPm) { _edDropSubLayer(page.layers, _pcEm); _pcEm = null; delete _slE._pencilLayerId; }
+    if (_wcEm && !_bbWm) { _edDropSubLayer(page.layers, _wcEm); _wcEm = null; delete _slE._watercolorLayerId; }
+    dlIdx = page.layers.indexOf(dl);   // quitar capas (están DEBAJO de dl) desplaza su posición
     _cropSubE(_flEm, _slE._fillLayerId);
     _cropSubE(_pcEm, _slE._pencilLayerId);
     _cropSubE(_wcEm, _slE._watercolorLayerId);
@@ -28498,9 +28556,9 @@ function _edFreezeDrawLayer(){
   // a enlazar al nuevo StrokeLayer — quedaban huérfanos en page.layers,
   // desacoplados del stroke (no se mueven/rotan ya con él).
   const _uidFreeze     = dl._uid || dl._fillLayerId;
-  const _flFreeze      = dl._fillLayerId       ? page.layers.find(l => l.type==='fill'       && l._drawLayerId===_uidFreeze) : null;
-  const _pencilFreeze  = dl._pencilLayerId     ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_uidFreeze) : null;
-  const _wcFreeze      = dl._watercolorLayerId ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_uidFreeze) : null;
+  let _flFreeze      = dl._fillLayerId       ? page.layers.find(l => l.type==='fill'       && l._drawLayerId===_uidFreeze) : null;   // v43.10: let — las vacías se sueltan (ver abajo)
+  let _pencilFreeze  = dl._pencilLayerId     ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_uidFreeze) : null;
+  let _wcFreeze      = dl._watercolorLayerId ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_uidFreeze) : null;
   const _fpw = edPageW(), _fph = edPageH();
   const _mx = edMarginX(), _my = edMarginY();
 
@@ -28642,6 +28700,13 @@ function _edFreezeDrawLayer(){
     la._preEditCanvas = null; la._preEditX = null; la._preEditY = null;
     la._preEditW = null; la._preEditH = null; la._preEditRot = null;
   }
+  // v43.10 — DIBUJO DISPERSO (ver _edDropSubLayer): relleno / lápiz / acuarela SIN contenido (alfa > 10, el mismo criterio de «vacío» de todo el
+  // congelado) no se recortan ni se conservan: se quitan de la hoja, se libera su lienzo y el dueño deja de apuntarlas. Una capa vacía con una copia
+  // previa a la edición por restaurar (_preEditCanvas: ver _cropGroupLayer) sigue su camino de siempre.
+  if (_flFreeze     && !_bbFill       && !_flFreeze._preEditCanvas)     { _edDropSubLayer(page.layers, _flFreeze);     _flFreeze     = null; delete sl._fillLayerId; }
+  if (_pencilFreeze && !_bbPencil     && !_pencilFreeze._preEditCanvas) { _edDropSubLayer(page.layers, _pencilFreeze); _pencilFreeze = null; delete sl._pencilLayerId; }
+  if (_wcFreeze     && !_bbWatercolor && !_wcFreeze._preEditCanvas)     { _edDropSubLayer(page.layers, _wcFreeze);     _wcFreeze     = null; delete sl._watercolorLayerId; }
+  dlIdx = page.layers.indexOf(dl);   // quitar capas (están DEBAJO de dl) desplaza su posición
   _cropGroupLayer(_flFreeze,     sl._fillLayerId);
   _cropGroupLayer(_pencilFreeze, sl._pencilLayerId);
   _cropGroupLayer(_wcFreeze,     sl._watercolorLayerId);
@@ -39210,7 +39275,9 @@ function edMergeSelected(){
       try { strokeCrop = _edHandInkHiRes(_hm, _uX0, _uY0, _uW, _uH); }
       catch(e){ console.warn('[Unir] no se pudo componer la tinta a su resolución nativa:', e); strokeCrop = null; }
     }
-    if(!strokeCrop) strokeCrop = _cropSlot(strokeCanvas);
+    // v43.10 — dibujo disperso: si ningún dibujo unido tenía tinta (ni a 1× ni de alta densidad), la capa de tinta del resultado no es un lienzo en blanco
+    // del tamaño de la caja sino el marcador transparente de 1×1 (ver _edStrokeHasInk). Las demás capas ya se crean solo si tienen contenido (_cropToUnion).
+    if(!strokeCrop) strokeCrop = (_bbStroke || _hm.inkBox || _hm.hi) ? _cropSlot(strokeCanvas) : _edNoInkCanvas();
     _releaseHand();   // los 4 lienzos de trabajo ya no hacen falta: soltarlos ya (en Android no se espera al GC)
     const newSL = new StrokeLayer(document.createElement('canvas')); // canvas vacío → placeholder, se sobreescribe a continuación
     newSL._canvas = strokeCrop; newSL._ctx = strokeCrop.getContext('2d');
