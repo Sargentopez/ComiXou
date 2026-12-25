@@ -763,6 +763,11 @@ body.ed-scale-tablet {
   filter: drop-shadow(1px 0 0 #fff) drop-shadow(-1px 0 0 #fff) drop-shadow(0 1px 0 #fff) drop-shadow(0 -1px 0 #fff);
 }
 .op-oil-refill .cx-oil-gauge { filter: drop-shadow(1px 0 0 #333) drop-shadow(-1px 0 0 #333) drop-shadow(0 1px 0 #333) drop-shadow(0 -1px 0 #333); }
+/* v43.13 — fila del óleo en el panel de dibujo a mano: Carga y Arrastre, cada uno con su deslizador siempre visible.
+   Uno al lado del otro si caben (cada deslizador ≥ ~235 px); si no (móvil en vertical), uno bajo el otro, a todo el ancho. */
+.op-oil-row { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 2px 16px; padding: 4px 0; width: 100%; }
+.op-oil-ctl { display: flex; align-items: center; gap: 6px; flex: 1 1 300px; min-width: 0; }
+.op-oil-ctl label { flex: 0 0 auto; min-width: 4.6em; font-size: clamp(.68rem, 2vw, .8rem); font-weight: 900; color: var(--gray-700); white-space: nowrap; }
 
 /* OK / ocultar barra de dibujo — mismo tamaño que edMinimizeBtn */
 .edb-ok {

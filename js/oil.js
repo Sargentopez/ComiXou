@@ -1,6 +1,6 @@
 /* Comxow/COMXOW, creada por A. Gavina Costero  2026, contacto@comxow.com */
 /* ============================================================
-   oil.js — MOTOR DE PINTURA AL ÓLEO (v43.12)
+   oil.js — MOTOR DE PINTURA AL ÓLEO (v43.13)
 
    Módulo INDEPENDIENTE del editor (no toca el DOM, no sabe nada de capas ni de historial): recibe una «superficie»
    de píxeles RGBA y pinta en ella con un pincel de cerdas que se carga de color, lo gasta y arrastra la pintura húmeda.
@@ -18,6 +18,12 @@
    · PINTURA RECOGIDA (arrastre): cada cerda recoge la pintura que ya hay bajo ella en la capa y la suelta más adelante
      (arrastra la pintura anterior). Este mecanismo NO depende de la carga: un pincel seco sigue mezclando y arrastrando
      los colores ya pintados con la misma fuerza. «Arrastre» = cuánto recoge y cuánto arrastra.
+     Como en las herramientas de dedo estándar (smudge de Krita y MyPaint, Smudge de Photoshop), la cerda EMPIEZA el trazo ya cargada
+     con lo que toca (no vacía: si empezara vacía, lo primero que haría es limpiar el punto de partida) y lo va soltando según una
+     LONGITUD DE ARRASTRE que crece con «Arrastre» (más arrastre = estela más larga, siempre). El color y la mezcla siguen el ritmo de siempre.
+   · NÚCLEO: arrastrar pintura es como extender un exceso de pintura; no retira la pintura del sitio donde se puso. Cada
+     píxel conserva como mínimo CORE (97 %) de la opacidad que tenía al EMPEZAR el trazo (se recuerda por baldosas de
+     TS×TS px la primera vez que el trazo las toca): el punto de partida no se aclara ni se vacía, aunque la estela se lleve pintura.
    · Una cerda cargada que pasa sobre otra pintura se «ensucia» un poco con ella (el color que deposita se tiñe del
      que lleva recogido), como el pincel húmedo sobre húmedo del óleo.
    · MEZCLA DE COLOR tipo pigmento (no media de RGB: azul + amarillo da verde, no gris): Kubelka–Munk en tres bandas
@@ -57,6 +63,9 @@
   var EPS = 0.0001;          // reflectancia mínima por banda (así el negro puro sigue siendo negro)
   var TSB = 0.002;           // suelo del peso por luminosidad (el negro puro no pesa cero)
   var LOSS = 0.25;           // fracción del arrastre que RETIRA pintura donde la cerda lleva menos que la que hay
+  var CORE = 0.97;           // NÚCLEO: el arrastre nunca deja un píxel por debajo de esta fracción de la opacidad que tenía al empezar el trazo
+  var TS = 32;               // lado (px) de las baldosas con las que se recuerda la opacidad de antes del trazo
+  var LC0 = 0.15, LC1 = 0.50, LCP = 0.8;   // longitud de arrastre (en diámetros de pincel) = LC0 + LC1·Arrastre^LCP (Arrastre 0…1)
   var S2L = new Float32Array(256);
   var L2S = new Uint8Array(4097);
   (function () {
@@ -148,7 +157,10 @@
     this.cap = new Float32Array(N); this.rate = new Float32Array(N); this.shade = new Float32Array(N);
     this.m = new Float32Array(N);                       // carga fresca actual
     this._m0 = new Float32Array(N); this._m0ok = false; // copia de la carga al empezar el trazo (para devolverla si se descarta)
-    this.ck = new Float32Array(N);                      // cantidad de pintura recogida (0…1)
+    this._tiles = null;                                 // opacidad de la superficie antes del trazo, por baldosas (para el núcleo)
+    this.ck = new Float32Array(N);                      // cantidad de pintura recogida para ARRASTRAR (0…1)
+    this.ct = new Float32Array(N);                      // cantidad que tiñe lo que deposita la cerda (sube despacio, hasta el valor de arrastre)
+    this.ci = new Uint8Array(N);                        // 1 = la cerda ya salió «cargada» de la pintura que tocó al empezar el trazo
     this.cc = new Float32Array(N * 3);                  // color de la pintura recogida
     this.ks = new Float32Array(N * 4);                  // pigmento del color de la cerda (con su matiz)
     this.cr = new Float32Array(N * 3);                  // color de la cerda (con su matiz)
@@ -179,6 +191,7 @@
     this.P = 1 - Math.pow(1 - 0.65 * d01, 1 / this.neff);      // recogida por toque
     this.SM = 1 - Math.pow(1 - 0.80 * d01, 1 / this.neff);     // arrastre por toque
     this.P2 = 1 - (1 - this.P) * (1 - this.P);                  // la recogida y el arrastre se hacen en uno de cada dos toques
+    this.PD2 = 1 - Math.exp(-2 * this.spacing / (this.size * (LC0 + LC1 * Math.pow(d01, LCP))));   // pérdida de lo que lleva cuando hay menos pintura debajo: longitud de arrastre (cada dos toques)
     this.SM2 = 1 - (1 - this.SM) * (1 - this.SM);               // (cada cerda alterna) con el doble de fuerza: mitad de coste
     this.contam = 0.9 * d01;
     this.loadLen = 1.5 * Math.pow(20, this.load / 100);        // diámetros de pincel que dura una carga
@@ -215,8 +228,8 @@
 
   Brush.prototype.refill = function (r, g, b) {
     this._setColor(r, g, b);
-    for (var i = 0; i < this.N; i++) { this.m[i] = this.cap[i]; this.ck[i] = 0; }
-    this._frac = 1; this._rem = 0;
+    for (var i = 0; i < this.N; i++) { this.m[i] = this.cap[i]; this.ck[i] = 0; this.ct[i] = 0; this.ci[i] = 0; }
+    this._tiles = null; this._frac = 1; this._rem = 0;
   };
 
   // Carga media que queda, 0…1
@@ -229,17 +242,37 @@
   Brush.prototype.endStroke = function (discard) {
     if (discard && this._m0ok) { this.m.set(this._m0); this._dab = this._dab0; this._frac = this.level(); }   // trazo descartado: la carga que gastó vuelve al pincel (y el reparto de cerdas, como si no hubiera empezado)
     this._m0ok = false;
-    for (var i = 0; i < this.N; i++) this.ck[i] = 0;
-    this._rem = 0;
+    for (var i = 0; i < this.N; i++) { this.ck[i] = 0; this.ct[i] = 0; this.ci[i] = 0; }
+    this._tiles = null; this._rem = 0;
+  };
+
+  // Opacidad (0…255) de cada píxel de la ventana ANTES del trazo. Se guarda por baldosas de TS×TS la primera vez que el trazo las lee: como
+  // los toques solo cambian píxeles de la ventana de su llamada, lo que aún no se ha leído sigue tal como estaba al empezar.
+  Brush.prototype._alphaStart = function (x0, y0, w, h, d32) {
+    var tiles = this._tiles || (this._tiles = {}), out = new Uint8Array(w * h), x1 = x0 + w, y1 = y0 + h;
+    var ty, tx, t, key, j, i, ya, yb, xa, xb, o, q;
+    for (ty = (y0 / TS) | 0; ty * TS < y1; ty++) {
+      ya = Math.max(ty * TS, y0); yb = Math.min(ty * TS + TS, y1);
+      for (tx = (x0 / TS) | 0; tx * TS < x1; tx++) {
+        xa = Math.max(tx * TS, x0); xb = Math.min(tx * TS + TS, x1);
+        key = ty * 8192 + tx; t = tiles[key];
+        if (!t) {
+          t = tiles[key] = new Uint8Array(TS * TS);
+          for (j = ya; j < yb; j++) { o = (j - y0) * w - x0; q = (j - ty * TS) * TS - tx * TS; for (i = xa; i < xb; i++) t[q + i] = d32[o + i] >>> 24; }
+        }
+        for (j = ya; j < yb; j++) { o = (j - y0) * w - x0; q = (j - ty * TS) * TS - tx * TS; for (i = xa; i < xb; i++) out[o + i] = t[q + i]; }
+      }
+    }
+    return out;
   };
 
   // Un toque del pincel sobre la ventana W {d32,x0,y0,w,h,blk}, centrado en (x,y) (coordenadas de la superficie).
   Brush.prototype._stamp = function (W, x, y, adv) {
     var N = this.N, ox = this.ox, oy = this.oy, rhoA = this.rho, m = this.m, cap = this.cap, rate = this.rate;
-    var ck = this.ck, cc = this.cc, ksA = this.ks, crA = this.cr;
-    var d32 = W.d32, ww = W.w, wh = W.h, blk = W.blk, wx0 = W.x0, wy0 = W.y0;
+    var ck = this.ck, ci = this.ci, ct = this.ct, cc = this.cc, ksA = this.ks, crA = this.cr;
+    var d32 = W.d32, ww = W.w, wh = W.h, blk = W.blk, wx0 = W.x0, wy0 = W.y0, a0 = W.a0, CORE255 = CORE / 255;
     var px0 = x - wx0, py0 = y - wy0;
-    var P = this.P2, SM = this.SM2, contam = this.contam, aDab = this.aDab, needPick0 = this.drag > 0;
+    var P = this.P2, PD = this.PD2, SM = this.SM2, contam = this.contam, aDab = this.aDab, needPick0 = this.drag > 0;
     var par = (this._dab = (this._dab + 1) | 0) & 1;
     var cons = adv / (this.loadLen * this.size);
     var i, xx, yy;
@@ -248,7 +281,7 @@
       var xa = Math.floor(cx - r), xb = Math.ceil(cx + r), ya = Math.floor(cy - r), yb = Math.ceil(cy + r);
       if (xa < 0) xa = 0; if (ya < 0) ya = 0; if (xb > ww - 1) xb = ww - 1; if (yb > wh - 1) yb = wh - 1;
       if (xb < xa || yb < ya) continue;
-      var inv = 255 / r2, k1 = ck[i], row, dy, dy2, hw, xs, xe, dx, dd, p, w, pxv, al;
+      var inv = 255 / r2, k1 = ck[i], t1 = ct[i], row, dy, dy2, hw, xs, xe, dx, dd, p, w, pxv, al;
       var needPick = needPick0 && (((i + par) & 1) === 0);
       // 1) muestreo de la pintura que hay bajo la cerda (solo si hay arrastre) y recogida
       if (needPick) {
@@ -269,9 +302,12 @@
         }
         if (sw <= 0) continue;
         var meanA = sa / (sw * 255);
-        var k0 = k1; k1 = k0 + P * (meanA - k0);
+        t1 = t1 + P * (meanA - t1); ct[i] = t1;                  // lo que tiñe el depósito: sube poco a poco, como siempre
+        var k0 = k1, Pr = meanA >= k0 ? P : PD;                  // sube al ritmo de siempre; baja (menos pintura debajo que la que lleva) según la longitud de arrastre
+        if (!ci[i]) { ci[i] = 1; k0 = 0; k1 = meanA; }           // primer toque del trazo: la cerda sale cargada con lo que toca (no vacía → no limpia el punto de partida)
+        else k1 = k0 + Pr * (meanA - k0);
         if (sa > 0) {
-          var mr = sr / sa, mg = sg / sa, mb = sb / sa, wn = P * meanA, wo = (1 - P) * k0;
+          var mr = sr / sa, mg = sg / sa, mb = sb / sa, wn = Pr * meanA, wo = (1 - Pr) * k0;
           if (wo < 1e-5) { cc[i * 3] = mr; cc[i * 3 + 1] = mg; cc[i * 3 + 2] = mb; }
           else { mixRGB(cc[i * 3], cc[i * 3 + 1], cc[i * 3 + 2], mr, mg, mb, wn / (wn + wo)); cc[i * 3] = MX[0]; cc[i * 3 + 1] = MX[1]; cc[i * 3 + 2] = MX[2]; }
         }
@@ -291,7 +327,7 @@
       var dr = 0, dgc = 0, db = 0, depKs = null, depO = 0;
       if (doDep) {
         // color depositado = color de la cerda teñido por lo que lleva recogido
-        var tc = contam * k1;
+        var tc = contam * t1;
         if (tc > 0.01) { mixRGB(crA[i * 3], crA[i * 3 + 1], crA[i * 3 + 2], cc[i * 3], cc[i * 3 + 1], cc[i * 3 + 2], tc); dr = MX[0]; dgc = MX[1]; db = MX[2]; pigOf(dr, dgc, db, _pb, 0); depKs = _pb; depO = 0; }
         else { dr = crA[i * 3]; dgc = crA[i * 3 + 1]; db = crA[i * 3 + 2]; depKs = ksA; depO = i * 4; }
       }
@@ -313,6 +349,7 @@
             if (sm * smK > 0.003 || (u > 0 && sm > 0.003)) {
               var wkC = sm * smK, totC = wkC + (1 - sm) * u;          // peso de color: arrastre completo
               var tot = smK >= u ? totC : u + sm * LOSS * (smK - u);   // alfa: donde la cerda lleva menos, solo se retira en parte
+              if (a0 !== null && tot < u) { var flo = a0[p] * CORE255; if (tot < flo) tot = flo < u ? flo : u; }   // núcleo: no baja de CORE de lo que había al empezar el trazo
               if (tot < 0.006) { u = 0; }
               else {
                 if (u <= 0.002) { pr = cc[i * 3]; pg = cc[i * 3 + 1]; pb = cc[i * 3 + 2]; }
@@ -360,7 +397,7 @@
     var n = P.length >> 1;
     if (n < 1) return null;
     var s = this.spacing, pts = [], advs = [], j;
-    if (first) { pts.push(P[0], P[1]); advs.push(0.25 * this.size); this._rem = 0; this._m0.set(this.m); this._dab0 = this._dab; this._m0ok = true; }
+    if (first) { this._tiles = null; for (var q = 0; q < this.N; q++) { this.ck[q] = 0; this.ct[q] = 0; this.ci[q] = 0; } pts.push(P[0], P[1]); advs.push(0.25 * this.size); this._rem = 0; this._m0.set(this.m); this._dab0 = this._dab; this._m0ok = true; }
     var minx = P[0], maxx = P[0], miny = P[1], maxy = P[1];
     for (j = 1; j < n; j++) {
       var ax = P[j * 2 - 2], ay = P[j * 2 - 1], bx = P[j * 2], by = P[j * 2 + 1];
@@ -375,12 +412,15 @@
     var bx0 = Math.floor(minx - ex), by0 = Math.floor(miny - ex);
     var bx1 = Math.ceil(maxx + ex), by1 = Math.ceil(maxy + ex);
     if (bx0 < 0) bx0 = 0; if (by0 < 0) by0 = 0; if (bx1 > surf.w) bx1 = surf.w; if (by1 > surf.h) by1 = surf.h;
+    var snap = this.drag > 0;                                // con arrastre hay núcleo: la ventana abarca baldosas enteras
+    if (snap) { bx0 -= bx0 % TS; by0 -= by0 % TS; bx1 = Math.min(surf.w, Math.ceil(bx1 / TS) * TS); by1 = Math.min(surf.h, Math.ceil(by1 / TS) * TS); }
     var bw = bx1 - bx0, bh = by1 - by0;
     if (bw <= 0 || bh <= 0) return null;
     var img = surf.read(bx0, by0, bw, bh);
     var dat = img.data;
     if (dat.byteOffset & 3) { var cpy = new Uint8ClampedArray(dat.length); cpy.set(dat); dat = cpy; }
-    var W = { data: dat, d32: new Uint32Array(dat.buffer, dat.byteOffset, dat.length >> 2), x0: bx0, y0: by0, w: bw, h: bh, blk: surf.block ? surf.block(bx0, by0, bw, bh) : null, img: img };
+    var W = { data: dat, d32: new Uint32Array(dat.buffer, dat.byteOffset, dat.length >> 2), x0: bx0, y0: by0, w: bw, h: bh, blk: surf.block ? surf.block(bx0, by0, bw, bh) : null, img: img, a0: null };
+    if (snap) W.a0 = this._alphaStart(bx0, by0, bw, bh, W.d32);
     for (var i = 0; i < advs.length; i++) this._stamp(W, pts[i * 2], pts[i * 2 + 1], advs[i]);
     if (dat !== img.data) img.data.set(dat);
     surf.write(W);
@@ -419,6 +459,6 @@
     create: function (o) { return new Brush(o); },
     makeMemSurface: makeMemSurface,
     mixRGB: function (r1, g1, b1, r2, g2, b2, t) { var m = mixRGB(r1, g1, b1, r2, g2, b2, t); return [m[0], m[1], m[2]]; },
-    version: '43.12'
+    version: '43.13'
   };
 })(typeof window !== 'undefined' ? window : globalThis);
