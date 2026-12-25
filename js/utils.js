@@ -434,7 +434,11 @@ const _CREDITS_TECH = [
   // v42.61 — dibujo vectorial «Libre»: ajuste automático de nodos y curvatura a un trazo a mano alzada (js/vector-fit.js)
   { nameKey: 'credits_techFreeName',   descKey: 'credits_techFreeDesc',   metaKey: 'credits_techFreeMeta',   url: 'https://github.com/erich666/GraphicsGems' },
   // v42.64 — barras flotantes contextuales, repartidas en columnas, con desplegables «flip + shift» (editor.js · _edbCtxUpdate, _esbCtxUpdate, _edBarFit, _edbPlacePop)
-  { nameKey: 'credits_techBarsName',   descKey: 'credits_techBarsDesc',   metaKey: 'credits_techBarsMeta',   url: 'https://floating-ui.com/docs/flip' }
+  { nameKey: 'credits_techBarsName',   descKey: 'credits_techBarsDesc',   metaKey: 'credits_techBarsMeta',   url: 'https://floating-ui.com/docs/flip' },
+  // v43.12 — Óleo: pincel de cerdas con carga, gasto y arrastre de pintura (js/oil.js; editor.js · _edOilStroke)
+  { nameKey: 'credits_techOilName',        descKey: 'credits_techOilDesc',        metaKey: 'credits_techOilMeta',        url: 'https://helpx.adobe.com/photoshop/using/painting-mixer-brush.html' },
+  { nameKey: 'credits_techOilBristleName', descKey: 'credits_techOilBristleDesc', metaKey: 'credits_techOilBristleMeta', url: 'https://doi.org/10.1145/1809939.1809943' },
+  { nameKey: 'credits_techOilMixName',     descKey: 'credits_techOilMixDesc',     metaKey: 'credits_techOilMixMeta',     url: 'https://github.com/rvanwijnen/spectral.js' }
 ];
 
 function _creditsRowHtml(lib) {

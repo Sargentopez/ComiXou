@@ -749,6 +749,21 @@ body.ed-scale-tablet {
   box-shadow: 0 0 0 2px rgba(255,255,255,.8), 0 1px 3px rgba(0,0,0,.3);
 }
 
+/* v43.12 — ÓLEO: medidor de carga del pincel = una gota de pintura que se vacía (botón de recarga del panel y de la barra flotante).
+   El relleno sube hasta la carga que queda (--oil-lv) y tiene el color que lleva el pincel (--oil-col): los pone _edOilGaugeUpdate. La gota es una
+   máscara (mask) sobre un degradado de corte duro —técnica estándar para rellenar una silueta por niveles— y el contorno de 1 px es el mismo
+   drop-shadow de cuatro direcciones que ya usa .ed-bucket-ico (blanco en la barra oscura, oscuro en el panel claro). */
+.cx-oil-gauge {
+  --oil-lv: 0%; --oil-col: #8a8a8a;
+  display: inline-block; flex-shrink: 0;
+  width: calc(15px * var(--edb-scale, 1)); height: calc(21px * var(--edb-scale, 1));
+  background: linear-gradient(to top, var(--oil-col) var(--oil-lv), rgba(150,150,150,.42) var(--oil-lv));
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 32'%3E%3Cpath d='M12 1C12 1 3.5 12 3.5 20.5a8.5 8.5 0 0 0 17 0C20.5 12 12 1 12 1Z'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 32'%3E%3Cpath d='M12 1C12 1 3.5 12 3.5 20.5a8.5 8.5 0 0 0 17 0C20.5 12 12 1 12 1Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  filter: drop-shadow(1px 0 0 #fff) drop-shadow(-1px 0 0 #fff) drop-shadow(0 1px 0 #fff) drop-shadow(0 -1px 0 #fff);
+}
+.op-oil-refill .cx-oil-gauge { filter: drop-shadow(1px 0 0 #333) drop-shadow(-1px 0 0 #333) drop-shadow(0 1px 0 #333) drop-shadow(0 -1px 0 #333); }
+
 /* OK / ocultar barra de dibujo — mismo tamaño que edMinimizeBtn */
 .edb-ok {
   background: none; border: none;

@@ -453,7 +453,7 @@ const AnimClock = (() => {
       const uid = m._uid || m._fillLayerId;
       if (!uid) return;
       arr.forEach(lk => {
-        if ((lk.type === 'fill' || lk.type === 'pencil' || lk.type === 'watercolor') && lk._drawLayerId === uid) {
+        if ((lk.type === 'fill' || lk.type === 'pencil' || lk.type === 'watercolor'||lk.type==='oil') && lk._drawLayerId === uid) {
           lk._pathCurX = m._pathCurX; lk._pathCurY = m._pathCurY;
           if (m._pathCurRotDeg != null) lk._pathCurRotDeg = m._pathCurRotDeg; else delete lk._pathCurRotDeg;
         }

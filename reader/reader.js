@@ -3068,7 +3068,7 @@ async function _plDecode(panel) {
     const needsImg = layer.renderDataUrl ||
       layer.type === 'image' || layer.type === 'draw' || layer.type === 'stroke' ||
       layer.type === 'line' || layer.type === 'shape' || layer.type === 'fill' ||
-      layer.type === 'pencil' || layer.type === 'watercolor';
+      layer.type === 'pencil' || layer.type === 'watercolor'||layer.type==='oil';
     if (!needsImg) return Promise.resolve(null);
     return new Promise(resolve => {
       const img = new Image();
@@ -6585,7 +6585,7 @@ function _rLayerKit(panel, pw, ph) {
       ctx.restore();
       return;
     }
-    if (type === 'fill' || type === 'pencil' || type === 'watercolor') {
+    if (type === 'fill' || type === 'pencil' || type === 'watercolor' || type === 'oil') {
       const img = layerImgs[j];
       if (!img) return;
       ctx.save();
@@ -6745,7 +6745,7 @@ function _rLayerKit(panel, pw, ph) {
       w = (layer.width || 0.5) * pw; h = (layer.height || 0.5) * ph;
       rot = (layer.rotation || 0) + pr; src = layer._gifFrames; sig = 'g' + layer._gifIdx + '|' + w + 'x' + h;
       bounds = _rBox(x, y, w, h, rot, 2); one = true;
-    } else if (type === 'fill' || type === 'pencil' || type === 'watercolor') {
+    } else if (type === 'fill' || type === 'pencil' || type === 'watercolor' || type === 'oil') {
       const img = layerImgs[j]; if (!img) return null;
       x = (cx != null ? cx : (layer.x != null ? layer.x : 0.5)) * pw; y = (cy != null ? cy : (layer.y != null ? layer.y : 0.5)) * ph;
       w = (layer.width != null ? layer.width : 1) * pw; h = (layer.height != null ? layer.height : 1) * ph;

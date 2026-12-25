@@ -110,6 +110,15 @@
  *     y colocación de los desplegables «flip + shift» (Floating UI / Popper).
  *     Implementación propia, sin código copiado.
  *     https://floating-ui.com/docs/flip  ·  https://docs.krita.org/  ·  https://www.gimp.org/
+ *
+ * - Óleo: pincel de cerdas que se carga de pintura, la gasta (pierde opacidad) y arrastra la pintura húmeda; mezcla de colores como pigmentos (v43.12; motor en js/oil.js)
+ *     Comportamiento inspirado en el «Mixer Brush» de Photoshop (carga, humedad y mezcla), el «Color Smudge» de Krita y el motor de pincel de MyPaint (libmypaint, ISC);
+ *     pincel como racimo de cerdas con pintura propia y pintura recogida (W. Baxter, «Physically-Based Modeling Techniques for Interactive Digital Painting», tesis, UNC, 2004;
+ *     N. Chu, W. Baxter, L.-Y. Wei y N. Govindaraju, «Detail-Preserving Paint Modeling for 3D Brushes», NPAR 2010) y mezcla de pigmentos con la teoría de
+ *     Kubelka y Munk (1931), aplicada a la pintura digital por Curtis et al. (1997), en tres bandas de color. La calibración se comprobó contra spectral.js (R. van Wijnen, MIT),
+ *     que NO forma parte de la aplicación. Implementación propia, sin código copiado.
+ *     https://helpx.adobe.com/photoshop/using/painting-mixer-brush.html  ·  https://docs.krita.org/en/reference_manual/brushes/brush_engines/color_smudge_engine.html  ·  https://github.com/mypaint/libmypaint
+ *     https://doi.org/10.1145/1809939.1809943  ·  https://github.com/rvanwijnen/spectral.js
  */
 /* ── gifuct-js embebido (MIT, Matt Way github.com/matt-way/gifuct-js) ── */
 var _gm = {};
@@ -1562,8 +1571,8 @@ let _edFastTouchDl     = null; // v41.89: DrawLayer con el «volver atrás» arm
 function _edFastTouchResolveProxy(){
   if(edActiveTool === 'eraser'){
     // conserva la capa activa actual (o _edEraserLayer) — igual que _edTmpProxy()
-  } else if(edActiveTool === 'fill' && !_edDodgeBurnActive && typeof edFillBrushType !== 'undefined' && edFillBrushType === 'watercolor'){
-    _edTmp.active = 'watercolor'; // v41.89: acuarela táctil (sin cursor desplazado) también empieza al instante
+  } else if(edActiveTool === 'fill' && !_edDodgeBurnActive && _edIsLiveFillBrush()){
+    _edTmp.active = edFillBrushType; // v41.89: acuarela táctil (sin cursor desplazado) también empieza al instante (v43.12: y el óleo)
   } else if(typeof edDrawBrushType !== 'undefined' && edDrawBrushType === 'pencil'){
     _edTmp.active = 'pencil';
   } else {
@@ -1631,7 +1640,7 @@ function _edFastTouchCancel(){
     try { if(d.rvRevert()) edRedraw(); } catch(_){}
   }
   // v41.89: si era un trazo de ACUARELA, su vista previa acumulada (_wcOffscreen) y su estado de trazo también se descartan
-  if(window._edWcFl){ try { _edWatercolorCommit(window._edWcFl, edDrawSize, edDrawOpacity); } catch(_){} window._edWcFl = null; window._edWcLast = null; }
+  if(window._edWcFl){ try { _edLiveCommit(window._edWcFl, edDrawSize, edDrawOpacity, true); } catch(_){} window._edWcFl = null; window._edWcLast = null; }
   _edFastTouchConfirm();
 }
 let edDrawHistory = [], edDrawHistoryIdx = -1;  // historial local de dibujo
@@ -1643,7 +1652,7 @@ let _edHtUnknownDirty = false; // algo escribió en un canvas que el historial n
 const _ED_MIRROR_ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 16" width="20" height="14" style="display:block;pointer-events:none"><polygon points="1,1 9,1 9,15" fill="currentColor"/><line x1="12" y1="0" x2="12" y2="16" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.5 2"/><polygon points="15,1 23,1 15,15" fill="currentColor"/></svg>`;
 let edDrawColor = '#000000', edDrawSize = 2, edEraserSize = 20, edDrawOpacity = 100;
 let edDrawBrushType = 'pen';   // 'pen' = estilógrafo (actual) | 'pencil' = lápiz
-let edFillBrushType = 'bucket'; // 'bucket' = bote de pintura (actual) | 'watercolor' = pincel acuarela
+let edFillBrushType = 'bucket'; // 'bucket' = bote de pintura (actual) | 'watercolor' = pincel acuarela | 'oil' = pincel de óleo (v43.12)
 // ── Degradado de relleno ─────────────────────────────────────────────────────
 let _edFillGradActive = false; // modo degradado activo (esperando trazo del usuario)
 let _edGradC1 = '#000000';     // color 1 del degradado
@@ -1659,15 +1668,15 @@ let _edDodgeBurnActive = false; // true = modo iluminar/oscurecer/difuminar acti
 //            original aunque algún canal haya llegado a 0 ó 255.
 let _dbOriginMap = new WeakMap();
 const _DB_STEP = 8; // delta RGB por unidad de nivel a maskA=1 (~32 pasadas de gris a blanco)
-function _edWcReset(){ if(edFillBrushType==='watercolor'){ edFillBrushType='bucket'; edDrawOpacity=100; } _edDodgeBurnActive = false; _dbOriginMap = new WeakMap();
+function _edWcReset(){ if(edFillBrushType==='watercolor' || edFillBrushType==='oil'){ edFillBrushType='bucket'; edDrawOpacity=100; } _edDodgeBurnActive = false; _dbOriginMap = new WeakMap();
   // Cancelar modo degradado si estaba activo
   if (_edFillGradActive) { _edFillGradActive = false; _edGradPtStart = null; window._edGradPtStartClient = null; document.getElementById('ed-grad-line')?.remove(); if(edCanvas) edCanvas.style.cursor = ''; }
 }
 
 // ── Capas temporales de dibujo (sesión activa) ──────────────────
 // Cuatro canvases independientes, compositan al hacer OK.
-// _edTmp.active: 'pen'|'pencil'|'watercolor'|'bucket'
-let _edTmp = { pen:null, pencil:null, watercolor:null, bucket:null, active:'pen' };
+// _edTmp.active: 'pen'|'pencil'|'watercolor'|'oil'|'bucket'   (v43.12: «oil» = óleo; su lienzo solo existe si se usa — ver _edTmpEnsureOil)
+let _edTmp = { pen:null, pencil:null, watercolor:null, oil:null, bucket:null, active:'pen' };   // v43.12: oil = óleo, SE RESERVA BAJO DEMANDA (_edTmpEnsureOil)
 let _edHiSess = null;   // v42.42: vista nítida de la tinta de alta resolución durante «Editar dibujo» (ver «LA TINTA SIGUE NÍTIDA MIENTRAS SE EDITA»)
 const _edHiSessTileInk = new WeakMap();   // v42.42: baldosa (inmutable) del historial → ¿tiene algún píxel de tinta (alfa > 10)?
 // ── Color de cada herramienta de dibujo (v40.44) ──────────────────────────
@@ -1694,6 +1703,7 @@ const ED_TOOL_PARAM_DEFAULTS = {
   pen:        { size: 2,    opacity: 100 },
   pencil:     { size: 2,    opacity: 100 },
   watercolor: { size: 20,   opacity: 7   },
+  oil:        { size: 24,   opacity: 100 }, // v43.12: óleo — «Op%» = opacidad del depósito de cada pasada (la carga y el arrastre tienen sus propios deslizadores)
   bucket:     { size: null, opacity: 100 },
   dodge:      { size: 20,   opacity: 7   }, // sobre bote: 100 % (ver _edToolParamDefault)
   smudge:     { size: 20,   opacity: 60  }, // v42.04: Difuminar — «Op%» = fuerza (longitud del rastro), ver _edSmudgeNew
@@ -1705,6 +1715,7 @@ let _edToolParams = {}; // {clave de herramienta: {size, opacity}} — v43.04: s
 let _edToolMemWorkId = null;   // obra a la que pertenecen los ajustes guardados
 function _edToolMemReset(){
   _edToolColor = {}; _edToolParams = {};
+  _edOilBrush = null; _edOilSt = null; _edOilFillHex = null; _edOilSig = ''; _edOilGaugeLast = -1; _edOilParams = { load: 55, drag: 50 };   // v43.12: pincel de óleo nuevo (vacío, sin color)
   edDrawSize = 2; edDrawColor = '#000000'; edDrawOpacity = 100;
   edEraserSize = ED_TOOL_PARAM_DEFAULTS.eraser.size;
   _edVecMem = { size: 2, color: '#000000', fillOn: false, fillHex: '#ffffff' };
@@ -1789,13 +1800,14 @@ function _edValidateDrawLayerGroup(dl, page){
   if (!uid) {
     // v43.10 — DIBUJO DISPERSO: un dibujo solo de tinta (sin relleno/lápiz/acuarela) no tiene por qué llevar identificador de grupo: no hay nada que
     // enlazar. Solo es un grupo mal formado si declara alguna capa enlazada (flag puesto) y no tiene identificador con el que encontrarla.
-    if (!dl._fillLayerId && !dl._pencilLayerId && !dl._watercolorLayerId) return { ok:true, reason:'ok (dibujo sin capas enlazadas)' };
+    if (!dl._fillLayerId && !dl._pencilLayerId && !dl._watercolorLayerId && !dl._oilLayerId) return { ok:true, reason:'ok (dibujo sin capas enlazadas)' };
     return { ok:false, reason:'dl sin _uid ni _fillLayerId (grupo sin identificador)' };
   }
   const missing = [];
   if (dl._fillLayerId       && !page.layers.some(l => l.type==='fill'       && l._drawLayerId===uid)) missing.push('fill');
   if (dl._pencilLayerId     && !page.layers.some(l => l.type==='pencil'     && l._drawLayerId===uid)) missing.push('pencil');
   if (dl._watercolorLayerId && !page.layers.some(l => l.type==='watercolor' && l._drawLayerId===uid)) missing.push('watercolor');
+  if (dl._oilLayerId        && !page.layers.some(l => l.type==='oil'        && l._drawLayerId===uid)) missing.push('oil');   // v43.12
   if (missing.length) return { ok:false, reason:'capa(s) referenciada(s) por id pero no encontrada(s) en la página: ' + missing.join(', ') + ' (uid=' + uid + ')' };
   return { ok:true, reason:'ok' };
 }
@@ -1825,7 +1837,7 @@ edDeserLayer = function(d, orient, light) { // v41.44: reenvía «light» (carga
 const _edNameSerLayerOrig = edSerLayer;
 edSerLayer = function(l, skipCompress) { // v41.77: reenvía skipCompress (ver el envoltorio de _buttonAction)
   const r = _edNameSerLayerOrig(l, skipCompress);
-  if (r && l && l.name && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor') {
+  if (r && l && l.name && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor'&&l.type!=='oil') {
     r.name = l.name;
   }
   return r;
@@ -1833,7 +1845,7 @@ edSerLayer = function(l, skipCompress) { // v41.77: reenvía skipCompress (ver e
 const _edNameDeserLayerOrig = edDeserLayer;
 edDeserLayer = function(d, orient, light) { // v41.44: reenvía «light» (carga ligera, ver edLoadProject)
   const l = _edNameDeserLayerOrig(d, orient, light);
-  if (l && d && d.name && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor') {
+  if (l && d && d.name && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor'&&l.type!=='oil') {
     l.name = d.name;
   }
   return l;
@@ -1846,12 +1858,12 @@ edDeserLayer = function(d, orient, light) { // v41.44: reenvía «light» (carga
 const _edNameSnapFragmentOrig = _edSnapLayerFragment;
 _edSnapLayerFragment = function(l) {
   const r = _edNameSnapFragmentOrig(l);
-  if (r && l && l.name && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor') {
+  if (r && l && l.name && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor'&&l.type!=='oil') {
     r.name = l.name;
   }
   // v41.80 — lo mismo con el botón-acción (_buttonAction): sin esto, CUALQUIER deshacer/rehacer global
   // reconstruía toda la hoja sin el botón-acción de sus objetos (se perdía el enlace/salto de página).
-  if (r && l && l._buttonAction && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor') {
+  if (r && l && l._buttonAction && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor'&&l.type!=='oil') {
     r._buttonAction = Object.assign({}, l._buttonAction);
   }
   return r;
@@ -1863,10 +1875,10 @@ edApplyHistory = function(snapshot, fromSnapshot) {
   try {
     const _raw = JSON.parse(snapshot.layersJSON);
     _raw.forEach((o, i) => {
-      if (o && o.name && edLayers[i] && o.type !== 'fill' && o.type !== 'pencil' && o.type !== 'watercolor') {
+      if (o && o.name && edLayers[i] && o.type !== 'fill' && o.type !== 'pencil' && o.type !== 'watercolor'&&o.type!=='oil') {
         edLayers[i].name = o.name;
       }
-      if (o && o._buttonAction && edLayers[i] && o.type !== 'fill' && o.type !== 'pencil' && o.type !== 'watercolor') {
+      if (o && o._buttonAction && edLayers[i] && o.type !== 'fill' && o.type !== 'pencil' && o.type !== 'watercolor'&&o.type!=='oil') {
         edLayers[i]._buttonAction = Object.assign({}, o._buttonAction); // v41.80
       }
     });
@@ -1880,15 +1892,41 @@ function _edTmpCreate() {
   _edTmp.bucket     = new DrawLayer();
 }
 
+// v43.12 — LIENZO TEMPORAL DEL ÓLEO, BAJO DEMANDA. Los otros cuatro se reservan al abrir la sesión (≈25 MB cada uno); el del óleo solo cuando se
+// usa la herramienta (o al reeditar un dibujo que ya tiene óleo): quien no pinta al óleo no paga ni un byte más. Devuelve false si el navegador no
+// deja reservarlo (el llamador avisa y no activa la herramienta). Los apuntes del historial anteriores no conocen este lienzo: se les pone una rejilla
+// VACÍA (compartida: las baldosas son inmutables), que es justo lo que había en ese momento. Así el camino rápido de los trazos sigue valiendo y
+// deshacer más allá de ese punto devuelve el óleo a «vacío».
+function _edTmpEnsureOil() {
+  if (_edTmp.oil && _edTmp.oil._canvas && _edTmp.oil._canvas.width === ED_CANVAS_W) return true;
+  let t = null;
+  try {
+    t = new DrawLayer();
+    if (!(t._canvas && t._ctx && t._canvas.width === ED_CANVAS_W && t._canvas.height === ED_CANVAS_H)) throw new Error('lienzo de óleo sin reservar');
+    t._ctx.fillStyle = '#000'; t._ctx.fillRect(0, 0, 1, 1);   // misma prueba de escritura/lectura que _cxgTmpOk
+    let a = 255; try { a = t._ctx.getImageData(0, 0, 1, 1).data[3]; } catch (_) { /* no se puede leer: no es un fallo de reserva */ }
+    t._ctx.clearRect(0, 0, 1, 1);
+    if (a !== 255) throw new Error('lienzo de óleo no usable');
+  } catch (e) {
+    try { if (t && t._canvas) { t._canvas.width = 0; t._canvas.height = 0; } } catch (_) {}
+    try { _cxgLog('oil_alloc_fail', { m: String(e && e.message).slice(0, 80) }); } catch (_) {}
+    return false;
+  }
+  _edTmp.oil = t;
+  const _eg = _edHtGrid(ED_CANVAS_W, ED_CANVAS_H, null);
+  for (const h of edDrawHistory) if (h && h.g && !h.g.oil) h.g.oil = _eg;
+  return true;
+}
+
 function _edTmpDestroy() {
   _edHiSessEnd(); // v42.42: fin de la vista nítida de la tinta de la sesión (libera DISP y la máscara)
   // v43.01 — se suelta YA la memoria de los 4 lienzos temporales (≈25 MB cada uno): antes quedaban a la espera del recolector, y en un móvil
   // justo después de editar un dibujo (además del lienzo de la sesión, los 4 temporales y lo que precarga el cargador en segundo plano)
   // es cuando más memoria de lienzos hay viva. Nada más los referencia: el histórico de la sesión guarda teselas, no lienzos.
-  for (const _k of ['pen', 'pencil', 'watercolor', 'bucket']) {
+  for (const _k of ['pen', 'pencil', 'watercolor', 'oil', 'bucket']) {
     try { const _c = _edTmp[_k] && _edTmp[_k]._canvas; if (_c) { _c.width = 0; _c.height = 0; } } catch (_) {}
   }
-  _edTmp.pen=null; _edTmp.pencil=null; _edTmp.watercolor=null; _edTmp.bucket=null;
+  _edTmp.pen=null; _edTmp.pencil=null; _edTmp.watercolor=null; _edTmp.oil=null; _edTmp.bucket=null;
 }
 
 
@@ -1897,6 +1935,7 @@ function _edTmpProxy() {
   // Cuando el borrador está activo y hay un target específico (_edEraserLayer),
   // borramos en ese canvas sin tocar _edTmp.active (que pertenece al dibujo).
   const _key = (edActiveTool === 'eraser' && window._edEraserLayer) ? window._edEraserLayer : _edTmp.active;
+  if (_key === 'oil' && !_edTmp.oil) return (_edTmpEnsureOil() ? _edTmp.oil : new DrawLayer(true));   // v43.12: sin lienzo de óleo, nunca borrar la tinta en su lugar (el provisional de 1×1 no hace nada)
   return _edTmp[_key] || _edTmp.pen;
 }
 
@@ -1914,6 +1953,7 @@ function _edTmpComposite() {
   const fl      = dl._fillLayerId       ? page.layers.find(l => l.type==='fill'       && l._drawLayerId===_uid) : null;
   const pencilL = dl._pencilLayerId     ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_uid) : null;
   const wcL     = dl._watercolorLayerId ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_uid) : null;
+  const oilL    = dl._oilLayerId        ? page.layers.find(l => l.type==='oil'        && l._drawLayerId===_uid) : null;   // v43.12
 
   // DIAGNÓSTICO v40.90: _edTmpComposite() no dejaba ningún rastro en el log —
   // era el punto más directo donde un temporal con contenido podía no
@@ -1926,12 +1966,12 @@ function _edTmpComposite() {
     if (!tmpLa?._canvas) return label + ': capa real OK pero sin canvas temporal que volcar';
     return label + ': volcado temporal(' + _tmpHas + ') → real ' + _edFCCanvasInfo(realLa._canvas, realLa._ctx) + ' [antes de volcar]';
   };
-  _edFCL('_edTmpComposite() — ' + _tmpDiag('bucket', fl, _edTmp.bucket) + ' | ' + _tmpDiag('watercolor', wcL, _edTmp.watercolor) + ' | ' + _tmpDiag('pencil', pencilL, _edTmp.pencil));
+  _edFCL('_edTmpComposite() — ' + _tmpDiag('bucket', fl, _edTmp.bucket) + ' | ' + _tmpDiag('watercolor', wcL, _edTmp.watercolor) + ' | ' + _tmpDiag('pencil', pencilL, _edTmp.pencil) + (_edTmp.oil ? ' | ' + _tmpDiag('oil', oilL, _edTmp.oil) : ''));
   // v40.91 — INCIDENTE AUTOMÁTICO: si un temporal tiene contenido real
   // (píxeles opacos) y su capa real correspondiente no se encontró, ESE es
   // exactamente el mecanismo de "relleno/acuarela que desaparece tras OK" —
   // guardar el log de esta sesión aunque Alberto no lo note ahora mismo.
-  for (const [_lbl, _realLa, _tmpLa] of [['bucket', fl, _edTmp.bucket], ['watercolor', wcL, _edTmp.watercolor], ['pencil', pencilL, _edTmp.pencil]]) {
+  for (const [_lbl, _realLa, _tmpLa] of [['bucket', fl, _edTmp.bucket], ['watercolor', wcL, _edTmp.watercolor], ['oil', oilL, _edTmp.oil], ['pencil', pencilL, _edTmp.pencil]]) {
     if (_edDgOn() && !_realLa && _tmpLa?._canvas && _edFCOpaqueCount(_tmpLa._canvas, _tmpLa._ctx) > 0) {   // v42.89: solo con diagnóstico (el recuento es getImageData de 25 MB)
       _edFCL('*** INCIDENTE: ' + _lbl + ' tenía contenido en _edTmp pero su capa real NO se encontró — se va a perder al congelar ***');
       _edFCFlagIncident('_edTmpComposite: ' + _lbl + ' con contenido sin capa real vinculada');
@@ -1941,6 +1981,8 @@ function _edTmpComposite() {
   if (fl && _edTmp.bucket?._canvas)      { fl._ctx.drawImage(_edTmp.bucket._canvas,    0, 0); }
   // WatercolorLayer: solo watercolor (pincel acuarela)
   if (wcL && _edTmp.watercolor?._canvas) { wcL._ctx.drawImage(_edTmp.watercolor._canvas, 0, 0); }
+  // OilLayer: solo oil (pincel de óleo, v43.12)
+  if (oilL && _edTmp.oil?._canvas)       { oilL._ctx.drawImage(_edTmp.oil._canvas, 0, 0); }
   // PencilLayer: solo pencil (lápiz)
   if (pencilL && _edTmp.pencil?._canvas) { pencilL._ctx.drawImage(_edTmp.pencil._canvas, 0, 0); }
   // DrawLayer: solo pen (estilógrafo)
@@ -1967,9 +2009,12 @@ function _edTmpLoadFromLayers() {
   const fl      = dl._fillLayerId       ? page.layers.find(l => l.type==='fill'       && l._drawLayerId===_uid) : null;
   const pencilL = dl._pencilLayerId     ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_uid) : null;
   const wcL     = dl._watercolorLayerId ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_uid) : null;
+  const oilL    = dl._oilLayerId        ? page.layers.find(l => l.type==='oil'        && l._drawLayerId===_uid) : null;   // v43.12
+  // v43.12: un dibujo que ya tiene óleo lo lleva a su lienzo temporal, que se reserva ahora (si no se puede, la sesión no se abre y no se toca nada)
+  if (oilL && oilL._canvas && !_edTmpEnsureOil()) return false;
 
-  // DrawLayer real → pen · FillLayer real → bucket · PencilLayer real → pencil · WatercolorLayer real → watercolor
-  const _pairs = [[dl, _edTmp.pen], [fl, _edTmp.bucket], [pencilL, _edTmp.pencil], [wcL, _edTmp.watercolor]];
+  // DrawLayer real → pen · FillLayer real → bucket · PencilLayer real → pencil · WatercolorLayer real → watercolor · OilLayer real → oil
+  const _pairs = [[dl, _edTmp.pen], [fl, _edTmp.bucket], [pencilL, _edTmp.pencil], [wcL, _edTmp.watercolor], [oilL, _edTmp.oil]];
   const _copied = [];
   let _bad = false;
   for (const [_real, _tmp] of _pairs) {
@@ -2026,9 +2071,9 @@ function _cxgLivePx() {
   let px = 0;
   try {
     (edPages || []).forEach(pg => (pg.layers || []).forEach(l => {
-      if (l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && !l._canvasUnloaded && l._canvas) px += l._canvas.width * l._canvas.height;
+      if (l && ['fill','pencil','watercolor','oil','draw','stroke'].includes(l.type) && !l._canvasUnloaded && l._canvas) px += l._canvas.width * l._canvas.height;
     }));
-    ['pen','pencil','watercolor','bucket'].forEach(k => { const c = _edTmp[k] && _edTmp[k]._canvas; if (c) px += c.width * c.height; });
+    ['pen','pencil','watercolor','oil','bucket'].forEach(k => { const c = _edTmp[k] && _edTmp[k]._canvas; if (c) px += c.width * c.height; });
   } catch (_) {}
   return px;
 }
@@ -2091,13 +2136,14 @@ function _cxgAllocProbe(n) {
 function _cxgFree(c) { try { if (c) { c.width = 0; c.height = 0; } } catch (_) {} }
 // ¿Tiene la hoja en vigor algún dibujo todavía sin reconstruir (marcador de 1×1)? Operar ahora sobre él lo daría por vacío.
 function _cxgPageNotReady() {
-  try { const pg = edPages[edCurrentPage]; return !!(pg && pg.layers.some(l => l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && l._canvasUnloaded)); } catch (_) { return false; }
+  try { const pg = edPages[edCurrentPage]; return !!(pg && pg.layers.some(l => l && ['fill','pencil','watercolor','oil','draw','stroke'].includes(l.type) && l._canvasUnloaded)); } catch (_) { return false; }
 }
 // ¿Los 4 temporales de la sesión se reservaron de verdad? (lienzo + contexto + una escritura/lectura de prueba)
 function _cxgTmpOk() {
   try {
-    for (const k of ['pen', 'pencil', 'watercolor', 'bucket']) {
+    for (const k of ['pen', 'pencil', 'watercolor', 'bucket', 'oil']) {
       const t = _edTmp[k];
+      if (k === 'oil' && !t) continue;   // v43.12: el temporal del óleo es perezoso (_edTmpEnsureOil): si aún no se ha pedido, no hay nada que comprobar
       if (!t || !t._canvas || !t._ctx || t._canvas.width !== ED_CANVAS_W || t._canvas.height !== ED_CANVAS_H) return false;
       if (t._ctx.isContextLost && t._ctx.isContextLost()) return false;
       t._ctx.fillStyle = '#000'; t._ctx.fillRect(0, 0, 1, 1);
@@ -2123,7 +2169,7 @@ function _cxgScanBlank(onlyCurrent) {
     (edPages || []).forEach((pg, pi) => {
       if (onlyCurrent && pi !== edCurrentPage) return;
       (pg.layers || []).forEach(l => {
-        if (!l || !['fill','pencil','watercolor','draw','stroke'].includes(l.type) || l._canvasUnloaded || l._bgExact || !l._canvas) return;
+        if (!l || !['fill','pencil','watercolor','oil','draw','stroke'].includes(l.type) || l._canvasUnloaded || l._bgExact || !l._canvas) return;
         if (!(l._cxgFp0 >= _CXG_MIN)) return;
         const f = _cxgFp(l._canvas);
         if (f !== null && f < 1) out.push(l);
@@ -2179,7 +2225,7 @@ function _cxgLostOf(x) {
 // ¿El resultado de serializar una capa pesada es basura? (dataUrl inválido, o capa «descargada» sin ninguna copia cacheada que devolver)
 function _cxgSerBad(l, s) {
   try {
-    if (!s || !['fill','pencil','watercolor','draw','stroke'].includes(s.type)) return false;
+    if (!s || !['fill','pencil','watercolor','oil','draw','stroke'].includes(s.type)) return false;
     if (!_cxgValidUrl(s.dataUrl)) return true;
     if (l && l._canvasUnloaded && !(l._unloadedFullDataUrl || l._unloadedDataUrl)) return true;
   } catch (_) {}
@@ -2225,7 +2271,7 @@ function _edDrawPreflight(what) {
     }
     try { _edBgEvictAll(); } catch (_) {}                           // suelta lo precargado en segundo plano (memoria que la sesión va a necesitar)
     const pg = edPages[edCurrentPage];
-    if (pg && pg.layers.some(l => l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && l._canvasUnloaded)) {
+    if (pg && pg.layers.some(l => l && ['fill','pencil','watercolor','oil','draw','stroke'].includes(l.type) && l._canvasUnloaded)) {
       _cxgLog('preflight_unloaded', { w: what });                   // la hoja aún no ha terminado de cargar sus dibujos: editar ahora los daría por vacíos
       try { _edLoadPageCanvases(edCurrentPage); } catch (_) {}
       _cxgToast('ed_guardHydrateFail', null, 5000);
@@ -4630,6 +4676,29 @@ class WatercolorLayer extends FillLayer {
   }
 }
 
+/* ══════════════════════════════════════════
+   OIL LAYER (v43.12) — capa de óleo independiente, vinculada al DrawLayer.
+   Hereda toda la lógica de FillLayer (canvas, syncFrom, draw, contains).
+   Recibe el contenido de _edTmp.oil al compositar. Es una capa «dispersa» de verdad: solo existe en un dibujo que tiene pintura al óleo
+   (no se crea con el dibujo ni al abrir la sesión: ver _edTmpEnsureOil y _edGetOrCreateDrawLayer(['oil'])).
+   ══════════════════════════════════════════ */
+class OilLayer extends FillLayer {
+  constructor() {
+    super();
+    this.type = 'oil';
+  }
+  static fromDataUrl(dataUrl, pw, ph) {
+    const ol = FillLayer.fromDataUrl(dataUrl, pw, ph);
+    ol.type = 'oil';
+    return ol;
+  }
+  static fromDataUrlFull(dataUrl, offsetX, offsetY) {
+    const ol = FillLayer.fromDataUrlFull(dataUrl, offsetX, offsetY);
+    ol.type = 'oil';
+    return ol;
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════════════════
    v41.77 — EL TRAZO CONSERVA SU RESOLUCIÓN ORIGINAL (no la de pantalla)
    Un dibujo a mano es un bitmap (StrokeLayer._canvas, a 1 px de bitmap = 1 px de página cuando se
@@ -5824,7 +5893,7 @@ function _edDefocusRowHtml(idp, v){
 function _edDfTargetsOf(la){
   const out = [la];
   const uid = la && (la._uid || la._fillLayerId);
-  if (uid) for (const t of ['fill', 'pencil', 'watercolor']) { const sl = edLayers.find(l => l.type === t && l._drawLayerId === uid); if (sl) out.push(sl); }
+  if (uid) for (const t of ['fill', 'pencil', 'watercolor', 'oil']) { const sl = edLayers.find(l => l.type === t && l._drawLayerId === uid); if (sl) out.push(sl); }
   return out;
 }
 // Conecta el deslizador de una fila. getTargets() = capas a las que se aplica (se pide en cada movimiento: la selección puede haber cambiado).
@@ -5869,7 +5938,7 @@ function _edLayersSnapshot(movedLayer){
         const _uid = _ml._uid || _ml._fillLayerId;
         if (_uid) {
           edLayers.forEach(l => {
-            if (l && ['fill','pencil','watercolor'].includes(l.type) && l._drawLayerId === _uid) {
+            if (l && ['fill','pencil','watercolor','oil'].includes(l.type) && l._drawLayerId === _uid) {
               _safeToCache.delete(l);
             }
           });
@@ -5879,7 +5948,7 @@ function _edLayersSnapshot(movedLayer){
   }
   return JSON.stringify(edLayers.map(l => {
     if (!l || !l.type) return null;
-    const _cacheableType = ['fill','pencil','watercolor','draw','stroke'].includes(l.type);
+    const _cacheableType = ['fill','pencil','watercolor','oil','draw','stroke'].includes(l.type);
     if (_cacheableType && _safeToCache && _safeToCache.has(l) && l._cachedSnapFragment) {
       return l._cachedSnapFragment; // capa no tocada por este arrastre — reutilizar tal cual
     }
@@ -5896,7 +5965,7 @@ function _edSnapLayerFragment(l){
   return _f;
 }
 function _edSnapLayerFragmentCore(l){
-    if(l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'){
+    if(l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'||l.type==='oil'){
       // Guardar dataUrl del canvas local (bbox del stroke) con sus propiedades exactas
       return { type:l.type, dataUrl: l.toDataUrl(),
         x:l.x, y:l.y, width:l.width, height:l.height, rotation:l.rotation||0,
@@ -5934,7 +6003,7 @@ function _edSnapLayerFragmentCore(l){
         hidden: l.hidden || false,
         groupId: l.groupId || undefined,
         _uid: l._uid || null, _fillLayerId: l._fillLayerId || null,
-        _pencilLayerId: l._pencilLayerId || null, _watercolorLayerId: l._watercolorLayerId || null,
+        _pencilLayerId: l._pencilLayerId || null, _watercolorLayerId: l._watercolorLayerId || null, _oilLayerId: l._oilLayerId || null,
         _motionPath: l._motionPath ? _edCopyMotionPathPts(l._motionPath) : undefined,
         _motionPathClosed: l._motionPathClosed||false,
         _motionSpeed: l._motionSpeed != null ? l._motionSpeed : undefined,
@@ -5956,7 +6025,7 @@ function _edSnapLayerFragmentCore(l){
       hidden:l.hidden||false,
       groupId: l.groupId || undefined,
       _uid:l._uid||null, _fillLayerId:l._fillLayerId||null,
-      _pencilLayerId:l._pencilLayerId||null, _watercolorLayerId:l._watercolorLayerId||null,
+      _pencilLayerId:l._pencilLayerId||null, _watercolorLayerId:l._watercolorLayerId||null, _oilLayerId:l._oilLayerId||null,
       _motionPath: l._motionPath ? _edCopyMotionPathPts(l._motionPath) : undefined,
       _motionPathClosed: l._motionPathClosed||false,
       _motionSpeed: l._motionSpeed != null ? l._motionSpeed : undefined,
@@ -6111,7 +6180,7 @@ function _edSyncFill(stroke, preview) {
   if (!_uid) return;
   if (typeof edLayers === 'undefined') return;
   // Sincronizar las 3 capas vinculadas (fill, pencil, watercolor)
-  const _types = ['fill','pencil','watercolor'];
+  const _types = ['fill','pencil','watercolor','oil'];   // v43.12: + óleo
   for (const _t of _types) {
     const _la = edLayers.find(l => l && l.type===_t && l._drawLayerId===_uid);
     if (_la) _la.syncFrom(stroke, preview);
@@ -7315,6 +7384,7 @@ function edApplyHistory(snapshot, fromSnapshot){
       if(o._fillLayerId) l._fillLayerId=o._fillLayerId;
       if(o._pencilLayerId) l._pencilLayerId=o._pencilLayerId;
       if(o._watercolorLayerId) l._watercolorLayerId=o._watercolorLayerId;
+      if(o._oilLayerId) l._oilLayerId=o._oilLayerId;   // v43.12
       l._histBmp = o.dataUrl || null; // v42.18: bitmap de este paso (para el siguiente deshacer/rehacer; ver _edLiveStrokeFor)
       // Restaurar trayectoria de animación
       if(o._motionPath){l._motionPath=o._motionPath;l._motionPathClosed=o._motionPathClosed||false;l._motionSpeed=o._motionSpeed;l._motionPathEnd=o._motionPathEnd;l._motionPathAccel=o._motionPathAccel;l._motionPathDelay=o._motionPathDelay;if(o._motionAnimOnce)l._motionAnimOnce=true;l._motionPathOrient=o._motionPathOrient||false;} else{delete l._motionPath;delete l._motionPathClosed;delete l._motionSpeed;delete l._motionPathEnd;delete l._motionPathAccel; delete l._motionPathDelay;delete l._motionAnimOnce;delete l._motionPathOrient;delete l._pathCurX;delete l._pathCurY;delete l._pathCurRotDeg;delete l._pathStartTime;delete l._pathStopped;}
@@ -7398,8 +7468,8 @@ function edApplyHistory(snapshot, fromSnapshot){
       }
       return fl;
     }
-    else if(o.type === 'pencil' || o.type === 'watercolor') {
-      const _LayerCls = o.type === 'pencil' ? PencilLayer : WatercolorLayer;
+    else if(o.type === 'pencil' || o.type === 'watercolor' || o.type === 'oil') {
+      const _LayerCls = o.type === 'pencil' ? PencilLayer : (o.type === 'oil' ? OilLayer : WatercolorLayer);
       const _gl = new _LayerCls();
       if(o._drawLayerId) _gl._drawLayerId = o._drawLayerId;
       if(o._uid) _gl._uid = o._uid;
@@ -8031,7 +8101,7 @@ function _edUpdateSelectMenu(){
   const _mergeTypes = _hasSel ? _edMergeableTypes() : null;
   const _dis = 'opacity:0.35;cursor:not-allowed;pointer-events:none';
   // Objetos seleccionables (no ocultos, no capas vinculadas)
-  const _selectable = edLayers.filter(la => la && !_edLayerEffHidden(la) && la.type!=='fill' && la.type!=='pencil' && la.type!=='watercolor');   // v42.76: un dibujo con la tinta oculta pero otras capas a la vista cuenta
+  const _selectable = edLayers.filter(la => la && !_edLayerEffHidden(la) && la.type!=='fill' && la.type!=='pencil' && la.type!=='watercolor'&&la.type!=='oil');   // v42.76: un dibujo con la tinta oculta pero otras capas a la vista cuenta
   const _canSelAll = _selectable.length >= 1;
   const _canDesel  = (edActiveTool==='multiselect' && edMultiSel.length > 0) || edSelectedIdx >= 0;
   const _btnAll  = $('_sel-all');
@@ -8499,11 +8569,11 @@ function _msMirrorLayer(m, a2, page, hooks){
     if(m._canvas && m._canvas.width>1 && !m._canvasUnloaded){ const c = _msFlipCanvas(m._canvas); m._canvas = c; m._ctx = c.getContext('2d'); }
     const uid = m._uid || m._fillLayerId;
     if(uid){
-      for(const st of ['fill','pencil','watercolor']){
+      for(const st of ['fill','pencil','watercolor','oil']){
         const lk = page.layers.find(l=>l.type===st && l._drawLayerId===uid);
         if(!lk || !lk._canvas || lk._canvas.width===0) continue;
         const li = page.layers.indexOf(lk);
-        const LC = st==='pencil' ? PencilLayer : (st==='watercolor' ? WatercolorLayer : FillLayer);
+        const LC = st==='pencil' ? PencilLayer : (st==='watercolor' ? WatercolorLayer : (st==='oil' ? OilLayer : FillLayer));
         const n = new LC();   // objeto nuevo: sin estado residual de vistas previas ni caché de historial de la capa anterior
         const mc = _msFlipCanvas(lk._canvas);
         n._canvas = mc; n._ctx = mc.getContext('2d');
@@ -8547,7 +8617,7 @@ function _msMirrorLayer(m, a2, page, hooks){
 // Refleja los objetos `idxs` (índices en edLayers) como una sola pieza. Devuelve true si se hizo algo.
 function _msMirrorSelection(idxs){
   const page = edPages[edCurrentPage]; if(!page) return false;
-  const all = (idxs||[]).filter(i=>{ const l=edLayers[i]; return l && l.type!=='fill' && l.type!=='pencil' && l.type!=='watercolor' && l.type!=='draw'; });
+  const all = (idxs||[]).filter(i=>{ const l=edLayers[i]; return l && l.type!=='fill' && l.type!=='pencil' && l.type!=='watercolor'&&l.type!=='oil' && l.type!=='draw'; });
   if(!all.length) return false;
   const ab = _msAabbX(all); if(!ab) return false;
   const movers = all.filter(i=>!edLayers[i].locked);
@@ -8559,7 +8629,7 @@ function _msMirrorSelection(idxs){
     const m = edLayers[i]; if(!m || m.type!=='stroke') return false;
     if(m._canvasUnloaded) return true;
     const uid = m._uid || m._fillLayerId;
-    return !!uid && page.layers.some(l=>(l.type==='fill'||l.type==='pencil'||l.type==='watercolor') && l._drawLayerId===uid && l._canvasUnloaded);
+    return !!uid && page.layers.some(l=>(l.type==='fill'||l.type==='pencil'||l.type==='watercolor'||l.type==='oil') && l._drawLayerId===uid && l._canvasUnloaded);
   })){ edToast(I18n.t('admin_loading')); return false; }
   const a2 = ab[0] + ab[1];
   edPushHistory();   // estado «antes» (el historial guarda el estado DESPUÉS de cada acción: abajo se apunta el final)
@@ -8673,6 +8743,7 @@ function _edRenderDrawTmp(ctx) {
   };
   _dt(_edTmp.bucket);
   _dt(_edTmp.watercolor);
+  _dt(_edTmp.oil);   // v43.12: el óleo va entre la acuarela y el lápiz (orden canónico del grupo)
   _dt(_edTmp.pencil);
   // v42.42: con tinta de alta resolución reeditada, la sesión enseña la tinta original a su densidad nativa y sólo lo editado a 1× (ver _edHiSessDrawPen)
   if (!(_edHiSess && _edHiSessDrawPen(ctx))) _dt(_edTmp.pen);
@@ -8810,6 +8881,9 @@ function _edRenderFrameInner(ctx, excludeLayerIdx = -1, drawTmpMode = 'inline') 
   const _linkedWatercolor = _linkedDraw?._watercolorLayerId
     ? edLayers.find(l => l.type === 'watercolor' && l._drawLayerId === _linkedDraw._uid)
     : null;
+  const _linkedOil = _linkedDraw?._oilLayerId   // v43.12
+    ? edLayers.find(l => l.type === 'oil' && l._drawLayerId === _linkedDraw._uid)
+    : null;
 
   const _isDimmed = (l, i) => {
     if (!_anyEditing) return false;
@@ -8817,6 +8891,7 @@ function _edRenderFrameInner(ctx, excludeLayerIdx = -1, drawTmpMode = 'inline') 
     if (_linkedFill && l === _linkedFill) return false;
     if (_linkedPencil && l === _linkedPencil) return false;
     if (_linkedWatercolor && l === _linkedWatercolor) return false;
+    if (_linkedOil && l === _linkedOil) return false;   // v43.12
     if (_editingDraw) {
       // En modo dibujo: solo el DrawLayer activo y sus capas vinculadas van al 100%
       if (l === _activeDraw) return false;
@@ -8852,6 +8927,7 @@ function _edRenderFrameInner(ctx, excludeLayerIdx = -1, drawTmpMode = 'inline') 
       if(_linkedFill)       _liftSet.add(_linkedFill);
       if(_linkedPencil)     _liftSet.add(_linkedPencil);
       if(_linkedWatercolor) _liftSet.add(_linkedWatercolor);
+      if(_linkedOil)        _liftSet.add(_linkedOil);   // v43.12
     }
   } else if(_anyEditing && _editingShape && !_editingDraw && drawTmpMode === 'inline'){
     // v41.59 — EDICIÓN DE DIBUJO VECTORIAL (formas y rectas, nuevas o reeditadas): lo mismo que
@@ -8887,7 +8963,7 @@ function _edRenderFrameInner(ctx, excludeLayerIdx = -1, drawTmpMode = 'inline') 
   // acuarela, gif) con su factor de dimming — extraído tal cual del forEach de abajo para
   // poder reutilizarlo al pintar el objeto en edición al final (_liftSet).
   const _paintNonTextLayer = (l, dimFactor) => {
-    if(l.type==='fill' || l.type==='pencil' || l.type==='watercolor'){
+    if(l.type==='fill' || l.type==='pencil' || l.type==='watercolor'||l.type==='oil'){
       ctx.globalAlpha = (l.opacity??1)*dimFactor;
       l.draw(ctx);
       ctx.globalAlpha = 1;
@@ -8936,6 +9012,7 @@ function _edRenderFrameInner(ctx, excludeLayerIdx = -1, drawTmpMode = 'inline') 
     if(_editingDraw && l.type==='fill'       && _linkedFill       && l===_linkedFill)       return;
     if(_editingDraw && l.type==='pencil'     && _linkedPencil     && l===_linkedPencil)     return;
     if(_editingDraw && l.type==='watercolor' && _linkedWatercolor && l===_linkedWatercolor) return;
+    if(_editingDraw && l.type==='oil'        && _linkedOil        && l===_linkedOil)        return;   // v43.12
     if(l.hidden) return; // capa oculta por el usuario desde el panel de capas
     if(_isolate && _isDimmed(l, i)) return; // v43.09: vista aislada — lo atenuado de la sesión no se pinta
     _paintNonTextLayer(l, _isDimmed(l, i) ? 0.5 : 1);
@@ -9174,7 +9251,7 @@ function edRedraw(){
     const _la = edLayers[edSelectedIdx];
     // Solo cachear capas sin canvas propio pesado (draw/fill/pencil/watercolor/gif tienen su propio canvas grande)
     const _cacheable = _la &&
-      !['draw','fill','pencil','watercolor','gif','stroke'].includes(_la.type);
+      !['draw','fill','pencil','watercolor','oil','gif','stroke'].includes(_la.type);
     if (_cacheable) {
       const cw = edCanvas.width, ch = edCanvas.height;
       if (!_edDragStatic.canvas ||
@@ -9760,7 +9837,7 @@ function _edUnlockFromLockIcon() {
         const uid = la._uid || la._fillLayerId;
         if(uid){
           edLayers.forEach(l => {
-            if((l.type==='fill'||l.type==='pencil'||l.type==='watercolor') && l._drawLayerId===uid) l.locked = false;
+            if((l.type==='fill'||l.type==='pencil'||l.type==='watercolor'||l.type==='oil') && l._drawLayerId===uid) l.locked = false;
           });
         }
       }
@@ -11063,14 +11140,14 @@ function _edCropHandleCanvasEnd() {
 // _drawLayerId a cualquiera de los ids que el trazo conoce (_uid o las marcas *LayerId; en un dibujo bien formado son
 // el mismo valor, pero uno antiguo o retocado puede conservar solo alguno).
 function _edCropGroupInfo(la, layers) {
-  const ids = [la._uid, la._fillLayerId, la._pencilLayerId, la._watercolorLayerId]
+  const ids = [la._uid, la._fillLayerId, la._pencilLayerId, la._watercolorLayerId, la._oilLayerId]
     .filter((v, i, a) => v && a.indexOf(v) === i);
   const find = t => {
     for (const id of ids) { const c = layers.find(l => l.type === t && l._drawLayerId === id); if (c) return c; }
     return null;
   };
-  const fill = find('fill'), watercolor = find('watercolor'), pencil = find('pencil');
-  return { uid: ids[0] || null, fill, watercolor, pencil, any: !!(fill || watercolor || pencil) };
+  const fill = find('fill'), watercolor = find('watercolor'), oil = find('oil'), pencil = find('pencil');
+  return { uid: ids[0] || null, fill, watercolor, oil, pencil, any: !!(fill || watercolor || oil || pencil) };
 }
 
 // v41.81 — Red de seguridad al acabar un recorte: cada pieza (la de dentro y la de fuera) queda como un dibujo a mano
@@ -11088,12 +11165,12 @@ function _edNormalizeCropPieces(page) {
     const sl = L.find(l => l.type === 'stroke' && l._uid === uid);
     if (!sl) continue;
     const sub = {};
-    for (const [flag, t] of [['_fillLayerId', 'fill'], ['_watercolorLayerId', 'watercolor'], ['_pencilLayerId', 'pencil']]) {
+    for (const [flag, t] of [['_fillLayerId', 'fill'], ['_watercolorLayerId', 'watercolor'], ['_oilLayerId', 'oil'], ['_pencilLayerId', 'pencil']]) {
       const c = L.find(l => l.type === t && l._drawLayerId === uid) || null;
       sub[t] = c;
       if (c) sl[flag] = uid; else delete sl[flag];
     }
-    const subs = [sub.fill, sub.watercolor, sub.pencil].filter(Boolean);
+    const subs = [sub.fill, sub.watercolor, sub.oil, sub.pencil].filter(Boolean);
     if (!subs.length) continue;
     const i = L.indexOf(sl);
     let ordered = i >= subs.length;
@@ -11146,10 +11223,12 @@ function _edApplyCrop() {
       const _nf  = newLayer._newFill;       delete newLayer._newFill;
       const _np  = newLayer._newPencil;     delete newLayer._newPencil;
       const _nwc = newLayer._newWatercolor; delete newLayer._newWatercolor;
-      if (_nf || _np || _nwc) {
+      const _no  = newLayer._newOil;        delete newLayer._newOil;   // v43.12
+      if (_nf || _np || _nwc || _no) {
         const _subs = [];
         if (_nf)  _subs.push(_nf);
         if (_nwc) _subs.push(_nwc);
+        if (_no)  _subs.push(_no);
         if (_np)  _subs.push(_np);
         edLayers.splice(insertAt, 0, ..._subs, newLayer);
         edSelectedIdx = insertAt + _subs.length; // stroke va al final del grupo
@@ -11219,7 +11298,7 @@ function _edApplyCrop() {
       // Identidad del grupo: el id del trazo (o, si lo perdió, el de sus capas) y marcas SOLO de las capas que existen.
       const _gU = _gi0.uid || ('dl_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5));
       _dlTmp._uid = _gU;
-      for (const [_k, _t] of [['_fillLayerId', 'fill'], ['_pencilLayerId', 'pencil'], ['_watercolorLayerId', 'watercolor']]) {
+      for (const [_k, _t] of [['_fillLayerId', 'fill'], ['_pencilLayerId', 'pencil'], ['_watercolorLayerId', 'watercolor'], ['_oilLayerId', 'oil']]) {
         if (_gi0[_t]) _dlTmp[_k] = _gU; else delete _dlTmp[_k];
       }
       // Lo que cada pieza conserva del dibujo original (ver _edApplyCropDraw / _edFreezeDrawLayer/_carryAttrs):
@@ -11236,6 +11315,7 @@ function _edApplyCrop() {
       _edExpandGroupLayerToWs(_gi0.fill,       _dlTmp);
       _edExpandGroupLayerToWs(_gi0.pencil,     _dlTmp);
       _edExpandGroupLayerToWs(_gi0.watercolor, _dlTmp);
+      _edExpandGroupLayerToWs(_gi0.oil,        _dlTmp);   // v43.12
       // Sustituir stroke por DrawLayer en edLayers
       const _stIdx = edLayers.indexOf(la);
       if (_stIdx >= 0) edLayers.splice(_stIdx, 1, _dlTmp);
@@ -11471,11 +11551,13 @@ function _edApplyCropStroke(la, pts, pw, ph) {
   _cropGroupLayerS('fill',       FillLayer,       'fl_',      '_newFill');
   _cropGroupLayerS('pencil',     PencilLayer,     'pencil_',  '_newPencil');
   _cropGroupLayerS('watercolor', WatercolorLayer, 'wc_',      '_newWatercolor');
+  _cropGroupLayerS('oil',        OilLayer,        'oil_',     '_newOil');   // v43.12
 
-  if (newLayer._newFill || newLayer._newPencil || newLayer._newWatercolor) newLayer._uid = _newUid;
+  if (newLayer._newFill || newLayer._newPencil || newLayer._newWatercolor || newLayer._newOil) newLayer._uid = _newUid;
   if (newLayer._newFill)       newLayer._fillLayerId       = _newUid;
   if (newLayer._newPencil)     newLayer._pencilLayerId     = _newUid;
   if (newLayer._newWatercolor) newLayer._watercolorLayerId = _newUid;
+  if (newLayer._newOil)        newLayer._oilLayerId        = _newUid;   // v43.12
 
   return newLayer;
 }
@@ -11492,6 +11574,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   const fl      = _dlUid ? edLayers.find(l => l.type === 'fill'       && l._drawLayerId === _dlUid) : null;
   const pencilL = _dlUid ? edLayers.find(l => l.type === 'pencil'     && l._drawLayerId === _dlUid) : null;
   const wcL     = _dlUid ? edLayers.find(l => l.type === 'watercolor' && l._drawLayerId === _dlUid) : null;
+  const oilL    = _dlUid ? edLayers.find(l => l.type === 'oil'        && l._drawLayerId === _dlUid) : null;   // v43.12
 
   const _drawPoly = (ctx) => {
     ctx.beginPath();
@@ -11529,7 +11612,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   for (let i = 3; i < idCheck.length; i += 4) { if (idCheck[i] > 4) { hasContent = true; break; } }
   idCheck = null;   // v43.01: ≈25 MB de ImageData que ya no hacen falta
   if (!hasContent) {
-    for (const _subLa of [fl, pencilL, wcL]) {
+    for (const _subLa of [fl, pencilL, wcL, oilL]) {
       if (!_subLa || !_subLa._canvas) continue;
       const _wsCk = document.createElement('canvas');
       _wsCk.width = W; _wsCk.height = H;
@@ -11565,9 +11648,11 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   let fillInside = null, fillOutside = null;
   let pencilInside = null, pencilOutside = null;
   let wcInside = null, wcOutside = null;
+  let oilInside = null, oilOutside = null;   // v43.12
   if (fl && fl._canvas)      { const s = _splitGroupLayer(fl);      fillInside   = s.inside; fillOutside   = s.outside; }
   if (pencilL && pencilL._canvas) { const s = _splitGroupLayer(pencilL); pencilInside = s.inside; pencilOutside = s.outside; }
   if (wcL && wcL._canvas)    { const s = _splitGroupLayer(wcL);     wcInside     = s.inside; wcOutside     = s.outside; }
+  if (oilL && oilL._canvas)  { const s = _splitGroupLayer(oilL);    oilInside    = s.inside; oilOutside    = s.outside; }
 
   // ── 4. Crear DrawLayer DENTRO con sus capas vinculadas ──
   const dlInside = new DrawLayer();
@@ -11583,7 +11668,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
     if (src && src.hidden) nl.hidden = true;
   };
   let _uidInV = null, _uidOutV = null;
-  if (fillInside || pencilInside || wcInside) {
+  if (fillInside || pencilInside || wcInside || oilInside) {
     const uidIn = Date.now().toString(36) + '_ci_' + Math.random().toString(36).slice(2,5);
     _uidInV = uidIn;
     dlInside._uid               = uidIn;
@@ -11591,6 +11676,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
     dlInside._fillLayerId       = fillInside   ? uidIn : null;
     dlInside._pencilLayerId     = pencilInside ? uidIn : null;
     dlInside._watercolorLayerId = wcInside     ? uidIn : null;
+    dlInside._oilLayerId        = oilInside    ? uidIn : null;   // v43.12
     const _makeGroupIn = (inside, LayerClass, prefix, src) => {
       if (!inside) return null;
       const la = new LayerClass();
@@ -11605,6 +11691,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
     dlInside._flInside     = _makeGroupIn(fillInside,   FillLayer,       'fl_',     fl);
     dlInside._pencilInside = _makeGroupIn(pencilInside, PencilLayer,     'pencil_', pencilL);
     dlInside._wcInside     = _makeGroupIn(wcInside,     WatercolorLayer, 'wc_',     wcL);
+    dlInside._oilInside    = _makeGroupIn(oilInside,    OilLayer,        'oil_',    oilL);   // v43.12
   }
 
   // ── 5. Crear DrawLayer FUERA con sus capas vinculadas ──
@@ -11614,13 +11701,14 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   dlOutside.opacity = dl.opacity ?? 1;
   dlOutside.locked  = dl.locked || false;
   _edCarryMotionPath(dl, dlOutside); // v41.56: el resto del dibujo recortado (el original) conserva su trayectoria
-  if (fillOutside || pencilOutside || wcOutside) {
+  if (fillOutside || pencilOutside || wcOutside || oilOutside) {
     const uidOut = (Date.now()+1).toString(36) + '_co_' + Math.random().toString(36).slice(2,5);
     _uidOutV = uidOut;
     dlOutside._uid               = uidOut;
     dlOutside._fillLayerId       = fillOutside   ? uidOut : null;
     dlOutside._pencilLayerId     = pencilOutside ? uidOut : null;
     dlOutside._watercolorLayerId = wcOutside     ? uidOut : null;
+    dlOutside._oilLayerId        = oilOutside    ? uidOut : null;   // v43.12
     const _makeGroupOut = (outside, LayerClass, prefix, src) => {
       if (!outside) return null;
       const la = new LayerClass();
@@ -11635,6 +11723,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
     dlOutside._flOutside     = _makeGroupOut(fillOutside,   FillLayer,       'fl_',     fl);
     dlOutside._pencilOutside = _makeGroupOut(pencilOutside, PencilLayer,     'pencil_', pencilL);
     dlOutside._wcOutside     = _makeGroupOut(wcOutside,     WatercolorLayer, 'wc_',     wcL);
+    dlOutside._oilOutside    = _makeGroupOut(oilOutside,    OilLayer,        'oil_',    oilL);   // v43.12
   }
   // v41.81 — atributos del dibujo original que viajan a cada pieza al congelarla (ver _edFreezeDrawLayer/_carryAttrs).
   if (dl._cropAttrs) {
@@ -11655,7 +11744,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   const origIdx = page ? page.layers.indexOf(dl) : -1;
   if (origIdx >= 0) {
     // Eliminar todas las capas vinculadas originales
-    for (const _orig of [wcL, pencilL, fl]) {
+    for (const _orig of [wcL, oilL, pencilL, fl]) {
       if (_orig) {
         const _oi = page.layers.indexOf(_orig);
         if (_oi >= 0) page.layers.splice(_oi, 1);
@@ -11668,6 +11757,7 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
       const replacements = [];
       if (dlOutside._flOutside)     replacements.push(dlOutside._flOutside);
       if (dlOutside._wcOutside)     replacements.push(dlOutside._wcOutside);
+      if (dlOutside._oilOutside)    replacements.push(dlOutside._oilOutside);   // v43.12
       if (dlOutside._pencilOutside) replacements.push(dlOutside._pencilOutside);
       replacements.push(dlOutside);
       page.layers.splice(dlIdx, 1, ...replacements);
@@ -11679,10 +11769,10 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   // Insertar capas inside en edLayers ANTES de llamar _onDone/_finish,
   // porque _finish llama _edFreezeAllDrawLayers que busca las capas en page.layers.
   // Insertarlas provisionalmente al final — _finish las recolocará.
-  for (const _ins of [dlInside._flInside, dlInside._wcInside, dlInside._pencilInside]) {
+  for (const _ins of [dlInside._flInside, dlInside._wcInside, dlInside._oilInside, dlInside._pencilInside]) {
     if (_ins) { edLayers.push(_ins); }
   }
-  if (dlInside._flInside || dlInside._wcInside || dlInside._pencilInside) {
+  if (dlInside._flInside || dlInside._wcInside || dlInside._oilInside || dlInside._pencilInside) {
     edPages[edCurrentPage].layers = edLayers;
   }
 
@@ -11696,14 +11786,15 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
   // (igual que hace _edFreezeDrawLayer). Insertarlas una a una justo-antes-del-stroke en el
   // orden ['pencil','watercolor','fill'] invertía el resultado final a [pencil,watercolor,fill],
   // dejando el relleno por ENCIMA de la acuarela y el lápiz en la pieza recortada.
-  if (dlInside._flInside || dlInside._pencilInside || dlInside._wcInside) {
+  if (dlInside._flInside || dlInside._pencilInside || dlInside._wcInside || dlInside._oilInside) {
     const _uidIn = dlInside._uid;
     const _sl = edLayers.find(l => l.type === 'stroke' && l._uid === _uidIn);
     if (_sl) {
       const _fLnkIn = edLayers.find(l => l.type === 'fill'       && l._drawLayerId === _uidIn);
       const _wLnkIn = edLayers.find(l => l.type === 'watercolor' && l._drawLayerId === _uidIn);
+      const _oLnkIn = edLayers.find(l => l.type === 'oil'        && l._drawLayerId === _uidIn);   // v43.12
       const _pLnkIn = edLayers.find(l => l.type === 'pencil'     && l._drawLayerId === _uidIn);
-      const _subIn = [_fLnkIn, _wLnkIn, _pLnkIn].filter(l => l && edLayers.includes(l));
+      const _subIn = [_fLnkIn, _wLnkIn, _oLnkIn, _pLnkIn].filter(l => l && edLayers.includes(l));
       if (_subIn.length > 0) {
         const _slIdx0 = edLayers.indexOf(_sl);
         const _subIdxsIn = _subIn.map(l => edLayers.indexOf(l)).filter(i => i >= 0 && i !== _slIdx0);
@@ -11716,14 +11807,16 @@ function _edApplyCropDraw(dl, pts, pw, ph, _onDone) {
     delete dlInside._flInside;
     delete dlInside._pencilInside;
     delete dlInside._wcInside;
+    delete dlInside._oilInside;   // v43.12
   }
   // Limpiar refs temporales de outside
   delete dlOutside._flOutside;
   delete dlOutside._pencilOutside;
   delete dlOutside._wcOutside;
+  delete dlOutside._oilOutside;   // v43.12
   // v43.01 — los lienzos del dibujo ORIGINAL ya no están en ninguna hoja (sustituidos por las dos piezas): se sueltan ahora, no cuando el navegador
   // se acuerde (cada uno ≈25 MB; con relleno, acuarela y lápiz eran hasta 4 más sobre el pico del recorte).
-  if (origIdx >= 0) { _cxgFree(srcCanvas); for (const _o of [fl, pencilL, wcL]) if (_o) _cxgFree(_o._canvas); }
+  if (origIdx >= 0) { _cxgFree(srcCanvas); for (const _o of [fl, pencilL, wcL, oilL]) if (_o) _cxgFree(_o._canvas); }
 }
 
 // Punto único para "eliminar hoja", llamado tanto desde el menú "Hoja ▾"
@@ -11810,7 +11903,7 @@ function edDeletePage(){
 function _edUnloadPageCanvases(pageIdx) {
   const page = edPages[pageIdx];
   if (!page || !page.layers) return;
-  const _heavyTypes = ['fill','pencil','watercolor','draw','stroke'];
+  const _heavyTypes = ['fill','pencil','watercolor','oil','draw','stroke'];
   page.layers.forEach(l => {
     if (!l || !_heavyTypes.includes(l.type) || l._canvasUnloaded) return;
     if (!l._canvas || l._canvas.width === 0) return; // nada que descargar
@@ -12093,7 +12186,7 @@ async function _edEnsurePageThumb(idx) {
    que se haya llegado a ella.
    Desactivable: window._edBgDisabled = true  ·  localStorage.cx_bgload = '0'.
    ══════════════════════════════════════════════════════════════════════════════════════════ */
-const _ED_BG_HEAVY = ['fill', 'pencil', 'watercolor', 'draw', 'stroke'];
+const _ED_BG_HEAVY = ['fill', 'pencil', 'watercolor', 'oil','draw', 'stroke'];
 const _ED_BG_HEAVY_PX = 1.5e6;        // a partir de este tamaño de canvas, trabajo «pesado» (el DrawLayer son 6,3 Mpx)
 const _ED_BG_COOLDOWN_MS = 250;       // calma mínima tras la última interacción para trabajo ligero
 const _ED_BG_COOLDOWN_HEAVY_MS = 900; // ... y para reconstruir una capa pesada
@@ -13133,7 +13226,7 @@ function _edRenderPageThumb(canvas, page, pageIdx){
         offCtx.setTransform(1,0,0,1,-mx,-my);
       }
     } else if(l.type==='image') l.draw(offCtx,off);
-    else if(l.type==='fill'||l.type==='pencil'||l.type==='watercolor') _drawGroupLayer(l);
+    else if(l.type==='fill'||l.type==='pencil'||l.type==='watercolor'||l.type==='oil') _drawGroupLayer(l);
     else { offCtx.globalAlpha=l.opacity??1; l.draw(offCtx); offCtx.globalAlpha=1; }   // draw, stroke, shape, line
   });
   offCtx.globalAlpha=_plan.texts.length ? (page.textLayerOpacity??1) : 1;
@@ -13434,6 +13527,7 @@ function _edDuplicateGroup(gid) {
       if (slCopy._fillLayerId)       slCopy._fillLayerId       = _npid;
       if (slCopy._pencilLayerId)     slCopy._pencilLayerId     = _npid;
       if (slCopy._watercolorLayerId) slCopy._watercolorLayerId = _npid;
+      if (slCopy._oilLayerId)        slCopy._oilLayerId        = _npid;   // v43.12
       slCopy._uid = _npid;
       // Función helper para clonar sub-capa
       function _cloneGrpSub(type, LayerClass, prefix) {
@@ -13457,12 +13551,14 @@ function _edDuplicateGroup(gid) {
       const flCopy = _cloneGrpSub('fill', FillLayer, 'fl_');
       const plCopy = _cloneGrpSub('pencil', PencilLayer, 'pencil_');
       const wlCopy = _cloneGrpSub('watercolor', WatercolorLayer, 'wc_');
-      // Orden correcto del grupo: fill → watercolor → pencil → stroke
+      const olCopy = _cloneGrpSub('oil', OilLayer, 'oil_');   // v43.12
+      // Orden correcto del grupo: fill → watercolor → oil → pencil → stroke
       if (flCopy) copies.push(flCopy);
       if (wlCopy) copies.push(wlCopy);
+      if (olCopy) copies.push(olCopy);
       if (plCopy) copies.push(plCopy);
       copies.push(slCopy);
-    } else if (la.type !== 'fill' && la.type !== 'pencil' && la.type !== 'watercolor') {
+    } else if (la.type !== 'fill' && la.type !== 'pencil' && la.type !== 'watercolor'&&la.type!=='oil') {
       // Otros tipos sin sub-capas (image, shape, line, text, bubble)
       // v41.06 — BUGFIX: mismo fallo de edOrientation ausente que en el
       // clonado del stroke, justo arriba — ver comentario allí.
@@ -13497,7 +13593,7 @@ function _edDuplicateGroup(gid) {
     const la = edLayers[i];
     const _mUid = la && (la._uid || la._fillLayerId);
     if (!_mUid) return;
-    ['fill', 'pencil', 'watercolor'].forEach(t => {
+    ['fill', 'pencil', 'watercolor', 'oil'].forEach(t => {
       const _si = edLayers.findIndex(l => l.type === t && l._drawLayerId === _mUid);
       if (_si > _maxIdx) _maxIdx = _si;
     });
@@ -13557,6 +13653,7 @@ function edDuplicateSelected(){
   const _flOrig      = _uidOrig ? edLayers.find(l=>l.type==='fill'       && l._drawLayerId===_uidOrig) : null;
   const _pencilOrig  = _uidOrig ? edLayers.find(l=>l.type==='pencil'     && l._drawLayerId===_uidOrig) : null;
   const _wcOrig      = _uidOrig ? edLayers.find(l=>l.type==='watercolor' && l._drawLayerId===_uidOrig) : null;
+  const _oilOrig     = _uidOrig ? edLayers.find(l=>l.type==='oil'        && l._drawLayerId===_uidOrig) : null;   // v43.12
   // Serializar y deserializar la capa principal
   const serialized = edSerLayer(la, true);
   if(!serialized) return;
@@ -13599,8 +13696,8 @@ function edDuplicateSelected(){
   }
 
   // Si había capas vinculadas: crear copias independientes con nuevo ID
-  const _hasGroup = !!(_flOrig || _pencilOrig || _wcOrig || copy._fillLayerId || copy._pencilLayerId || copy._watercolorLayerId);
-  let _flCopy = null, _pencilCopy = null, _wcCopy = null;
+  const _hasGroup = !!(_flOrig || _pencilOrig || _wcOrig || _oilOrig || copy._fillLayerId || copy._pencilLayerId || copy._watercolorLayerId || copy._oilLayerId);
+  let _flCopy = null, _pencilCopy = null, _wcCopy = null, _oilCopy = null;
   if(_hasGroup){
     const _npid = _edGenUid();
     // Remapear TODOS los flags que la copia ya trae heredados del original ANTES de
@@ -13609,17 +13706,19 @@ function edDuplicateSelected(){
     if(copy._fillLayerId)       copy._fillLayerId       = _npid;
     if(copy._pencilLayerId)     copy._pencilLayerId     = _npid;
     if(copy._watercolorLayerId) copy._watercolorLayerId = _npid;
+    if(copy._oilLayerId)        copy._oilLayerId        = _npid;   // v43.12
     copy._uid = _npid;
     _flCopy     = _cloneGroupLayer(_flOrig,     FillLayer,       'fl_',     _npid);
     _pencilCopy = _cloneGroupLayer(_pencilOrig, PencilLayer,     'pencil_', _npid);
     _wcCopy     = _cloneGroupLayer(_wcOrig,     WatercolorLayer, 'wc_',     _npid);
+    _oilCopy    = _cloneGroupLayer(_oilOrig,    OilLayer,        'oil_',    _npid);   // v43.12
   } else {
     delete copy._fillLayerId; delete copy._pencilLayerId;
-    delete copy._watercolorLayerId; delete copy._uid;
+    delete copy._watercolorLayerId; delete copy._oilLayerId; delete copy._uid;
   }
-  // Insertar: [fill, watercolor, pencil, stroke] en orden
+  // Insertar: [fill, watercolor, oil, pencil, stroke] en orden
   const insertAt = edSelectedIdx + 1;
-  const toInsert = [_flCopy, _wcCopy, _pencilCopy, copy].filter(Boolean);
+  const toInsert = [_flCopy, _wcCopy, _oilCopy, _pencilCopy, copy].filter(Boolean);
   edLayers.splice(insertAt, 0, ...toInsert);
   edSelectedIdx = insertAt + toInsert.length - 1; // apuntar al StrokeLayer
   edPushHistory(); edRedraw();
@@ -13644,7 +13743,7 @@ function _edDuplicateMulti(){
   // Objetos de nivel superior (nunca relleno/lápiz/acuarela sueltos: viajan con su trazo), de abajo a arriba en el apilado
   const idxs = [...new Set(edMultiSel)].filter(i => {
     const l = edLayers[i];
-    return l && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor';
+    return l && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor'&&l.type!=='oil';
   }).sort((a, b) => a - b);
   if(!idxs.length) return false;
 
@@ -13676,14 +13775,14 @@ function _edDuplicateMulti(){
     if(i > maxIdx) maxIdx = i;
     const _uid = la._uid || la._fillLayerId;
     if(_uid){
-      ['fill', 'watercolor', 'pencil'].forEach(t => {
+      ['fill', 'watercolor', 'oil', 'pencil'].forEach(t => {
         const si = edLayers.findIndex(l => l.type === t && l._drawLayerId === _uid);
         if(si < 0) return;
         if(si > maxIdx) maxIdx = si;
         const sc = _clone(edLayers[si]); if(!sc) return;
         const nu = newUidFor(_uid);
         sc._drawLayerId = nu;
-        sc._uid = (t === 'fill' ? 'fl_' : (t === 'pencil' ? 'pencil_' : 'wc_')) + nu;
+        sc._uid = (t === 'fill' ? 'fl_' : (t === 'pencil' ? 'pencil_' : (t === 'oil' ? 'oil_' : 'wc_'))) + nu;
         copies.push(sc);
       });
     }
@@ -13694,6 +13793,7 @@ function _edDuplicateMulti(){
       if(c._fillLayerId)       c._fillLayerId       = nu;
       if(c._pencilLayerId)     c._pencilLayerId     = nu;
       if(c._watercolorLayerId) c._watercolorLayerId = nu;
+      if(c._oilLayerId)        c._oilLayerId        = nu;   // v43.12
     }
     copies.push(c); topLevel.push(c);
   });
@@ -13810,7 +13910,7 @@ function _edBuildClipboardPayload(){
   // edMultiSel ya debería estarlo, por si acaso.
   idxs = idxs.filter(i => {
     const l = edLayers[i];
-    return l && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor';
+    return l && l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor'&&l.type!=='oil';
   }).sort((a,b)=>a-b);
   if(!idxs.length) return null;
 
@@ -13828,7 +13928,7 @@ function _edBuildClipboardPayload(){
     // (fill → watercolor → pencil → stroke), igual que hace _edDuplicateGroup.
     const _uid = la._uid || la._fillLayerId;
     if(_uid){
-      ['fill','watercolor','pencil'].forEach(t => {
+      ['fill','watercolor','oil','pencil'].forEach(t => {
         const sub = edLayers.find(l => l.type===t && l._drawLayerId===_uid);
         if(sub){ const s = edSerLayer(sub, true); if(s) items.push(s); }
       });
@@ -13981,11 +14081,11 @@ function _edApplyClipboardEnvelope(envelope, targetPos){
 
     if(copy.groupId) copy.groupId = newGroupIdFor(copy.groupId);
 
-    if(copy.type === 'fill' || copy.type === 'pencil' || copy.type === 'watercolor'){
+    if(copy.type === 'fill' || copy.type === 'pencil' || copy.type === 'watercolor'||copy.type==='oil'){
       if(copy._drawLayerId){
         const nu = newUidFor(copy._drawLayerId);
         copy._drawLayerId = nu;
-        const _prefix = copy.type === 'fill' ? 'fl_' : (copy.type === 'pencil' ? 'pencil_' : 'wc_');
+        const _prefix = copy.type === 'fill' ? 'fl_' : (copy.type === 'pencil' ? 'pencil_' : (copy.type === 'oil' ? 'oil_' : 'wc_'));
         copy._uid = _prefix + nu;
       }
     } else {
@@ -13996,6 +14096,7 @@ function _edApplyClipboardEnvelope(envelope, targetPos){
         if(copy._fillLayerId)       copy._fillLayerId        = nu;
         if(copy._pencilLayerId)     copy._pencilLayerId      = nu;
         if(copy._watercolorLayerId) copy._watercolorLayerId  = nu;
+        if(copy._oilLayerId)        copy._oilLayerId         = nu;   // v43.12
       }
       topLevel.push(copy);
     }
@@ -14176,7 +14277,7 @@ function _edCtxLayerHit(l, nx, ny, preciso){
   else if(BaseLayer.prototype.contains.call(l, nx, ny)) return true;
   const _uid = l._uid || l._fillLayerId;
   if(_uid){
-    for(const t of ['fill','pencil','watercolor']){
+    for(const t of ['fill','pencil','watercolor','oil']){
       const sub = edLayers.find(x => x.type===t && x._drawLayerId===_uid);
       if(sub && BaseLayer.prototype.contains.call(sub, nx, ny)) return true;
     }
@@ -14406,7 +14507,7 @@ function _edCtxTriggerLock(idx){
       const uid = l._uid || l._fillLayerId;
       if(uid){
         edLayers.forEach(sl => {
-          if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor') && sl._drawLayerId===uid) sl.locked = true;
+          if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor'||sl.type==='oil') && sl._drawLayerId===uid) sl.locked = true;
         });
       }
     }
@@ -14511,7 +14612,7 @@ function edMirrorSelected(){
       // Reflejar también pencil y watercolor del grupo con el mismo eje
       const _mirDlUid = la._uid || la._fillLayerId;
       if (_mirDlUid) {
-        for (const _t of ['fill','pencil','watercolor']) {
+        for (const _t of ['fill','pencil','watercolor','oil']) {
           const _lnk = edPages[edCurrentPage]?.layers.find(l=>l.type===_t&&l._drawLayerId===_mirDlUid);
           if (!_lnk || !_lnk._canvas) continue;
           const _mW=_lnk._canvas.width, _mH=_lnk._canvas.height;
@@ -14591,12 +14692,12 @@ function edMirrorSelected(){
     const _mirSlUid = la._uid || la._fillLayerId;
     if (_mirSlUid) {
       const _page = edPages[edCurrentPage];
-      for (const _t of ['fill','pencil','watercolor']) {
+      for (const _t of ['fill','pencil','watercolor','oil']) {
         const _lnkS = _page?.layers.find(l=>l.type===_t&&l._drawLayerId===_mirSlUid);
         if (!_lnkS || !_lnkS._canvas || _lnkS._canvas.width === 0) continue;
         const _idx = _page.layers.indexOf(_lnkS);
         // Crear objeto nuevo limpio — sin estado residual de gestos anteriores
-        const _LayerClass = _t==='pencil' ? PencilLayer : (_t==='watercolor' ? WatercolorLayer : FillLayer);
+        const _LayerClass = _t==='pencil' ? PencilLayer : (_t==='watercolor' ? WatercolorLayer : (_t==='oil' ? OilLayer : FillLayer));
         const _nuevo = new _LayerClass();
         // Canvas reflejado
         const _mc = document.createElement('canvas');
@@ -14699,7 +14800,7 @@ function _edRemoveLayersWithCompanions(page, mainIdxs){
     const u = m._uid || m._fillLayerId; if(u) uids.add(u);
   }
   if(uids.size) for(const l of L){
-    if(l && (l.type==='fill' || l.type==='pencil' || l.type==='watercolor') && uids.has(l._drawLayerId)) del.add(l);
+    if(l && (l.type==='fill' || l.type==='pencil' || l.type==='watercolor'||l.type==='oil') && uids.has(l._drawLayerId)) del.add(l);
   }
   let w = 0;
   for(let r = 0; r < L.length; r++){ if(!del.has(L[r])) L[w++] = L[r]; }
@@ -14719,7 +14820,7 @@ function edDeleteSelected(){
   if(_delLay) {
     const _delUid = _delLay._uid || _delLay._fillLayerId;
     if (_delUid) {
-      for (const _t of ['fill','pencil','watercolor']) {
+      for (const _t of ['fill','pencil','watercolor','oil']) {
         const _di = edLayers.findIndex(l=>l.type===_t&&l._drawLayerId===_delUid);
         if(_di>=0){ edLayers.splice(_di,1); if(_di<edSelectedIdx) edSelectedIdx--; }
       }
@@ -15869,7 +15970,7 @@ function _edMpPreviewStop() {
     if (_psUid) {
       const _psPg = edPages[edCurrentPage];
       if (_psPg) (_psPg.layers||[]).forEach(_lk => {
-        if ((_lk.type==='fill'||_lk.type==='pencil'||_lk.type==='watercolor') && _lk._drawLayerId===_psUid) {
+        if ((_lk.type==='fill'||_lk.type==='pencil'||_lk.type==='watercolor'||_lk.type==='oil') && _lk._drawLayerId===_psUid) {
           delete _lk._pathCurX; delete _lk._pathCurY; delete _lk._pathCurRotDeg;
         }
       });
@@ -16932,7 +17033,7 @@ function _edPickToBase(l, nx, ny, st) {
   if (!l || !st || st.px == null) return null;                 // sin trayectoria (solo fotogramas): se ve en su sitio
   const pw = edPageW(), ph = edPageH(), t = l.type;
   // Dibujo a mano y su relleno de lienzo completo: solo se TRASLADAN (DrawLayer.draw / FillLayer.draw con _isWorkspaceCanvas)
-  if (t === 'draw' || (l._isWorkspaceCanvas && (t === 'fill' || t === 'pencil' || t === 'watercolor'))) {
+  if (t === 'draw' || (l._isWorkspaceCanvas && (t === 'fill' || t === 'pencil' || t === 'watercolor' || t === 'oil'))) {
     return { x: nx - (st.px - (l.x || 0.5)), y: ny - (st.py - (l.y || 0.5)) };
   }
   // Resto de capas: centro en (px,py) y giro rotation + st.rot alrededor de él (el bocadillo no gira: BubbleLayer.draw no rota)
@@ -16982,7 +17083,7 @@ function _edPickAt(nx, ny, o){
   for(let i = L.length - 1; i >= 0; i--){
     const l = L[i];
     if(!usable(l) || l.type === 'text' || l.type === 'bubble') continue;
-    if(l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'){
+    if(l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'||l.type==='oil'){
       if(!hit(l)) continue;
       const oi = ownerOf(l);
       if(oi >= 0 && allowed(oi) && typeOk(L[oi])) return oi;   // v42.76: el dueño NO necesita verse (su tinta puede estar oculta)
@@ -17014,8 +17115,8 @@ function _edPickAt(nx, ny, o){
 // Estas funciones son la única copia de esa regla fuera del editor: exportar hoja y selección (PNG/JPG/SVG), página publicada y portada, las dos
 // miniaturas y la conversión hoja→animación la usan. No tocan nada: solo deciden qué se pinta y en qué orden.
 // ═════════════════════════════════════════════════════════════════════════════════════════════════
-const _ED_PAINT_TYPES = { fill: 1, pencil: 1, watercolor: 1, image: 1, draw: 1, stroke: 1, shape: 1, line: 1, gif: 1 };
-function _edIsSubLayer(l){ return !!l && (l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'); }
+const _ED_PAINT_TYPES = { fill: 1, pencil: 1, watercolor: 1, oil: 1, image: 1, draw: 1, stroke: 1, shape: 1, line: 1, gif: 1 };
+function _edIsSubLayer(l){ return !!l && (l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'||l.type==='oil'); }
 // Relleno / acuarela / lápiz vinculados a un dibujo a mano (stroke / draw), en el orden del array. Acepta los dos vínculos que existen
 // (_uid y _fillLayerId: iguales en los dibujos actuales; en datos antiguos puede faltar uno).
 function _edDrawingSubLayers(owner, layers){
@@ -17879,6 +17980,9 @@ function edOnStart(e){
       // los píxeles al estado justo anterior al primer punto.
       if(_edFastTouchArmed) _edFastTouchCancel();
       _edSmFinish(); // v41.88: si el trazo se conserva (ya consolidado), se remata su punta; si se revirtió, ya no queda nada que rematar
+      // v43.12: ídem el óleo — el trazo que se conserva se cierra (se pinta su último medio tramo y el pincel suelta la pintura recogida); si se
+      // revirtió, _edFastTouchCancel ya lo cerró y aquí no hay nada. Así no queda un trazo «abierto» que contamine el siguiente.
+      if(_edOilSt){ _edOilEnd(false); window._edWcFl = null; window._edWcLast = null; }
       edPainting = false;
       // Resetear _lastX/_lastY del DrawLayer para que el siguiente trazo
       // arranque limpio (evita el bug del "solo un punto" post-pinch).
@@ -18263,8 +18367,8 @@ function edOnStart(e){
     // En touch/pen: guardar coordenadas y esperar a pointerup para confirmar
     // que fue toque simple y no inicio de pinch
     if(e.pointerType === 'touch'){
-      if(!_edDodgeBurnActive && typeof edFillBrushType !== 'undefined' && edFillBrushType === 'watercolor'){
-        // Acuarela en touch: usar sistema _cof si está activo (cursor offset),
+      if(!_edDodgeBurnActive && _edIsLiveFillBrush()){
+        // Acuarela (y óleo) en touch: usar sistema _cof si está activo (cursor offset),
         // igual que la herramienta de dibujo normal
         const _eSavedWC = e;
         if(_cof.on){
@@ -18273,7 +18377,7 @@ function edOnStart(e){
           } else {
             window._edDrawTouchTimer = setTimeout(() => {
               if(!window._edActivePointers || window._edActivePointers.size !== 1) return;
-              if(edActiveTool !== 'fill' || edFillBrushType !== 'watercolor') return;
+              if(edActiveTool !== 'fill' || !_edIsLiveFillBrush()) return;
               _cofHandleTouch(_eSavedWC);
             }, 120);
           }
@@ -18335,15 +18439,16 @@ function edOnStart(e){
       edRedraw(); return;
     }
     if(window._edEyedropActive) return; // cuentagotas activo: no pintar ni rellenar
-    if(typeof edFillBrushType !== 'undefined' && edFillBrushType === 'watercolor'){
+    if(_edIsLiveFillBrush()){
       _edGetOrCreateDrawLayer(); // asegurar que existen las capas reales
-      const _flWC = (_edTmp.watercolor?._canvas ? { _canvas: _edTmp.watercolor._canvas, _ctx: _edTmp.watercolor._ctx, _isWorkspaceCanvas: true } : null);
+      const _lvT = _edLiveTmp();   // v43.12: acuarela u óleo
+      const _flWC = (_lvT?._canvas ? { _canvas: _lvT._canvas, _ctx: _lvT._ctx, _isWorkspaceCanvas: true } : null);
       if(_flWC){
         edPainting = true;
         if(e.pointerId !== undefined){ try{ edCanvas.setPointerCapture(e.pointerId); }catch(_){} }
         window._edWcFl = _flWC;
-        window._edWcLast = _edWatercolorStroke(_flWC, c.nx, c.ny, edDrawColor, edDrawSize, edDrawOpacity, null, null);
-        if(_edTmp.watercolor?._canvas) window._edWcFl = { _canvas: _edTmp.watercolor._canvas, _ctx: _edTmp.watercolor._ctx, _isWorkspaceCanvas: true };
+        window._edWcLast = _edLiveStroke(_flWC, c.nx, c.ny, edDrawColor, edDrawSize, edDrawOpacity, null, null);
+        if(_lvT?._canvas) window._edWcFl = { _canvas: _lvT._canvas, _ctx: _lvT._ctx, _isWorkspaceCanvas: true };
         edRedraw(); return;
       }
     }
@@ -19088,7 +19193,7 @@ function edOnStart(e){
         } else {
           window._edDrawTouchTimer = setTimeout(() => {
             if(!window._edActivePointers || window._edActivePointers.size !== 1) return;
-            if(!['draw','eraser'].includes(edActiveTool) && !(edActiveTool==='fill' && (_edDodgeBurnActive || (typeof edFillBrushType!=='undefined' && edFillBrushType==='watercolor')))) return;
+            if(!['draw','eraser'].includes(edActiveTool) && !(edActiveTool==='fill' && (_edDodgeBurnActive || _edIsLiveFillBrush()))) return;
             _cofHandleTouch(_eSaved2);
           }, 120);
         }
@@ -19096,14 +19201,14 @@ function edOnStart(e){
         // Trazo rápido con prioridad — mismo criterio que al tocar zona vacía
         _edFastTouchArmStart();
         edStartPaint(_eSaved2);
-      } else if(edActiveTool==='fill' && !_edDodgeBurnActive && typeof edFillBrushType!=='undefined' && edFillBrushType==='watercolor'){
+      } else if(edActiveTool==='fill' && !_edDodgeBurnActive && _edIsLiveFillBrush()){
         // v41.89: acuarela con prioridad, igual que tinta/lápiz/goma (ver el toque en zona vacía)
         _edFastTouchArmStart();
         edStartPaint(_eSaved2);
       } else {
         window._edDrawTouchTimer = setTimeout(() => {
           if(!window._edActivePointers || window._edActivePointers.size !== 1) return;
-          if(!(edActiveTool==='fill' && (_edDodgeBurnActive || (typeof edFillBrushType!=='undefined' && edFillBrushType==='watercolor')))) return;
+          if(!(edActiveTool==='fill' && (_edDodgeBurnActive || _edIsLiveFillBrush()))) return;
           edStartPaint(_eSaved2);
         }, 120);
       }
@@ -19954,11 +20059,11 @@ function edOnMove(e){
       window._edDbLast = edDodgeBurnStroke(_cDB.nx, _cDB.ny,
         _prevDB ? _prevDB.wx : null, _prevDB ? _prevDB.wy : null);
       edRedraw();
-    } else if(edPainting && typeof edFillBrushType !== 'undefined' && edFillBrushType === 'watercolor' && window._edWcFl){
-      // Acuarela: trazo continuo en pointermove mientras edPainting
+    } else if(edPainting && _edIsLiveFillBrush() && window._edWcFl){
+      // Acuarela (y óleo): trazo continuo en pointermove mientras edPainting
       const _cWC = edCoords(e);
       const _prev = window._edWcLast;
-      window._edWcLast = _edWatercolorStroke(
+      window._edWcLast = _edLiveStroke(
         window._edWcFl, _cWC.nx, _cWC.ny, edDrawColor, edDrawSize, edDrawOpacity,
         _prev ? _prev.wx : null, _prev ? _prev.wy : null
       );
@@ -20316,10 +20421,10 @@ function edOnMove(e){
     _tmpD.getContext('2d').drawImage(la._canvas, _dxPx, _dyPx);
     la._ctx.clearRect(0, 0, ED_CANVAS_W, ED_CANVAS_H);
     la._ctx.drawImage(_tmpD, 0, 0);
-    if(la._fillLayerId || la._pencilLayerId || la._watercolorLayerId){
+    if(la._fillLayerId || la._pencilLayerId || la._watercolorLayerId || la._oilLayerId){
       const _nudgeUid = la._uid || la._fillLayerId;
       // Mover pencil y watercolor primero (si son canvas workspace igual que fill en edición)
-      for (const _t of ['pencil','watercolor']) {
+      for (const _t of ['pencil','watercolor','oil']) {
         const _lnkN = edLayers.find(l=>l.type===_t&&l._drawLayerId===_nudgeUid);
         if (_lnkN && _lnkN._canvas) {
           const _nW=_lnkN._canvas.width, _nH=_lnkN._canvas.height;
@@ -20706,17 +20811,19 @@ function edOnEnd(e){
           _la.fillColor = edDrawColor;
           edPushHistory(); edRedraw();
         } else {
-          if(!_edDodgeBurnActive && typeof edFillBrushType !== 'undefined' && edFillBrushType === 'watercolor'){
-            const _flWCt = (_edTmp.watercolor?._canvas ? { _canvas: _edTmp.watercolor._canvas, _ctx: _edTmp.watercolor._ctx, _isWorkspaceCanvas: true } : null);
-            if(_flWCt){ _edWatercolorStroke(_flWCt,fp.nx,fp.ny,edDrawColor,edDrawSize,edDrawOpacity,null,null); edRedraw(); }
+          if(!_edDodgeBurnActive && _edIsLiveFillBrush()){
+            const _lvT1 = _edLiveTmp();
+            const _flWCt = (_lvT1?._canvas ? { _canvas: _lvT1._canvas, _ctx: _lvT1._ctx, _isWorkspaceCanvas: true } : null);
+            if(_flWCt){ _edLiveStroke(_flWCt,fp.nx,fp.ny,edDrawColor,edDrawSize,edDrawOpacity,null,null); if(edFillBrushType === 'oil') _edOilEnd(); edRedraw(); }
             else { edFloodFill(fp.nx, fp.ny); }
           } else if(_edDodgeBurnActive){ edDodgeBurnStroke(fp.nx,fp.ny,null,null); edRedraw();
           } else { edFloodFill(fp.nx, fp.ny); }
         }
       } else {
-        if(!_edDodgeBurnActive && typeof edFillBrushType !== 'undefined' && edFillBrushType === 'watercolor'){
-          const _flWCt2 = (_edTmp.watercolor?._canvas ? { _canvas: _edTmp.watercolor._canvas, _ctx: _edTmp.watercolor._ctx, _isWorkspaceCanvas: true } : null);
-          if(_flWCt2){ _edWatercolorStroke(_flWCt2,fp.nx,fp.ny,edDrawColor,edDrawSize,edDrawOpacity,null,null); edRedraw(); }
+        if(!_edDodgeBurnActive && _edIsLiveFillBrush()){
+          const _lvT2 = _edLiveTmp();
+          const _flWCt2 = (_lvT2?._canvas ? { _canvas: _lvT2._canvas, _ctx: _lvT2._ctx, _isWorkspaceCanvas: true } : null);
+          if(_flWCt2){ _edLiveStroke(_flWCt2,fp.nx,fp.ny,edDrawColor,edDrawSize,edDrawOpacity,null,null); if(edFillBrushType === 'oil') _edOilEnd(); edRedraw(); }
           else { edFloodFill(fp.nx, fp.ny); }
         } else if(_edDodgeBurnActive){ edDodgeBurnStroke(fp.nx,fp.ny,null,null); edRedraw();
         } else { edFloodFill(fp.nx, fp.ny); }
@@ -20735,7 +20842,7 @@ function edOnEnd(e){
     edRubberBand=null;
     if((rx1-rx0)>0.01 || (ry1-ry0)>0.01){
       let _found=[];
-      edLayers.forEach((la,i)=>{ if(!_edLayerEffHidden(la) && !la.locked && la.type!=='fill' && la.type!=='pencil' && la.type!=='watercolor' && _edAllCornersInside(la,rx0,ry0,rx1,ry1)) _found.push(i); });   // v42.76: _edLayerEffHidden (ver su cabecera)
+      edLayers.forEach((la,i)=>{ if(!_edLayerEffHidden(la) && !la.locked && la.type!=='fill' && la.type!=='pencil' && la.type!=='watercolor'&&la.type!=='oil' && _edAllCornersInside(la,rx0,ry0,rx1,ry1)) _found.push(i); });   // v42.76: _edLayerEffHidden (ver su cabecera)
       // Los grupos se seleccionan siempre completos, pero solo si el rubber
       // band llegó a encerrar los handlers de TODOS sus miembros — si solo
       // atrapó a alguno, el grupo entero se descarta (_edFilterPartialGroups).
@@ -20773,7 +20880,7 @@ function edOnEnd(e){
           // Los objetos bloqueados se excluyen — no son seleccionables
           // Los objetos ocultos se excluyen — no son seleccionables
           // Las sub-capas fill/pencil/watercolor no son seleccionables independientemente
-          if(!_edLayerEffHidden(la) && !la.locked && la.type!=='fill' && la.type!=='pencil' && la.type!=='watercolor' && _edAllCornersInside(la,rx0,ry0,rx1,ry1)) edMultiSel.push(i);   // v42.76
+          if(!_edLayerEffHidden(la) && !la.locked && la.type!=='fill' && la.type!=='pencil' && la.type!=='watercolor'&&la.type!=='oil' && _edAllCornersInside(la,rx0,ry0,rx1,ry1)) edMultiSel.push(i);   // v42.76
         });
         // Los grupos se seleccionan siempre completos, pero solo si el rubber
         // band llegó a encerrar los handlers de TODOS sus miembros (ver
@@ -20868,7 +20975,7 @@ function edOnEnd(e){
   // ejecutaba. La llamada real a _edDrawGradPreview vive ahora en edOnMove,
   // que es donde corresponde — ver ese archivo, dentro de
   // "if(edActiveTool==='fill'){...}". Bug reportado por Alberto.)
-  if(edPainting && (edActiveTool !== 'fill' || _edDodgeBurnActive || (typeof edFillBrushType !== 'undefined' && edFillBrushType === 'watercolor'))){
+  if(edPainting && (edActiveTool !== 'fill' || _edDodgeBurnActive || _edIsLiveFillBrush())){
     // Nuevo sistema cursor: el trazo lo gestiona _cofHandleUp → no duplicar
     if(_cof.on && _cof._strokeStarted) return;
     edSaveDrawData(); _edOffsetFirstMove = false;
@@ -21662,7 +21769,7 @@ function _edHtApply(canvas, ctx, grid){
 // Marca la zona (x,y,w,h) de `canvas` como modificada por un escritor que no es DrawLayer.continueStroke (acuarela, iluminar/oscurecer).
 function _edHistMarkCanvas(canvas, x, y, w, h){
   if(!canvas) return;
-  for(const k of ['pen', 'pencil', 'watercolor', 'bucket']){
+  for(const k of ['pen', 'pencil', 'watercolor', 'oil', 'bucket']){
     const dl = _edTmp[k];
     if(dl && dl._canvas === canvas && dl._hdAdd){ dl._hdAdd(x, y, x + w, y + h); return; }
   }
@@ -21679,7 +21786,7 @@ function _edDrawPushHistory(hint){
 }
 function _edDrawPushHistoryCore(hint){
   const _dlReal = edPages[edCurrentPage]?.layers.find(l=>l.type==='draw');
-  const srcs = [['pen', _edTmp.pen], ['pencil', _edTmp.pencil], ['watercolor', _edTmp.watercolor], ['bucket', _edTmp.bucket], ['drawLayer', _dlReal]];
+  const srcs = [['pen', _edTmp.pen], ['pencil', _edTmp.pencil], ['watercolor', _edTmp.watercolor], ['oil', _edTmp.oil], ['bucket', _edTmp.bucket], ['drawLayer', _dlReal]];
   const prev = (edDrawHistoryIdx >= 0 && edDrawHistory.length > 0) ? edDrawHistory[edDrawHistoryIdx] : null;
   let g = null;
   if(hint && hint.auto && prev && prev.g && !_edHtUnknownDirty){
@@ -21720,7 +21827,7 @@ function _edDrawApplyHistory(snapshot){
   if(!snapshot || !snapshot.g) return;
   // Invalidar estado de nivel dodge/burn: el canvas vuelve a un estado anterior
   _dbOriginMap = new WeakMap();
-  for(const k of ['pen', 'pencil', 'watercolor', 'bucket']){
+  for(const k of ['pen', 'pencil', 'watercolor', 'oil', 'bucket']){
     const dl = _edTmp[k]; if(!dl?._canvas) continue;
     _edHtApply(dl._canvas, dl._ctx, snapshot.g[k]);
     if(dl.histTake) dl.histTake(); // lo pintado antes de deshacer deja de estar «pendiente»
@@ -21900,7 +22007,7 @@ function _edDrawInitAbort() {
 // DEBAJO de la subcapa más baja de las que van por encima de ella (o justo debajo de la tinta si no hay ninguna). Antes (dibujos de 4 capas) el relleno se metía justo
 // debajo de la tinta, es decir, ENCIMA de la acuarela y el lápiz: con el relleno creado a posteriori el color habría tapado la acuarela.
 function _edGroupInsertIdx(page, dl, type){
-  const rank = { fill: 0, watercolor: 1, pencil: 2 };
+  const rank = { fill: 0, watercolor: 1, oil: 2, pencil: 3 };   // v43.12: relleno → acuarela → ÓLEO → lápiz → tinta
   let at = page.layers.indexOf(dl);
   page.layers.forEach((l, i) => { if (l._drawLayerId === dl._uid && rank[l.type] !== undefined && rank[l.type] > rank[type] && i < at) at = i; });
   return at;
@@ -22006,6 +22113,20 @@ function _edGetOrCreateDrawLayer(only){
         (window._edDrawSessionActive ? 'SESIÓN YA ACTIVA — posible recreación a media sesión' : 'sesión aún no marcada activa') +
         ' | _edTmp.watercolor en ese momento: ' + _edFCCanvasInfo(_edTmp?.watercolor?._canvas, _edTmp?.watercolor?._ctx));
       if (_wcWasOrphan) _edFCFlagIncident('_edGetOrCreateDrawLayer: backfill de WatercolorLayer en dl ya existente (dl._uid=' + dl._uid + ', desacoplada)');   // v43.10: id ausente = lo normal (dibujo disperso)
+    }
+    // v43.12 — OilLayer: SOLO si se pide expresamente (only incluye 'oil'). El óleo no se crea con «sin argumentos» (que completa relleno, lápiz y acuarela):
+    // un dibujo sin óleo no lleva esa capa ni su lienzo de ≈25 MB; nace cuando hay pintura al óleo que guardar (_edFreezeDrawLayer) o al reeditar.
+    const _olExists = dl._oilLayerId && page.layers.some(l => l.type==='oil' && l._drawLayerId===dl._uid);
+    if (!_olExists && only && only.indexOf('oil') >= 0) {
+      dl._oilLayerId = dl._uid;
+      const oilL = new OilLayer();
+      oilL._drawLayerId = dl._uid;
+      oilL._uid = 'oil_' + dl._uid;
+      _wsCanvas(oilL);
+      _edCopyDf(oilL, dl._carryAttrs);   // mismo desenfoque que el dibujo (ver arriba)
+      page.layers.splice(_edGroupInsertIdx(page, dl, 'oil'), 0, oilL);
+      edLayers = page.layers;
+      _edFCL('_edGetOrCreateDrawLayer: OilLayer creada en dl EXISTENTE (dl._uid=' + dl._uid + ') | _edTmp.oil: ' + _edFCCanvasInfo(_edTmp?.oil?._canvas, _edTmp?.oil?._ctx));
     }
     return dl;
   }
@@ -22526,7 +22647,7 @@ function edFloodFill(nx, ny){
   if(wx < 0 || wx >= W || wy < 0 || wy >= H) return;
   // v42.03 — el toque sobre tinta visible no se pasa al relleno que hay debajo (ver _edFillSeedOnInk). Sin capas temporales (ruta de compatibilidad
   // de más abajo) la tinta es el propio canvas del DrawLayer.
-  if (_edFillSeedOnInk(wx, wy, (!_edTmp.bucket && !_edTmp.pen) ? [canvas] : [_edTmp.watercolor?._canvas, _edTmp.pencil?._canvas, _edTmp.pen?._canvas])) {
+  if (_edFillSeedOnInk(wx, wy, (!_edTmp.bucket && !_edTmp.pen) ? [canvas] : [_edTmp.watercolor?._canvas, _edTmp.oil?._canvas, _edTmp.pencil?._canvas, _edTmp.pen?._canvas])) {
     _edFCL('edFloodFill: el toque cae sobre tinta visible → se ignora (no se toca el relleno que hay bajo la tinta)');
     return;
   }
@@ -22563,7 +22684,7 @@ function edFloodFill(nx, ny){
   //    El antialiasing del trazo composiciona sobre el nuevo fill naturalmente.
   const lxF = wx - x0, lyF = wy - y0;                       // semilla en coordenadas del lienzo de trabajo
   const _ffSess = !!_edTmp.bucket?._canvas;                 // ruta normal: sesión de dibujo con capa temporal del bote (la única con ventana)
-  const _ffTmpCvs = [_edTmp.bucket?._canvas, _edTmp.watercolor?._canvas, _edTmp.pencil?._canvas, _edTmp.pen?._canvas];
+  const _ffTmpCvs = [_edTmp.bucket?._canvas, _edTmp.watercolor?._canvas, _edTmp.oil?._canvas, _edTmp.pencil?._canvas, _edTmp.pen?._canvas];
   const _ffSameSize = _ffTmpCvs.every(c => !c || (c.width === fw && c.height === fh));
   const TOL = 15;
 
@@ -22578,6 +22699,7 @@ function edFloodFill(nx, ny){
     // En sesión con capas temporales: componer todos los canvases como referencia
     if (_edTmp.bucket?._canvas)    _cp(_edTmp.bucket._canvas);
     if (_edTmp.watercolor?._canvas)_cp(_edTmp.watercolor._canvas);
+    if (_edTmp.oil?._canvas)       _cp(_edTmp.oil._canvas);   // v43.12
     if (_edTmp.pencil?._canvas)    _cp(_edTmp.pencil._canvas);
     if (_edTmp.pen?._canvas)       _cp(_edTmp.pen._canvas);
     // Si no hay temporales, usar el FillLayer/DrawLayer reales (compatibilidad; sólo en la pasada de lienzo entero)
@@ -23504,6 +23626,7 @@ function _edApplyFillGradient(nx0, ny0, nx1, ny1) {
   const cCtx = compRef.getContext('2d');
   if (_edTmp.bucket?._canvas)     cCtx.drawImage(_edTmp.bucket._canvas, 0, 0);
   if (_edTmp.watercolor?._canvas) cCtx.drawImage(_edTmp.watercolor._canvas, 0, 0);
+  if (_edTmp.oil?._canvas)        cCtx.drawImage(_edTmp.oil._canvas, 0, 0);   // v43.12
   if (_edTmp.pencil?._canvas)     cCtx.drawImage(_edTmp.pencil._canvas, 0, 0);
   if (_edTmp.pen?._canvas)        cCtx.drawImage(_edTmp.pen._canvas, 0, 0);
   if (!_edTmp.bucket && !_edTmp.pen) {
@@ -23520,6 +23643,7 @@ function _edApplyFillGradient(nx0, ny0, nx1, ny1) {
   if (_edTmp.pen?._canvas)        iCtx.drawImage(_edTmp.pen._canvas, 0, 0);
   if (_edTmp.pencil?._canvas)     iCtx.drawImage(_edTmp.pencil._canvas, 0, 0);
   if (_edTmp.watercolor?._canvas) iCtx.drawImage(_edTmp.watercolor._canvas, 0, 0);
+  if (_edTmp.oil?._canvas)        iCtx.drawImage(_edTmp.oil._canvas, 0, 0);   // v43.12
   if (!_edTmp.pen) cCtx.drawImage(dl._canvas, 0, 0);
   const inkData = iCtx.getImageData(0, 0, fw, fh).data;
   const orig = cCtx.getImageData(0, 0, fw, fh).data;
@@ -25175,6 +25299,7 @@ function _edSmudgeStroke(nx, ny, lastWx, lastWy){
   // Mismos lienzos que iluminar/oscurecer: acuarela y bote de la sesión (o, sin sesión, el relleno real)
   const tgs = [];
   if (_edTmp.watercolor?._canvas) tgs.push({ canvas: _edTmp.watercolor._canvas, ctx: _edTmp.watercolor._ctx });
+  if (_edTmp.oil?._canvas)        tgs.push({ canvas: _edTmp.oil._canvas,        ctx: _edTmp.oil._ctx });   // v43.12
   if (_edTmp.bucket?._canvas)     tgs.push({ canvas: _edTmp.bucket._canvas,     ctx: _edTmp.bucket._ctx });
   if (fl?._canvas && tgs.length === 0) tgs.push({ canvas: fl._canvas, ctx: fl._ctx });
   if (tgs.length === 0) return;
@@ -25266,6 +25391,7 @@ function edDodgeBurnStroke(nx, ny, lastWx, lastWy) {
   // Canvases a afectar: temporales de acuarela y bote
   const _dbTargets = [];
   if (_edTmp.watercolor?._canvas) _dbTargets.push({canvas:_edTmp.watercolor._canvas, ctx:_edTmp.watercolor._ctx});
+  if (_edTmp.oil?._canvas)        _dbTargets.push({canvas:_edTmp.oil._canvas,        ctx:_edTmp.oil._ctx});   // v43.12
   if (_edTmp.bucket?._canvas)     _dbTargets.push({canvas:_edTmp.bucket._canvas,     ctx:_edTmp.bucket._ctx});
   if (fl?._canvas && _dbTargets.length === 0) _dbTargets.push({canvas:fl._canvas, ctx:fl._ctx});
   if (_dbTargets.length === 0) return;
@@ -25392,6 +25518,163 @@ function edDodgeBurnStroke(nx, ny, lastWx, lastWy) {
   return { wx, wy };
 }
 
+
+/* ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   v43.12 — ÓLEO: pincel de cerdas que se carga de color, lo gasta y arrastra la pintura húmeda. El motor (física del pincel y mezcla de pigmentos)
+   es código propio y vive en js/oil.js; aquí solo está el enlace con el editor. Petición de Alberto (25-dic-2026): «cogerse una cantidad de color, que
+   irá reduciéndose con su uso, el trazo perderá opacidad al gastar su pintura, el pincel seco solo permitirá mezclar los colores ya pintados […], se
+   deberá rellenar de color el pincel para el siguiente trazo. Por otro lado, en el óleo cada trazo puede arrastrar parcialmente la pintura anterior».
+   · CARGA: el pincel lleva una cantidad de pintura (el medidor del botón de recarga) que baja con la distancia recorrida. Se rellena con ese botón,
+     al elegir otro color y la primera vez que se usa. Lo que sobra de un trazo sigue en el pincel para el siguiente.
+   · SECO: sin carga el trazo ya no deposita color nuevo, pero sigue recogiendo y arrastrando la pintura que hay debajo (la pérdida de opacidad no es
+     una merma para la mezcla).
+   · ARRASTRE: cada cerda recoge la pintura de la capa y la suelta más adelante. SOLO recoge de la capa de óleo (no de la tinta, el lápiz ni la acuarela)
+     y no pinta bajo tinta ≥ 90 % (el mismo criterio que la acuarela y el difuminado: _ED_INK_LIMIT_ALPHA).
+   · Los puntos del dedo se unen con curvas (de punto medio a punto medio, con el punto recibido de control) para que el trazo no salga con ángulos.
+   · Sin historial propio: la zona tocada se anota con _edHistMarkCanvas ANTES de pintar (igual que la acuarela: así sirven también el historial por
+     baldosas y el «volver atrás» del gesto táctil), y deshacer/rehacer no tocan la carga del pincel.
+   ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+let _edOilBrush = null;                          // pincel del motor (OilPaint); uno por obra abierta (se descarta en _edToolMemReset)
+let _edOilParams = { load: 55, drag: 50 };       // «Carga» y «Arrastre» (0–100); se reinician al abrir otra obra
+let _edOilSt = null;                             // trazo en curso: {px,py: último punto recibido · mx,my: punto medio hasta el que ya se pintó · fl}
+let _edOilFillHex = null;                        // color con el que se rellenó el pincel por última vez (null = nunca)
+let _edOilBlk = null;                            // memoria reutilizada para la máscara de tinta
+let _edOilGaugeLast = -1;                        // último nivel (0–100) pintado en los medidores
+let _edOilSig = '';                              // firma de los ajustes ya llevados al pincel (evita recalcular en cada tramo)
+function _edOilAvailable(){ return typeof OilPaint !== 'undefined' && !!OilPaint && typeof OilPaint.create === 'function'; }
+function _edOilGet(){
+  if(!_edOilAvailable()) return null;
+  if(!_edOilBrush){
+    _edOilBrush = OilPaint.create({ size: Math.max(2, edDrawSize), opacity: Math.min(1, Math.max(0.02, edDrawOpacity / 100)), load: _edOilParams.load, drag: _edOilParams.drag });
+    _edOilSig = '';
+  }
+  return _edOilBrush;
+}
+// Lleva al pincel los ajustes vivos (grosor, opacidad, carga, arrastre).
+function _edOilSync(){
+  const b = _edOilGet(); if(!b) return null;
+  const sz = Math.max(2, edDrawSize), op = Math.min(1, Math.max(0.02, edDrawOpacity / 100));
+  const sig = sz + '|' + op + '|' + _edOilParams.load + '|' + _edOilParams.drag;
+  if(sig !== _edOilSig){
+    b.setSize(sz);
+    b.setParams({ opacity: op, load: _edOilParams.load, drag: _edOilParams.drag });
+    _edOilSig = sig;
+  }
+  return b;
+}
+function _edOilHexRgb(hex){
+  let h = String(hex || '').trim().replace(/^#/, '');
+  if(/^[0-9a-f]{3}$/i.test(h)) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  const v = /^[0-9a-f]{6}$/i.test(h) ? parseInt(h, 16) : 0;
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+// Rellena el pincel de color (carga completa, sin pintura recogida).
+function _edOilRefill(){
+  const b = _edOilSync(); if(!b) return false;
+  const c = _edOilHexRgb(edDrawColor);
+  b.refill(c[0], c[1], c[2]);
+  _edOilFillHex = edDrawColor;
+  _edOilGaugeUpdate(true);
+  return true;
+}
+// Con el óleo activo, un color distinto del que lleva el pincel es «mojar en otro color»: se rellena. (Se llama al elegir color y al cargar la
+// ficha de la herramienta; con el mismo color no hace nada, así que no se pierde la carga que quede.)
+function _edOilOnColor(){
+  if(_edTmp.active !== 'oil' || edActiveTool !== 'fill' || _edDodgeBurnActive || !_edOilAvailable()) return;
+  if(_edOilFillHex !== edDrawColor) _edOilRefill();
+}
+// Medidores de los botones de recarga (panel y barra flotante): altura = carga que queda, color = el del pincel (variables CSS: ver .cx-oil-gauge).
+function _edOilGaugeUpdate(force){
+  const b = _edOilBrush;
+  const lv = b ? Math.round(b.level() * 100) : 0;
+  if(!force && lv === _edOilGaugeLast) return;
+  _edOilGaugeLast = lv;
+  const col = _edOilFillHex || edDrawColor;
+  document.querySelectorAll('.cx-oil-gauge').forEach(g => {
+    g.style.setProperty('--oil-lv', lv + '%'); g.style.setProperty('--oil-col', col);
+    const btn = g.parentElement; if(btn) btn.title = I18n.t('op_oilRefillTitle', { n: lv });
+  });
+}
+// Máscara de tinta de la ventana pedida: 1 = tinta ≥ 90 % (no se puede pintar). null si no hay ninguna.
+function _edOilInkBlock(bx, by, bw, bh){
+  const pen = _edTmp.pen;
+  if(!pen || !pen._canvas || !pen._ctx || pen._canvas.width < bx + bw || pen._canvas.height < by + bh) return null;
+  const id = pen._ctx.getImageData(bx, by, bw, bh).data, np = bw * bh;
+  if(!_edOilBlk || _edOilBlk.length < np) _edOilBlk = new Uint8Array(Math.max(np, 4096));
+  const bk = _edOilBlk; let any = false;
+  for(let i = 0, j = 3; i < np; i++, j += 4){ const v = id[j] >= _ED_INK_LIMIT_ALPHA ? 1 : 0; bk[i] = v; if(v) any = true; }
+  return any ? bk : null;
+}
+// Superficie que le pasa el editor al motor (contrato en la cabecera de js/oil.js). read() anota la zona ANTES de que se pinte (historial + «volver atrás»).
+function _edOilSurface(fl){
+  const cv = fl._canvas, ctx = fl._ctx;
+  return {
+    w: cv.width, h: cv.height,
+    read: (x, y, w, h) => { _edHistMarkCanvas(cv, x, y, w, h); return ctx.getImageData(x, y, w, h); },
+    write: W => { ctx.putImageData(W.img, W.x0, W.y0); },
+    block: (x, y, w, h) => _edOilInkBlock(x, y, w, h)
+  };
+}
+// Curva cuadrática A → B con control C, como poligonal (un punto cada ~3 px).
+function _edOilCurve(ax, ay, cx, cy, bx, by){
+  const len = Math.hypot(cx - ax, cy - ay) + Math.hypot(bx - cx, by - cy);
+  const n = Math.max(1, Math.min(40, Math.ceil(len / 3)));
+  const out = [ax, ay];
+  for(let i = 1; i <= n; i++){ const t = i / n, u = 1 - t; out.push(u * u * ax + 2 * u * t * cx + t * t * bx, u * u * ay + 2 * u * t * cy + t * t * by); }
+  return out;
+}
+// Un punto del trazo (mismo contrato que _edWatercolorStroke: devuelve {wx,wy}, que el llamador devuelve como lastWx/lastWy; el primero lleva null).
+function _edOilStroke(fl, nx, ny, color, size, opacity, lastWx, lastWy){
+  if(!fl || !fl._canvas) return null;
+  const b = _edOilSync(); if(!b) return null;
+  const wx = edMarginX() + nx * edPageW(), wy = edMarginY() + ny * edPageH();
+  const surf = _edOilSurface(fl);
+  if(lastWx === null || lastWx === undefined || !_edOilSt){
+    if(_edOilFillHex === null) _edOilRefill();   // red de seguridad: nunca se ha rellenado
+    if(_edOilSt) b.endStroke(false);             // red de seguridad: un trazo anterior quedó abierto (se abandonó sin cerrar) → que su pintura recogida no ensucie este
+    _edOilSt = { px: wx, py: wy, mx: wx, my: wy, fl };
+    b.strokePoly(surf, [wx, wy], true);
+  } else {
+    const st = _edOilSt, ddx = wx - st.px, ddy = wy - st.py;
+    if(ddx * ddx + ddy * ddy < 0.25) return { wx: st.px, wy: st.py };   // menos de ½ px: nada que pintar
+    const m1x = (st.px + wx) / 2, m1y = (st.py + wy) / 2;
+    b.strokePoly(surf, _edOilCurve(st.mx, st.my, st.px, st.py, m1x, m1y), false);
+    st.px = wx; st.py = wy; st.mx = m1x; st.my = m1y;
+  }
+  _edOilGaugeUpdate();
+  return { wx, wy };
+}
+// Fin del trazo: se pinta el último medio tramo (de la punta pintada al último punto) y el pincel suelta la pintura que llevaba recogida.
+// discard = true (el trazo se revierte: segundo dedo del gesto táctil) → no se pinta nada más y el pincel recupera la carga que había gastado.
+function _edOilEnd(discard){
+  const st = _edOilSt; _edOilSt = null;
+  const b = _edOilBrush;
+  if(st && b && !discard && st.fl && st.fl._canvas){
+    const dx = st.px - st.mx, dy = st.py - st.my;
+    if(dx * dx + dy * dy > 0.25) b.strokePoly(_edOilSurface(st.fl), [st.mx, st.my, st.px, st.py], false);
+  }
+  if(b) b.endStroke(!!discard);
+  _edOilGaugeUpdate();
+}
+// ¿El «pincel de relleno» activo pinta en directo (acuarela u óleo)? Y a qué temporal. Mismo flujo de trazo: solo cambia quién pinta.
+function _edIsLiveFillBrush(){ return typeof edFillBrushType !== 'undefined' && (edFillBrushType === 'watercolor' || edFillBrushType === 'oil'); }
+function _edLiveTmp(){ return edFillBrushType === 'oil' ? _edTmp.oil : _edTmp.watercolor; }
+function _edLiveStroke(fl, nx, ny, color, size, opacity, lx, ly){
+  return edFillBrushType === 'oil' ? _edOilStroke(fl, nx, ny, color, size, opacity, lx, ly) : _edWatercolorStroke(fl, nx, ny, color, size, opacity, lx, ly);
+}
+function _edLiveCommit(fl, size, opacity, discard){
+  if(_edOilSt || edFillBrushType === 'oil') _edOilEnd(!!discard);
+  if(edFillBrushType !== 'oil') _edWatercolorCommit(fl, size, opacity);
+}
+// Activa el óleo como herramienta de dibujo (lo comparten el panel, la barra flotante y el desplegable de herramientas). false = no se pudo (sin memoria).
+function _edOilActivate(){
+  if(!_edOilAvailable()){ edToast(I18n.t('op_oilUnavailable')); return false; }
+  if(!_edTmpEnsureOil()){ edToast(I18n.t('op_oilNoMemory')); return false; }
+  _edDodgeBurnActive = false;
+  _edTmp.active = 'oil'; edFillBrushType = 'oil';
+  edActiveTool = 'fill'; edCanvas.className = 'tool-fill'; _edSyncFillCursor();
+  return true;
+}
 
 function _edWatercolorStroke(fl, nx, ny, color, size, opacity, lastWx, lastWy){
   if(!fl || !fl._canvas) return null;
@@ -25583,6 +25866,7 @@ function _edColorErase(nx, ny) {
   // Aplicar en todas las capas temporales (el color puede estar en cualquiera)
   _floodEraseCanvas(_edTmp.bucket);
   _floodEraseCanvas(_edTmp.watercolor);
+  _floodEraseCanvas(_edTmp.oil);   // v43.12 (nulo si no hay óleo)
   _floodEraseCanvas(_edTmp.pencil);
   _floodEraseCanvas(_edTmp.pen);
 }
@@ -25603,12 +25887,12 @@ function edStartPaint(e){
     edRedraw(); return;
   }
   // Acuarela: intercept antes del sistema de DrawLayer (no ejecutar si dodge activo)
-  if(!_edDodgeBurnActive && edActiveTool==='fill' && typeof edFillBrushType!=='undefined' && edFillBrushType==='watercolor'){
-    // Asegurar que la capa activa sea watercolor
-    _edTmp.active = 'watercolor';
+  if(!_edDodgeBurnActive && edActiveTool==='fill' && _edIsLiveFillBrush()){
+    // Asegurar que la capa activa sea watercolor (u óleo)
+    _edTmp.active = edFillBrushType;
     _edGetOrCreateDrawLayer(); // asegurar que existe DrawLayer/FillLayer
-    // Crear FillLayer-like proxy sobre el canvas temporal de acuarela
-    const _wcDl = _edTmp.watercolor;
+    // Crear FillLayer-like proxy sobre el canvas temporal de acuarela / óleo
+    const _wcDl = _edLiveTmp();
     if(_wcDl?._canvas){
       if(e.pointerId !== undefined && edCanvas){ try{ edCanvas.setPointerCapture(e.pointerId); }catch(_){} }
       const _flProxy = { _canvas: _wcDl._canvas, _ctx: _wcDl._ctx, _isWorkspaceCanvas: true };
@@ -25616,7 +25900,7 @@ function edStartPaint(e){
       const _eWCS = (_cof.on && _cof._strokeStarted)
         ? { clientX: _cof.cursorX, clientY: _cof.cursorY } : e;
       const _cWCS = edCoords(_eWCS);
-      window._edWcLast = _edWatercolorStroke(_flProxy, _cWCS.nx, _cWCS.ny, edDrawColor, edDrawSize, edDrawOpacity, null, null);
+      window._edWcLast = _edLiveStroke(_flProxy, _cWCS.nx, _cWCS.ny, edDrawColor, edDrawSize, edDrawOpacity, null, null);
       edRedraw();
       return;
     }
@@ -25739,11 +26023,11 @@ function edContinuePaint(e, _noRender){
     edRedraw(); return;
   }
   // Acuarela: usar su propio sistema de trazo sobre el FillLayer
-  if(!_edDodgeBurnActive && edActiveTool==='fill' && typeof edFillBrushType!=='undefined' && edFillBrushType==='watercolor' && window._edWcFl){
+  if(!_edDodgeBurnActive && edActiveTool==='fill' && _edIsLiveFillBrush() && window._edWcFl){
     const _eCOF = _cof.on ? { clientX: _cof.cursorX, clientY: _cof.cursorY, pointerType: e.pointerType } : e;
     const _cWC = edCoords(_eCOF);
     const _prev = window._edWcLast;
-    window._edWcLast = _edWatercolorStroke(
+    window._edWcLast = _edLiveStroke(
       window._edWcFl, _cWC.nx, _cWC.ny, edDrawColor, edDrawSize, edDrawOpacity,
       _prev ? _prev.wx : null, _prev ? _prev.wy : null
     );
@@ -25825,8 +26109,8 @@ function edSaveDrawData(){
     _edSmudgeSt = null;
     if (!_smNoop) _edDrawPushHistory({ auto: true }); // v41.89: sólo las baldosas que tocó el trazo (ver _edHistMarkCanvas en edDodgeBurnStroke)
   } else if(window._edWcFl){
-    // Acuarela: limpiar offscreen y guardar historial
-    _edWatercolorCommit(window._edWcFl, edDrawSize, edDrawOpacity);
+    // Acuarela (u óleo): limpiar offscreen / rematar el trazo y guardar historial
+    _edLiveCommit(window._edWcFl, edDrawSize, edDrawOpacity);
     window._edWcFl  = null;
     window._edWcLast = null;
     edRedraw();
@@ -25869,7 +26153,7 @@ function _edSyncFillCursor(){
   // El cursor circular propio (vía .tool-watercolor → cursor:none) se usa
   // siempre que haya un trazo continuo real: acuarela, o iluminar/oscurecer
   // sobre cualquier tipo (acuarela o bote) — ver edMoveBrush().
-  if(edFillBrushType === 'watercolor' || _edDodgeBurnActive){
+  if(_edIsLiveFillBrush() || _edDodgeBurnActive){
     edCanvas.classList.add('tool-watercolor');
   } else {
     edCanvas.classList.remove('tool-watercolor');
@@ -25888,7 +26172,7 @@ function edMoveBrush(e){
   }
   const sz = Math.round((edActiveTool==='eraser' ? edEraserSize : edDrawSize) * (edCamera ? edCamera.z : 1));
   const isTouch = e.pointerType === 'touch' || (e.touches && e.touches.length > 0);
-  if(edActiveTool==='fill' && !_edDodgeBurnActive && (typeof edFillBrushType==='undefined' || edFillBrushType!=='watercolor')){
+  if(edActiveTool==='fill' && !_edDodgeBurnActive && !_edIsLiveFillBrush()){
     // Relleno normal (sin iluminar/oscurecer): sin cursor circular
     cur.style.display='none';
     _edOffsetHide();
@@ -25938,8 +26222,7 @@ function _edBrushCursorWanted(){
   if(window._gcpActive || !edCanvas) return false;
   if(!['draw','eraser','fill'].includes(edActiveTool)) return false;
   if(typeof _cof !== 'undefined' && _cof.on) return false;                    // cursor desplazado: tiene el suyo
-  if(edActiveTool === 'fill' && !_edDodgeBurnActive &&
-     (typeof edFillBrushType === 'undefined' || edFillBrushType !== 'watercolor')) return false;   // bote normal: cruz nativa
+  if(edActiveTool === 'fill' && !_edDodgeBurnActive && !_edIsLiveFillBrush()) return false;   // bote normal: cruz nativa
   if(_edZoomRectActive || window._edEyedropActive) return false;              // cruz nativa inline (rect. de zoom / cuentagotas)
   return true;
 }
@@ -27682,13 +27965,15 @@ function _edFreezeAllDrawLayersInner(page){
       const _flEmp2      = _dlUid ? page.layers.find(l => l.type==='fill'       && l._drawLayerId===_dlUid) : null;
       const _pencilEmp2  = _dlUid ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_dlUid) : null;
       const _wcEmp2      = _dlUid ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_dlUid) : null;
+      const _oilEmp2     = _dlUid ? page.layers.find(l => l.type==='oil'        && l._drawLayerId===_dlUid) : null;
       const _flBb        = _flEmp2?._canvas     ? StrokeLayer._boundingBox(_flEmp2._canvas)     : null;
       const _pencilBb    = _pencilEmp2?._canvas  ? StrokeLayer._boundingBox(_pencilEmp2._canvas)  : null;
       const _wcBb        = _wcEmp2?._canvas      ? StrokeLayer._boundingBox(_wcEmp2._canvas)      : null;
-      const _anyContent  = _flBb || _pencilBb || _wcBb;
+      const _oilBb       = _oilEmp2?._canvas     ? StrokeLayer._boundingBox(_oilEmp2._canvas)     : null;
+      const _anyContent  = _flBb || _pencilBb || _wcBb || _oilBb;
       if(!_anyContent){
         // Todo vacío: eliminar el grupo completo
-        for (const _emp of [_wcEmp2, _pencilEmp2, _flEmp2]) {
+        for (const _emp of [_oilEmp2, _wcEmp2, _pencilEmp2, _flEmp2]) {
           if (_emp) page.layers.splice(page.layers.indexOf(_emp), 1);
         }
         page.layers.splice(page.layers.indexOf(dl), 1);
@@ -28382,7 +28667,7 @@ function _edFreezeDrawLayer(){
   }
   _edInkBaselineAlpha = null;
   // Compositar las 4 capas temporales sobre DrawLayer/FillLayer antes de congelar
-  if(_edTmp.pen || _edTmp.pencil || _edTmp.watercolor || _edTmp.bucket){
+  if(_edTmp.pen || _edTmp.pencil || _edTmp.watercolor || _edTmp.oil || _edTmp.bucket){
     // v43.10 — DIBUJO DISPERSO: un dibujo reeditado puede no tener relleno / acuarela / lápiz (solo existen los que tenían contenido). Normalmente
     // se crean al empezar a pintar con esa herramienta (_edGetOrCreateDrawLayer), pero hay escritores de los temporales que no pasan por ahí (p. ej.
     // «Convertir en relleno»): sin su capa real, _edTmpComposite no tendría dónde volcar y el contenido se perdería. Se completa el grupo aquí, con la
@@ -28394,6 +28679,7 @@ function _edFreezeDrawLayer(){
       if (!_hasSub('fill')       && _edTmpHasPixels(_edTmp.bucket))     _need.push('fill');
       if (!_hasSub('watercolor') && _edTmpHasPixels(_edTmp.watercolor)) _need.push('watercolor');
       if (!_hasSub('pencil')     && _edTmpHasPixels(_edTmp.pencil))     _need.push('pencil');
+      if (!_hasSub('oil')        && _edTmpHasPixels(_edTmp.oil))        _need.push('oil');   // v43.12
       if (_need.length) _edGetOrCreateDrawLayer(_need);
     } catch(_e) { console.warn('[Dibujo disperso] no se pudo completar el grupo antes de volcar los temporales:', _e); }
     dlIdx = page.layers.indexOf(dl);
@@ -28420,16 +28706,18 @@ function _edFreezeDrawLayer(){
     let _flEm = _uid0 ? page.layers.find(l => l.type==='fill'       && l._drawLayerId===_uid0) : null;   // v43.10: let — las vacías se sueltan (ver abajo)
     let _pcEm = _uid0 ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_uid0) : null;
     let _wcEm = _uid0 ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_uid0) : null;
+    let _olEm = _uid0 ? page.layers.find(l => l.type==='oil'        && l._drawLayerId===_uid0) : null;   // v43.12
     _edFCL('RAMA TINTA VACÍA: fl encontrada=' + !!_flEm + ' (' + _edFCCanvasInfo(_flEm?._canvas, _flEm?._ctx) + ')');
     const _bbFm = _flEm?._canvas ? StrokeLayer._boundingBox(_flEm._canvas) : null;
     const _bbPm = _pcEm?._canvas ? StrokeLayer._boundingBox(_pcEm._canvas) : null;
     const _bbWm = _wcEm?._canvas ? StrokeLayer._boundingBox(_wcEm._canvas) : null;
+    const _bbOm = _olEm?._canvas ? StrokeLayer._boundingBox(_olEm._canvas) : null;   // v43.12
     _edFCL('RAMA TINTA VACÍA: bbox fill=' + (_bbFm?('x='+_bbFm.x+' y='+_bbFm.y+' w='+_bbFm.w+' h='+_bbFm.h):'null') +
       ' | bbox pencil=' + (_bbPm?'sí':'null') + ' | bbox watercolor=' + (_bbWm?'sí':'null'));
-    if(!_bbFm && !_bbPm && !_bbWm){
+    if(!_bbFm && !_bbPm && !_bbWm && !_bbOm){
       // Todo el grupo vacío: eliminar todas las capas
       _edFCL('RAMA TINTA VACÍA: TODO el grupo vacío (ni fill ni pencil ni watercolor tienen contenido) — se ELIMINAN las 4 capas, incluida la del relleno');
-      for (const _e of [_wcEm, _pcEm, _flEm]) {
+      for (const _e of [_olEm, _wcEm, _pcEm, _flEm]) {
         if (_e) page.layers.splice(page.layers.indexOf(_e), 1);
       }
       page.layers.splice(page.layers.indexOf(dl), 1);
@@ -28440,7 +28728,7 @@ function _edFreezeDrawLayer(){
     // Al menos una sub-capa tiene contenido: calcular union bbox de todas
     const _fpwE=edPageW(), _fphE=edPageH(), _mxE=edMarginX(), _myE=edMarginY();
     let _uX0E=Infinity, _uY0E=Infinity, _uX1E=-Infinity, _uY1E=-Infinity;
-    for (const _bx of [_bbFm, _bbPm, _bbWm]) {
+    for (const _bx of [_bbFm, _bbPm, _bbWm, _bbOm]) {
       if (!_bx) continue;
       _uX0E=Math.min(_uX0E,_bx.x); _uY0E=Math.min(_uY0E,_bx.y);
       _uX1E=Math.max(_uX1E,_bx.x+_bx.w); _uY1E=Math.max(_uY1E,_bx.y+_bx.h);
@@ -28461,6 +28749,7 @@ function _edFreezeDrawLayer(){
     if(dl._fillLayerId)       _slE._fillLayerId       = dl._fillLayerId;
     if(dl._pencilLayerId)     _slE._pencilLayerId     = dl._pencilLayerId;
     if(dl._watercolorLayerId) _slE._watercolorLayerId = dl._watercolorLayerId;
+    if(dl._oilLayerId)        _slE._oilLayerId        = dl._oilLayerId;   // v43.12
     _edCarryMotionPath(dl, _slE); // v41.56: la reedición no borra la trayectoria del dibujo
     if (dl._carryAttrs) Object.assign(_slE, dl._carryAttrs); // v41.81: lo que el recorte conserva de cada pieza (opacidad, nombre…)
     // Recortar cada sub-capa al union bbox (si existe)
@@ -28479,14 +28768,16 @@ function _edFreezeDrawLayer(){
     if (_flEm && !_bbFm) { _edDropSubLayer(page.layers, _flEm); _flEm = null; delete _slE._fillLayerId; }
     if (_pcEm && !_bbPm) { _edDropSubLayer(page.layers, _pcEm); _pcEm = null; delete _slE._pencilLayerId; }
     if (_wcEm && !_bbWm) { _edDropSubLayer(page.layers, _wcEm); _wcEm = null; delete _slE._watercolorLayerId; }
+    if (_olEm && !_bbOm) { _edDropSubLayer(page.layers, _olEm); _olEm = null; delete _slE._oilLayerId; }   // v43.12
     dlIdx = page.layers.indexOf(dl);   // quitar capas (están DEBAJO de dl) desplaza su posición
     _cropSubE(_flEm, _slE._fillLayerId);
     _cropSubE(_pcEm, _slE._pencilLayerId);
     _cropSubE(_wcEm, _slE._watercolorLayerId);
+    _cropSubE(_olEm, _slE._oilLayerId);   // v43.12
     page.layers.splice(dlIdx, 1, _slE);
     // Reposicionar sub-capas adyacentes al StrokeLayer en orden estándar [fl → wc → pencil → stroke].
     // Corrige dispersiones acumuladas por reordenes previos en la ventana de capas.
-    { const _subE = [_flEm, _wcEm, _pcEm].filter(sl => sl && page.layers.includes(sl));
+    { const _subE = [_flEm, _wcEm, _olEm, _pcEm].filter(sl => sl && page.layers.includes(sl));
       if (_subE.length > 0) {
         const _slEIdx0 = page.layers.indexOf(_slE);
         const _subIdxsE = _subE.map(l => page.layers.indexOf(l)).filter(i => i >= 0 && i !== _slEIdx0);
@@ -28519,6 +28810,7 @@ function _edFreezeDrawLayer(){
   let _flFreeze      = dl._fillLayerId       ? page.layers.find(l => l.type==='fill'       && l._drawLayerId===_uidFreeze) : null;   // v43.10: let — las vacías se sueltan (ver abajo)
   let _pencilFreeze  = dl._pencilLayerId     ? page.layers.find(l => l.type==='pencil'     && l._drawLayerId===_uidFreeze) : null;
   let _wcFreeze      = dl._watercolorLayerId ? page.layers.find(l => l.type==='watercolor' && l._drawLayerId===_uidFreeze) : null;
+  let _olFreeze      = dl._oilLayerId        ? page.layers.find(l => l.type==='oil'        && l._drawLayerId===_uidFreeze) : null;   // v43.12
   const _fpw = edPageW(), _fph = edPageH();
   const _mx = edMarginX(), _my = edMarginY();
 
@@ -28527,6 +28819,7 @@ function _edFreezeDrawLayer(){
   const _bbFill       = _flFreeze     ? StrokeLayer._boundingBox(_flFreeze._canvas)     : null;
   const _bbPencil     = _pencilFreeze ? StrokeLayer._boundingBox(_pencilFreeze._canvas) : null;
   const _bbWatercolor = _wcFreeze     ? StrokeLayer._boundingBox(_wcFreeze._canvas)     : null;
+  const _bbOil        = _olFreeze     ? StrokeLayer._boundingBox(_olFreeze._canvas)     : null;   // v43.12
 
   // v42.40 — dibujo REEDITADO con tinta de alta resolución: qué se retocó en la sesión y qué queda de la tinta original (ver el bloque
   // «REEDITAR UN DIBUJO NO BAJA SU RESOLUCIÓN»). Si falla, todo sigue por el camino de siempre (tinta a 1×).
@@ -28543,7 +28836,7 @@ function _edFreezeDrawLayer(){
     _uX0 = Math.min(_uX0, _hiPlan.hbox.x0); _uY0 = Math.min(_uY0, _hiPlan.hbox.y0);
     _uX1 = Math.max(_uX1, _hiPlan.hbox.x1); _uY1 = Math.max(_uY1, _hiPlan.hbox.y1);
   }
-  for (const _bb of [_bbFill, _bbPencil, _bbWatercolor]) {
+  for (const _bb of [_bbFill, _bbPencil, _bbWatercolor, _bbOil]) {
     if (!_bb) continue;
     _uX0 = Math.min(_uX0, _bb.x);
     _uY0 = Math.min(_uY0, _bb.y);
@@ -28598,6 +28891,7 @@ function _edFreezeDrawLayer(){
   if(dl._fillLayerId)       sl._fillLayerId       = dl._fillLayerId;
   if(dl._pencilLayerId)     sl._pencilLayerId     = dl._pencilLayerId;
   if(dl._watercolorLayerId) sl._watercolorLayerId = dl._watercolorLayerId;
+  if(dl._oilLayerId)        sl._oilLayerId        = dl._oilLayerId;   // v43.12
   _edCarryMotionPath(dl, sl); // v41.56: la reedición no borra la trayectoria del dibujo
   if (dl._carryAttrs) Object.assign(sl, dl._carryAttrs); // v41.81: lo que el recorte conserva de cada pieza (opacidad, nombre…)
 
@@ -28608,7 +28902,7 @@ function _edFreezeDrawLayer(){
   // _laLabel identifica cuál de las 3 es, para leerlo igual de claro en el log.
   function _cropGroupLayer(la, refId) {
     if (!la) return;
-    const _laLabel = (la === _flFreeze) ? 'fill' : (la === _pencilFreeze) ? 'pencil' : (la === _wcFreeze) ? 'watercolor' : '?';
+    const _laLabel = (la === _flFreeze) ? 'fill' : (la === _pencilFreeze) ? 'pencil' : (la === _wcFreeze) ? 'watercolor' : (la === _olFreeze) ? 'oil' : '?';
     la._drawLayerId = sl._uid || refId;
     la._srcCanvas = null; la._previewSx = null; la._previewSy = null;
     const _crop = document.createElement('canvas');
@@ -28666,17 +28960,19 @@ function _edFreezeDrawLayer(){
   if (_flFreeze     && !_bbFill       && !_flFreeze._preEditCanvas)     { _edDropSubLayer(page.layers, _flFreeze);     _flFreeze     = null; delete sl._fillLayerId; }
   if (_pencilFreeze && !_bbPencil     && !_pencilFreeze._preEditCanvas) { _edDropSubLayer(page.layers, _pencilFreeze); _pencilFreeze = null; delete sl._pencilLayerId; }
   if (_wcFreeze     && !_bbWatercolor && !_wcFreeze._preEditCanvas)     { _edDropSubLayer(page.layers, _wcFreeze);     _wcFreeze     = null; delete sl._watercolorLayerId; }
+  if (_olFreeze     && !_bbOil        && !_olFreeze._preEditCanvas)     { _edDropSubLayer(page.layers, _olFreeze);     _olFreeze     = null; delete sl._oilLayerId; }   // v43.12
   dlIdx = page.layers.indexOf(dl);   // quitar capas (están DEBAJO de dl) desplaza su posición
   _cropGroupLayer(_flFreeze,     sl._fillLayerId);
   _cropGroupLayer(_pencilFreeze, sl._pencilLayerId);
   _cropGroupLayer(_wcFreeze,     sl._watercolorLayerId);
+  _cropGroupLayer(_olFreeze,     sl._oilLayerId);   // v43.12
 
   // T9: Quitar el DrawLayer y reinsertar el StrokeLayer en la MISMA posición (preservar orden de capas)
   page.layers.splice(dlIdx, 1, sl);  // reemplaza en sitio
   // Reposicionar sub-capas adyacentes al StrokeLayer en orden estándar [fl → wc → pencil → stroke].
   // Corrige cualquier dispersión acumulada por reordenes en la ventana de capas o reediciones
   // sucesivas — garantiza que la ventana de capas siempre las muestre en su lugar correcto.
-  { const _subF = [_flFreeze, _wcFreeze, _pencilFreeze].filter(l => l && page.layers.includes(l));
+  { const _subF = [_flFreeze, _wcFreeze, _olFreeze, _pencilFreeze].filter(l => l && page.layers.includes(l));
     if (_subF.length > 0) {
       const _slIdx0 = page.layers.indexOf(sl);
       const _subIdxsF = _subF.map(l => page.layers.indexOf(l)).filter(i => i >= 0 && i !== _slIdx0);
@@ -28687,7 +28983,7 @@ function _edFreezeDrawLayer(){
   }
   edLayers = page.layers;
   edSelectedIdx = page.layers.indexOf(sl);
-  { const _bl = [sl, _flFreeze, _wcFreeze, _pencilFreeze]; for (let _bi = 0; _bi < _bl.length; _bi++) _cxgBaseline(_bl[_bi]); }   // v43.01
+  { const _bl = [sl, _flFreeze, _wcFreeze, _olFreeze, _pencilFreeze]; for (let _bi = 0; _bi < _bl.length; _bi++) _cxgBaseline(_bl[_bi]); }   // v43.01
   _edFCL('=== _edFreezeDrawLayer: FIN — edSelectedIdx=' + edSelectedIdx +
     ' | fill final: ' + _edFCCanvasInfo(_flFreeze?._canvas, _flFreeze?._ctx) + ' ===');
   // Registrar el resultado final (StrokeLayer) en el historial global.
@@ -28832,6 +29128,7 @@ function _edDrawSessionIsLive(){
 function _edSetDrawColor(hex){
   edDrawColor = hex;
   if (_edDrawModeActive()) _edToolColor[_edTmp.active] = hex;
+  if (_edTmp.active === 'oil') _edOilOnColor();   // v43.12: otro color = el pincel se moja en él
   _edbPaintSwatch(); // v42.35: la muestra de la barra flotante sigue SIEMPRE al color vivo (ver _edbPaintSwatch)
 }
 // v42.35 — Muestra de color de la barra flotante de dibujo a mano (#edb-color): enseña SIEMPRE el color con el que se va a pintar
@@ -28860,6 +29157,7 @@ function _edSyncToolColor(){
     _edToolColor[t] = (ED_TOOL_COLOR_DEFAULTS[t] !== undefined) ? ED_TOOL_COLOR_DEFAULTS[t] : edDrawColor;
   }
   edDrawColor = _edToolColor[t];
+  if (t === 'oil') _edOilOnColor();   // v43.12 (primera vez que se usa, o color distinto del que lleva el pincel)
   _edbPaintSwatch(); // v42.35: la muestra de la barra flotante enseña el color de la herramienta que se acaba de cargar
   // edSelectedPaletteIdx ya NO decide qué muestra se marca como "seleccionada"
   // (v41.05 — ver _edUpdatePaletteDots y el punto equivalente del template del
@@ -30182,6 +30480,7 @@ function edRenderOptionsPanel(mode){
       }
     }
     const _actIsWc     = _edTmp.active === 'watercolor';
+    const _actIsOil    = _edTmp.active === 'oil';   // v43.12
     const _actIsBucket = _edTmp.active === 'bucket';
     const _actIsInkOrPencil = _edTmp.active === 'pen' || _edTmp.active === 'pencil'; // v40.60: «Convertir en relleno» solo con tinta o lápiz
     const isFill = edActiveTool === 'fill';
@@ -30205,12 +30504,15 @@ function edRenderOptionsPanel(mode){
     // Función helper para generar info de estado
     panel.innerHTML=`
 <div style="display:flex;flex-direction:column;width:100%;gap:0">
-  <div id="edPanelHeader" style="display:flex;flex-direction:row;align-items:center;gap:4px"><button id="op-tmp-pen" style="flex-shrink:0;border:2px solid ${_edTmp.active==='pen'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:${_edTmp.active==='pen'?'var(--black)':'transparent'};color:${_edTmp.active==='pen'?'var(--white)':'var(--gray-600)'};white-space:nowrap">${I18n.t('op_inkTool')}</button><button id="op-tmp-pencil" style="flex-shrink:0;border:2px solid ${_edTmp.active==='pencil'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:${_edTmp.active==='pencil'?'var(--black)':'transparent'};color:${_edTmp.active==='pencil'?'var(--white)':'var(--gray-600)'};white-space:nowrap">${I18n.t('op_pencilTool')}</button><button id="op-tmp-wc" style="flex-shrink:0;border:2px solid ${_edTmp.active==='watercolor'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:${_edTmp.active==='watercolor'?'var(--black)':'transparent'};color:${_edTmp.active==='watercolor'?'var(--white)':'var(--gray-600)'};white-space:nowrap">${I18n.t('op_watercolorTool')}</button><button id="op-tmp-bucket" style="flex-shrink:0;border:2px solid ${_edTmp.active==='bucket'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:${_edTmp.active==='bucket'?'var(--black)':'transparent'};color:${_edTmp.active==='bucket'?'var(--white)':'var(--gray-600)'};white-space:nowrap">${I18n.t('ed_fillTool')}</button><button id="op-layer-clear" style="flex-shrink:0;border:2px solid #e63030;border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:transparent;color:#e63030;white-space:nowrap">🗑</button><div style="flex:1"></div><button id="op-draw-ok" style="background:var(--black);color:var(--white);border:none;border-radius:6px;padding:4px 14px;font-family:inherit;font-size:clamp(.75rem,2.2vw,.85rem);font-weight:900;cursor:pointer">✓ OK</button></div>  <!-- FILA 1: Herramientas con scroll horizontal -->
+  <div id="edPanelHeader" style="display:flex;flex-direction:row;align-items:center;gap:4px"><button id="op-tmp-pen" style="flex-shrink:0;border:2px solid ${_edTmp.active==='pen'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:${_edTmp.active==='pen'?'var(--black)':'transparent'};color:${_edTmp.active==='pen'?'var(--white)':'var(--gray-600)'};white-space:nowrap">${I18n.t('op_inkTool')}</button><button id="op-tmp-pencil" style="flex-shrink:0;border:2px solid ${_edTmp.active==='pencil'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:${_edTmp.active==='pencil'?'var(--black)':'transparent'};color:${_edTmp.active==='pencil'?'var(--white)':'var(--gray-600)'};white-space:nowrap">${I18n.t('op_pencilTool')}</button><button id="op-tmp-wc" style="flex-shrink:0;border:2px solid ${_edTmp.active==='watercolor'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:${_edTmp.active==='watercolor'?'var(--black)':'transparent'};color:${_edTmp.active==='watercolor'?'var(--white)':'var(--gray-600)'};white-space:nowrap">${I18n.t('op_watercolorTool')}</button><button id="op-tmp-oil" title="${I18n.t('op_oilTool')}" style="flex-shrink:0;border:2px solid ${_actIsOil?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 6px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:${_actIsOil?'var(--black)':'transparent'};color:${_actIsOil?'var(--white)':'var(--gray-600)'};white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><img src="${ED_OIL_ICON}" width="13" height="14" alt="" style="vertical-align:middle"/>${I18n.t('op_oilTool')}</button><button id="op-tmp-bucket" style="flex-shrink:0;border:2px solid ${_edTmp.active==='bucket'?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:${_edTmp.active==='bucket'?'var(--black)':'transparent'};color:${_edTmp.active==='bucket'?'var(--white)':'var(--gray-600)'};white-space:nowrap">${I18n.t('ed_fillTool')}</button><button id="op-layer-clear" style="flex-shrink:0;border:2px solid #e63030;border-radius:6px;padding:3px 7px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:transparent;color:#e63030;white-space:nowrap">🗑</button><div style="flex:1"></div><button id="op-draw-ok" style="background:var(--black);color:var(--white);border:none;border-radius:6px;padding:4px 14px;font-family:inherit;font-size:clamp(.75rem,2.2vw,.85rem);font-weight:900;cursor:pointer">✓ OK</button></div>  <!-- FILA 1: Herramientas con scroll horizontal -->
   <div style="display:flex;flex-direction:row;align-items:center;width:100%;min-height:32px;padding:3px 0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch">
-    ${!_actIsWc ? `<button id="op-tool-layer-icon"
+    ${!(_actIsWc || _actIsOil) ? `<button id="op-tool-layer-icon"
       style="flex-shrink:0;border:none;border-radius:6px;padding:${_edTmp.active==='pen'||_edTmp.active==='pencil'?'3px 6px':'1.5px 4px'};font-size:1.2rem;cursor:pointer;background:${isPen||isFill?'rgba(0,0,0,.12)':'transparent'};opacity:${isPen||isFill?1:0.5}">${_edTmp.active==='pen'?`<svg xmlns="http://www.w3.org/2000/svg" width="28" height="30" viewBox="0 0 64 70"><g transform="translate(27.143 54.666)"><path d="M 5.726 5.124 L 7.133 0.079 L 6.731 -5.386 L 1.507 -6.542 L -5.124 -2.496 L -7.133 0.867 L -7.133 6.542 L 5.726 5.124 Z" fill="#aa6e6e" stroke="none" stroke-width="0"/></g><g transform="translate(25.853 55.352)"><path d="M -2.039 5.295 L -1.768 -0.655 L -4.747 7.279 L -6.102 3.312 L -5.435 -1.244 L -2.190 -4.450 L 3.217 -7.279 L 6.102 -6.336 L 2.496 -0.490 L 1.054 6.110 L -2.039 5.295 Z" fill="#f9cdcd" stroke="none" stroke-width="0"/></g><g transform="translate(26.201 62.884)"><path d="M -6.530 -4.099 L -5.274 -4.388 Q -4.018 -4.677 -2.779 -4.323 L -0.006 -3.532 Q 2.612 -2.785 5.124 -3.836 L 7.635 -4.887 L 6.077 -1.166 L -0.402 3.100 L -7.937 4.835 L -6.329 2.312 L -6.329 -0.841 L -6.530 -4.099 Z" fill="#321a1a" stroke="none" stroke-width="0"/></g><g transform="translate(45.560 24.586)"><path d="M -15.267 20.131 L -10.178 21.130 L -2.863 10.648 L 3.181 1.830 L 10.496 -8.652 L 14.631 -15.140 L 15.267 -19.133 L 14.313 -21.130 L 10.178 -19.965 L 3.817 -15.307 L -1.272 -7.154 L -6.997 3.327 L -11.132 12.312 L -15.267 20.131 Z" fill="#f2deba" stroke="none" stroke-width="0"/></g><g transform="translate(44.755 24.239)"><path d="M -14.421 19.989 L -10.816 20.744 L -0.000 -3.583 L 5.768 -11.503 L 14.060 -20.744 L 1.803 -11.315 L -3.245 -1.697 L -8.292 9.429 L -14.421 19.989 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(48.009 24.598)"><path d="M -11.710 21.312 L -5.900 10.714 L 0.655 2.766 L 6.912 -6.274 L 13.795 -16.437 L 12.601 -21.312 L 10.450 -16.749 Q 8.299 -12.187 5.412 -8.051 L 5.148 -7.672 Q 1.996 -3.157 -1.295 1.258 L -2.145 2.399 Q -4.857 6.039 -7.539 9.701 L -7.895 10.188 Q -10.220 13.364 -12.008 16.870 L -13.795 20.377 L -11.710 21.312 Z" fill="#9f8484" stroke="none" stroke-width="0"/></g><g transform="translate(32.546 46.929)"><path d="M -1.812 -2.397 L 3.730 -1.059 L 1.428 2.700 L -3.844 1.666 L -1.812 -2.397 Z" fill="#ffe135" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(39.607 34.949)"><path d="M -20.214 30.952 L -19.812 29.954 Q -19.410 28.955 -19.534 27.886 L -19.611 27.221 Q -19.812 25.487 -19.677 23.746 L -19.587 22.604 Q -19.410 20.337 -18.004 18.550 L -18.004 18.550 Q -16.598 16.764 -14.643 15.601 L -10.526 13.152 L -7.010 6.168 Q -3.495 -0.815 -0.357 -7.976 L 0.819 -10.659 Q 3.495 -16.766 7.466 -22.121 L 8.164 -23.063 Q 11.437 -27.477 16.203 -30.213 L 17.987 -31.237 Q 20.969 -32.949 21.127 -29.515 L 21.127 -29.515 Q 21.286 -26.080 19.518 -23.131 L 18.109 -20.782 Q 14.932 -15.485 11.152 -10.600 L 7.727 -6.174 Q 2.859 0.116 -1.067 7.034 L -5.401 14.670 L -5.195 19.963 Q -5.083 22.820 -6.354 25.381 L -6.354 25.381 Q -7.625 27.943 -10.096 29.381 L -10.325 29.515 Q -13.026 31.086 -16.074 31.774 L -20.181 32.700 Q -21.286 32.949 -20.750 31.951 L -20.214 30.952 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(15.616 16.910) rotate(0.9187586633190588)"><path d="M -11.511 6.000 L -11.413 3.361 Q -11.315 0.740 -8.780 0.069 L -6.909 -0.427 Q -4.375 -1.098 -3.977 -3.690 L -3.544 -6.511 L 3.641 -6.358 L 4.396 -2.943 Q 4.961 -0.383 7.532 0.131 L 9.037 0.431 Q 11.608 0.945 11.448 3.562 L 11.266 6.511 L -11.511 6.000 Z" fill="#d4d4d4" stroke="none" stroke-width="0"/></g><g transform="translate(15.522 12.241) rotate(0.9187586633190588)"><path d="M -4.950 -1.528 L 5.193 -1.528 L 5.922 1.645 L -5.436 0.947 L -4.950 -1.528 Z" fill="#9d9595" stroke="none" stroke-width="0"/></g><g transform="translate(15.472 33.578) rotate(0.9187586633190588)"><path d="M -11.467 -12.687 L 11.467 -12.687 L 11.467 11.420 Q 11.467 12.687 10.199 12.687 L -10.199 12.687 Q -11.467 12.687 -11.467 11.420 L -11.467 -12.687 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(15.663 32.395) rotate(0.9187586633190588)"><path d="M -12.327 -4.912 L 12.327 -4.912 L 12.327 4.912 L -12.327 4.912 L -12.327 -4.912 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(8.883 32.059) rotate(0.9187586633190588)"><path d="M -1.030 -3.400 L 0.910 -3.431 L 1.030 3.431 L -1.000 3.400 L -1.030 -3.400 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(13.737 32.126) rotate(0.9187586633190588)"><path d="M -2.791 3.446 L -3.000 -3.509 L -1.119 -3.509 L 0.821 0.109 L 0.761 -3.540 L 2.798 -3.534 L 3.000 3.480 L 0.940 3.478 L -1.060 0.140 L -0.911 3.540 L -2.791 3.446 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(26.554 32.567) rotate(0.9187586633190588)"><path d="M -1.977 -4.989 L 1.977 -4.897 L 1.932 4.989 L -1.932 4.850 L -1.977 -4.989 Z" fill="#bdb7b7" stroke="none" stroke-width="0"/></g><g transform="translate(15.633 6.439) rotate(0.9187586633190588)"><path d="M -10.419 -4.144 L 10.606 -4.133 L 10.742 4.079 L -10.606 4.133 L -10.419 -4.144 Z" fill="#d4d4d4" stroke="none" stroke-width="0"/></g><g transform="translate(15.639 6.416) rotate(0.9187586633190588)"><path d="M -10.484 4.327 L -10.446 -4.019 L 10.560 -4.137 L 10.684 -4.058 L -7.331 -2.781 Q -8.515 -2.697 -8.551 -1.510 L -8.721 4.073 L -10.484 4.327 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(20.844 6.483) rotate(0.9187586633190588)"><path d="M -5.636 4.196 L 2.582 3.096 Q 3.628 2.956 3.692 1.903 L 4.038 -3.814 L 5.499 -4.196 L 5.636 4.053 L -5.636 4.196 Z" fill="#9d9595" stroke="none" stroke-width="0"/></g><g transform="translate(15.666 25.233) rotate(0.9187586633190588)"><path d="M -13.089 -6.323 Q -13.072 -8.723 -10.753 -9.342 L -8.009 -10.074 Q -6.052 -10.596 -5.609 -12.572 L -5.166 -14.548 L -10.782 -14.548 L -10.707 -22.786 L 10.342 -22.864 L 10.416 -14.743 L 5.024 -14.743 L 5.340 -12.532 Q 5.657 -10.321 7.843 -9.864 L 11.422 -9.116 Q 13.301 -8.723 13.298 -6.803 L 13.248 20.578 Q 13.244 22.786 11.036 22.786 L -11.225 22.786 Q -13.301 22.786 -13.286 20.710 L -13.089 -6.323 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(20.776 32.253) rotate(0.9187586633190588)"><path d="M -3.023 -3.438 L -2.909 3.535 L -0.887 3.451 L -0.917 1.549 L 0.725 3.483 L 2.844 3.451 L 0.157 -0.167 L 3.023 -3.379 L 0.814 -3.410 L -1.007 -1.570 L -0.917 -3.535 L -3.023 -3.438 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(15.530 10.656) rotate(0.9187586633190588)"><path d="M -5.031 0.039 L 5.332 -0.169" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(6.643 31.419) rotate(0.9187586633190588)"><path d="M -1.072 -14.966 L 1.030 -15.213 L 1.072 15.213 L -1.072 14.985 L -1.072 -14.966 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g></svg>`:_edTmp.active==='pencil'?`<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxOSIgaGVpZ2h0PSIzMSIgdmlld0JveD0iMCAwIDE5IDMxIj4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC42NjIgMTUuMzM5KSI+PHBhdGggZD0iTSAtNy4yNjMgMy4wMjAgTCAwLjc5NSAtMTQuMTA1IEwgMy44NzAgLTE1LjA1OSBMIDYuOTQ1IC0xMy4yNTcgTCA4LjE2NSAtOS44MTEgTCAwLjE1OSA3LjIwOCBMIC01Ljk3MiAxMy4wNjYgUSAtOC4xNjUgMTUuMTYxIC03Ljk0MCAxMi4xMzYgTCAtNy4yNjMgMy4wMjAgWiIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMDAwMDAwIiBzdHJva2Utd2lkdGg9IjEiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg2Ljg2MCAyMS41MjApIj48cGF0aCBkPSJNIC0zLjgyNCAzLjc1MSBMIC0xLjE3NyA1LjczNiBMIDMuODk4IDAuODA5IEwgNC4yNjYgLTIuMzUzIEwgMC4wNzQgLTUuNzM2IEwgLTMuMzA5IC0zLjA4OSBMIC0zLjgyNCAzLjc1MSBaIiBmaWxsPSIjZmZlZGM3IiBzdHJva2U9Im5vbmUiLz48L2c+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNC4xOTAgMjcuMTQxKSByb3RhdGUoLTguOTQyMDQ0NTA2MjY4NzQyKSI+PHBhdGggZD0iTSAwLjI0MyAxLjIyMCBMIC0wLjY2MyAxLjY5NSBRIC0xLjU3MCAyLjE2OSAtMS40MzcgMS4xNTUgTCAtMS4zMDEgMC4xMTkgTCAtMC44MzMgLTIuMTY5IEwgMC4xMDIgLTEuOTQxIFEgMS4wMjcgLTEuNzE2IDEuMjk5IC0wLjgwMiBMIDEuNTcwIDAuMTExIEwgMC4yNDMgMS4yMjAgWiIgZmlsbD0iIzRlMzIzMiIgc3Ryb2tlPSJub25lIi8+PC9nPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDcuODY4IDIyLjQ4MCkiPjxwYXRoIGQ9Ik0gLTIuNjM3IDMuNDIzIEwgMi45MzEgLTQuODAxIEwgMi44OTggLTAuMTgyIEwgLTIuMTA3IDQuNjk1IEwgLTIuNjM3IDMuNDIzIFoiIGZpbGw9IiNjNGI2OTciIHN0cm9rZT0ibm9uZSIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg5LjExNSA5LjUwOSkiPjxwYXRoIGQ9Ik0gLTUuNDk2IDguODM5IEwgLTQuNjgzIDguODMzIFEgLTMuODcwIDguODI4IC0zLjI1OSA4LjI5MyBMIC0yLjU5OCA3LjcxNCBMIDUuNDQ3IC05LjA3OSBMIDIuNjgyIC04LjExNiBMIC01LjQ5NiA4LjgzOSBaIiBmaWxsPSIjZjdmNWJiIiBzdHJva2U9Im5vbmUiLz48L2c+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTIuMTI5IDEwLjIzMykgcm90YXRlKDIuODYyODU5NzgyNjk0MDgzNikiPjxwYXRoIGQ9Ik0gLTUuMjM3IDcuMjg5IEwgMS44MDggLTkuOTk3IEwgNS4wMjcgLTguMjQ3IEwgLTEuNjk3IDkuMDc2IEwgLTIuMzAwIDkuNTYyIFEgLTIuODIwIDkuOTgxIC0zLjQ4NiA5LjkzNSBMIC0zLjQ4NiA5LjkzNSBRIC00LjE1MiA5Ljg4OSAtNC41NzUgOS4zNzIgTCAtNC42NTkgOS4yNzAgUSAtNS4xMTMgOC43MTYgLTUuMTc1IDguMDAyIEwgLTUuMjM3IDcuMjg5IFoiIGZpbGw9IiM1MjM4MzgiIHN0cm9rZT0ibm9uZSIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxNC4zMjggMTIuMzcyKSI+PHBhdGggZD0iTSAtNC4zNjcgNi45NDQgTCAtNC4yOTUgOC4zMTkgUSAtNC4yNjEgOC45NTkgLTMuOTQzIDkuNTE2IEwgLTMuNjI1IDEwLjA3MiBMIDQuMjc0IC02Ljc4NyBMIDMuMTYxIC0xMC4wNzUgTCAtNC4zNjcgNi45NDQgWiIgZmlsbD0iI2FmYWIzYyIgc3Ryb2tlPSJub25lIi8+PC9nPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDguNjg2IDE1LjAyMikiPjxwYXRoIGQ9Ik0gLTUuNjY4IDE0LjUzMiBMIC0zLjg4OSAyLjYyOCBMIDQuMTg0IC0xNC4wMDIgTCA1LjY2OCAtMTQuNTMyIEwgLTIuMzQ5IDMuMTAyIEwgLTUuNjY4IDE0LjUzMiBaIiBmaWxsPSIjZmZmZmZmIiBzdHJva2U9Im5vbmUiLz48L2c+Cjwvc3ZnPg==" width="16" height="26" style="image-rendering:pixelated;vertical-align:middle"/>`:`<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI1MCIgaGVpZ2h0PSI0NyIgdmlld0JveD0iMCAwIDUwIDQ3Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFESUFBQUF2Q0FZQUFBQ2hkNW4wQUFBTS9FbEVRVlI0QWN4WkIxaFVWeFkrYjNxakRDQlZGRUhCUlVWRkpWald0V3hpaVlpb0cxd05saVRZZFkwcmlXV3RFWldJV1d6QmFHU2pKaG9WRUZFcGxxaG9SRVFFQlVWNkhjb012Y3dNVS9mY1FSQU1xeURNOSsxODUzL3YzWHZQUGVmODcvWTNOUGovK3ZYRmNHWWpkdmNSR0NZYnNkbHlTd05EMVNRYlc5a29zMTdGRmx4ZW5vbUJ3WDRzLzRQb2s4aGs5TFo0Y08vZVYwWVpHSi9BWjJkRVc3SEJ4RXpFVG5NTzU3NGhrMWx2eHVGa1RIVVljRzY3cDllV3cwdVhEMHNMREdLWEJKK2czd3dJNUNRRUhiRzV1bm1yM2JnQlRodUdBdjBZMW1zbnRIYXBua3RzWTlCb3NYTmRSNTZZNGpKc3h1alI3bDl3bWN6N1FwN2dtTDJ4U2FJSmg5Tmd3dVhtZitRNE1HeUxoK2UyNE9XcnhqNExEQktJZnp6Rmp0cTVtN1Y5OGhUdzRBckFwa3dDa0o0Qm9GTHBJaHZSeng3T3J2NEhOQm53LzRZWjR4R3RvZzhpZ3l6Wm5KM0ZSNDdSTDZ6M1kreWY3d05CdmUxQktCQUlQVnhITE51M2NOSElSM3UrNVZlYytJa1JzM1U3NHh2M2NlQWxWME9mMk5zQSs3NERhc1U2b05iNkFlVy8velY4MXdEMXcwbUFyQnpnc1ZndzFXV29BUU5nV2lzTGZOQUhFYnZlWEY2dFJVWTJWQWQ4QjFzLzlkRk12eGxWTWdyb01Kek9nTG5GNWVCd05neW85WnVBOGxrSzFKWmRRQjA3Q1ZSVUxGQnBMd0RxR3pDc04wU3BCTGdYRHhRU0pTMjBaTVpNSnAvQlhOVldTeDlFS3FxYTVIbktnOEd3UERNdC84NUlGOG4wRGV1dEg4aGw5VkYzN3dBVmZnWGc4Uk1BTVhhYnRwRjA1cm1wU2RkS1E3UVV1RmhhWWFPQWQwczFmUkJKeUpOSks2NkJDaFRHUm5ZVHAwNjFXTE5tRGF6ZjlpK0RGQmFqVVF6YUZ0L3ZmYWMyN3dSZmo1bGNHNzVnUzRzUmZSQWhvVjQ5RGNyaUNlV1ZjRFR3Z0NZckt3czJidHdJUHF0WFNXY3lWWlV0enJ0ejk3bHhENlFhdFRQYUdJZ0F2UkJCdzlkaVFXV3dEbGl3V2E2aHpaLytzUlR6NE1DQkE3M00vanBSdVFoa05TVGRMV1RuZ29mVG43UTRPeTRoZHZSRkpGc0RVQlFIYXRpQVpGeXk4M2tMUEdkVkU0ZFhvNklza3h3ZDFBR2dVSk4wZCtCSTBSZzhKbXN0c2FFdklpQUhDRDhMeW5MaTVDUndJQzg2VmhqZzcxOUwwcEhSVWFZQkFxWWlGTWNSU2I4ditHWW1ZRUtuaytxSDlFWUVyVis5RENxZEYzeUdFQ1VkL0hmc01MaCsvVHJZMjl2RHhZZ0k3bnk2UXAyRXJVYkt1NHFVUGxZZ1p6TEF3ZHFLWTh6bEQ5WW5rY1E2WEpOVEFUc1pSamtRaCtNcEZaTzJ3TXRMVVZSVUJKTW5UNGFqd2NIME9RSjZmVFdaSGxDbks1SmlhNmxUTitKeWdhWlVtT3VUQ0NoQkczNEpsUFU2ajNqeEFnYXNrNnBaN3NOZFpaZ0VYMTlmbUx2VWwrYkpwNnBJdXJNZ3JWRm1KTkNwQ3hwazZpcVZzbERQUkNEeVBLaDBRZXU4NG1VZE1LRzhzb0xyTVdWS0dTWWg4TUFCdnRHZng5SjlhUXJkK0NGNWI4Tk5ad2VJR2R5L1ZlV2x1QXdiSHBSNkpZTGVZck5Bd3hlMTZUcDhvT0J6SkpOeTQ1YjU5bTNiU2xFSHdpTWpqUjcyNzBzUEFzWC9YQzFmV3ByQno2T0h3bU03YTFKRmgyVGNlK1UwTmlvd2NWamZSQ2dOblU2dGVlTnRMMElpVEsyV2RuanZQclB3OFBBbUpwTUpvWkdSZ2gxOGhnb25DSXlyV1dwNUhJaDNzSVdRY2NNaHd2VlBVQ3cwMUJWb3RGcTRGdjlRL1h0T2RtRWxhSTlpNWsyOUVuRndjRWljTVdNRzc1bVJnSW5PV21VTTBNRUNXMmE5aW1KKzZ1MU5UMDFOQlNjbkovZzFOSlE1bjZWV3h4ano0WnFMSXdSUEdBVjNuZXhBYk5nOEhsUWFEYVNscENyM3hNUks3MWRYWFJkcDFMUFI2RGNJbkVySVZROFlQMzU4RG1KRVJFUUVNTTE2c1c2Q3VsMjNJYTFDWnJSQUZZTXhjOHFVS3FsVUNsT25Ub1hObXpaUkszZzBTTEl5ZXgxVmt3S2VKejFWN28yOUx2K2xwT2pYUnExbUhCWk9SeVFoZEtLWEZuRnpjMHUxdHJhMkR3a0pnWXpjRXBnMDNZc1J4R2ZxVm5hZFY3d1FJbGR3UVhRVm1zQWdvSVR6NTgyRFp5a3A0RDU2Tk0xdHpCaTRoUHN6YzBrVlpNY255bmYrZHF2cGZMbm9WNmxXOHdGV1hZaElSclNUbmlTaU0yeHVibjZheStVT1BuZnVIS1JtRkVGUmFSVk1tZTRKc2JKNllYbWJRYzlGN2NVNFZyYjNFc0M0NGNPb25PUmsyTHQzTCtZQ0xQM2lDNkFiR3FxV1BrN1FYS2lXaE1xMTJoRjRJaUVFbnVrVU9yajBOSkdObHBaVzgyN2Z2cTBqVVY3UlBLUHkrQUw0Y1Bvc0twaWhiYmRabk1VMWdLZTRPSks0aG5PNGNDazhYSk9YbjArUzRPM3R6ZUR5K1ptNENQbGd4blBFVzZVbmlTeGlzVmk3dzhKQ21YbkZFbWdoMGVMZGJjeGY0QkFMREJxd1ZjaFVldmFESWZCa29qdXdLQnBzaVk3VzNsTXFGTjd6NXRINjJkbUJTQ1NDMjNmdTFQQjRQQkYwOHRkalJJeU5qVGZnU2syenNPb05oU1dWN2R4WFYxZEN3b000a0NzVjB0VU9WcnFwdE5EVVdLZno0ZUJCd05CcWF3dUxpa0l2aG9WbHpmZnh5VnIvMVZkSjBiR3haOFJpOFNxZFVpY3VQVVVrMk5IUnFmK1JJMGVvM0NJeGZ2UjR2VU5YNFBIMDZ1VlFTSHAwUDB1bVZDNzdYU0p1L2lUeUtqaEpRd05Zc1RuRkdvMW1xVXdtY3hSTEpDTXJLeXRIWWpIWm5tZmd2VlBTSTBTTWpJd1hCZ2QvenlFdElhbXNhK2M0TXpNZG9pTkRteVRpOHMxWWNBNVV5cUlyejU5RFZIbzZITHA3VnhHWG15dlNzRm5uc2F3UlFhUzlBWkxUQ1hTYmlORFU5R3RuWjJlT3E2c3JkcW1LZGk1bHVEWmN2WHdCYURSR0RoYUVJaUJiS3AxUkl5b051NWVYdDdlMHNYRlhyVnpldTZpdWJqY3A2dzY2VFlUTlpHL2FzOGVmVmxSYUNmSW1uQ1RiUkZOWFh3ZXB5WTgxTmRXU2pXMnlYN3hRS2VaaW1yU1FQOTU3UkxwTHhNZlplYURoaEFrVFFGVFdicjBEalZZRHVkbVpJSk5KVlUxTlRWZDZKTnEzR09rc0ViSlhJcXZxZUxTMWFPaHcxOU1mZk9EK2pNdmxoZUMyZ2hManVHaVF5ckhvdFRRMk5FTGl3M3ZBNC9Gcmg0OXdYNDRsZGdpOXlkdUlrS0JqNkhUNlBUTXo4MXloMENSdWxKdmJMUjhmbjU4K25qN054M253NENFNE5oaCtmbjc0Y2JEZGtVTVhyTHhKaGkyU0FRYUdSaVl5V1dPUTBNUTBpOEZnYUN5dGJOUjk3QndhblFjTlMrN1R6OEVYbFp1M3RQalFIWG1UU0grS29zSnhpeUd4dGJXOTdPazFaK3lGaStIamZvdUw3MzAvNFJucnlQR3pqQ1VyTnNMRWFmTkFqWHZBMmJPOWRMNXI2blZmZTNUUExSZVpWQVo4Z1FFc1c3MkJmdmo0V2ZhRnlEdU1pTmlIMU01OWgyaWozTWZ5aklUR3d5aUFZTE5lRmxYT0xzUFNzTjRNeEh0TEN4RkhPenY3Vzdpb1pYaDRlTXlLanIxcEZuTXIzdmlmbTNZTERNM3RvYnhLQ2lYaWFxaHJrSUVhdDlMRTI4djBOT2pmdi9ta1ZsM2JNbk9Ta21aSXBZMUlWZ1hhVi9va2w4MW1nNzJESXl4ZjdRZTc5aDJHSDg5RTBJT0N6OUF0TFd3R21WdFlYVFFTQ3YySTN2dUFFRmxnTEJTR3pmVDBuRlFzS3FQdDJYK1VVdElNZFlFM0tkcXRYYTMyNVhJWmxKV1Z3eWVmZk5LYTE5RkRXYWtJaklRbUhSVzE1bGxZV3NHbTdmdmc2KzBCSEJPVFhtUWE5bTh0N01JRElUSnZsdGVjdmdlRHZvTUNVUVdVU3RydDZ6bzB4Y0VOM3AzN2o5cXQ0RzhxOG5HanVPL2Z4NEcwd0p0bEhhVUYyQTFkaG85a0dSZ2FUK2lvL0YxNU5MNUE0SFRvNENFRG9raTZEN2wzQmprRjVYQW5JUjErZjV6Wm9icXRiUit3dEh4OXZ1NVE2VlVtVHMrZ1VDaGdvUE5Rd081dGlkbmtCZU90ODBKcmJHZ29pWXU3cTV0MmhqalpkcjdtSzAxWkV6bjd2MHE4eDAycFZJQllYQVljRGdlU0V1NlhGeFhtSjZBWkRhSkxRcGlmMnJCaFE0My9ubjFnWVdZRUU5MmRZY1RnZmpEQXpoS3N6WVZnS09BQ25VN1V1bVMzUTJVVi9vWFcyTmdBVlZWVlVGcGFBdm41dVZCUVVBQ1pMOUlVZ2Y1YlN1L2VqaTNFaWo4anVpd2t3dis4VEgrK2RlZU83YytHdVk0czJSTVFXQytSU0RRMmxrSndIbUFEYmtNZFlPUVFlNkRUaUNwMDY0ZnJDSlNYbDBGRTZDOXc1dVQzRFJoODJhWXZmWE1DOTI1OW1wR2VkaENQSktQUlFSU2l5OUlTM1VtbFV1SDVORG5wNXJZdFgyYzREZWhYeldRd3RFd21xMVlvTkNudGI5OVh6bWFUeGIzTDl2OVF3Y1RVRkdLdWhzT1R4QWRaR1B6eW11cktsU3FWa2hBSVFHVTE0cjJraFFpcFRNNllpL0JoRklKOHdxQ2pBMGM2azNXQnplR3dKWkwyaHlYVWVUL0JiMUpmYnR3RlFGRkRzWVhJREhVZEFONGtnRmxkazdaRTNxeXB4WXhabEZhekt1TFNKUXBuTjB4MlQyUXlHZFRWMVlQUXhCVG16RnRNRXhnYWplbWV4ZGUxMzBhRWFJMVl1V3ExeGhYUEdweHVkQzBsL2l0TFpxYUNnandnS3o2Tm9rQmNKbExqRm9XOExPS24yM2dYRVcxaFVRbUxlT2xyUTNvYmVlbzg2dkU4SWhJVlEyNXV0bTZtNHJBNWtJTW54dE1uRDlmZHZuRXR1YnFxa3V5S08yL3dMWnJ2SW5JNkxPejgwNCttelpEbTVlVkNYMnZUdDVocUxpTGJGN0c0SEFvTEMvRHRTeEdONnZpNFczWG5UaDh2OTF1N3BPU0hJOThtSmp5NGQ2YTJ0b2FNeFpUbVd0Mi92b3ZJZy9yYW1zOSt1eEVUOHVIRThmR085dGFhanllTnFQS2VOU2wzMmVJNUx6NWI0Sm5qdC9ieng4c1d6Y240Nmt2ZlIrUysydmZ2YWNzV3ppNWNzWGgyMldMdmFWa3JsOHdWL1hMcWg5UUhjYmQrcXFtdVdpbVRTdDB3N05XSUhwVjNFU0hPbnFqVjZqVUtoWndNVERwdUpWeXFLaVM3YzdNenR4WVY1RjVNZWZJb0pEY25Nem81OGVFWnZFY1c1T1ZzYldpbyt3YjFSdU1DU041Nlh6UXlEckVSY1JtaEYva3ZBQUFBLy85UmhLb1BBQUFBQmtsRVFWUURBQ00xQTlDTHU4M1NBQUFBQUVsRlRrU3VRbUNDIiB4PSIwIiB5PSIwIiB3aWR0aD0iNTAiIGhlaWdodD0iNDciLz4KPC9zdmc+" class="ed-bucket-ico" width="28" height="26"/>`}</button>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>` : ''}
     ${_actIsWc ? `<button id="op-fill-watercolor" title="${I18n.t('op_watercolorTool')}" style="flex-shrink:0;border:none;border-radius:6px;padding:3px 6px;font-size:1.1rem;cursor:pointer;background:${!_edDodgeBurnActive?'rgba(0,0,0,.12)':'transparent'};opacity:${!_edDodgeBurnActive?1:0.4}"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNyIgaGVpZ2h0PSIyOSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="29" height="31" style="image-rendering:pixelated;vertical-align:middle"/></button>
+    <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>` : ''}
+    ${_actIsOil ? `<button id="op-fill-oil" title="${I18n.t('op_oilTool')}" style="flex-shrink:0;border:none;border-radius:6px;padding:3px 6px;cursor:pointer;background:${!_edDodgeBurnActive?'rgba(0,0,0,.12)':'transparent'};opacity:${!_edDodgeBurnActive?1:0.4}"><img src="${ED_OIL_ICON}" width="26" height="28" alt="" style="vertical-align:middle"/></button>
+    <button id="op-oil-refill" class="op-oil-refill" style="flex-shrink:0;border:1.5px solid var(--gray-300);border-radius:6px;padding:2px 8px 2px 6px;display:inline-flex;align-items:center;gap:5px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:transparent;color:var(--gray-700);white-space:nowrap"><span class="cx-oil-gauge"></span>${I18n.t('op_oilRefill')}</button>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>` : ''}
     <button id="op-tool-eraser"
       style="flex-shrink:0;border:none;border-radius:6px;padding:3px 6px;font-size:1.2rem;cursor:pointer;background:${isEr?'rgba(0,0,0,.12)':'transparent'};opacity:${isEr?1:0.5}"><img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSIyMSIgaGVpZ2h0PSIyMCIgdmlld0JveD0iMCAwIDIxIDIwIj4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFCVUFBQUFVQ0FZQUFBQmlTM1l6QUFBRUZVbEVRVlI0QWJTU2YweVVkUnpIUDkvbkYyZUFRQndKaG9hRnpybXhydkZqSWJVd0NZMVowOHdMYTVXTmlVNjNhblBKeWorNldFd2JZTG1BbEJoSktjZWdXb1dMTUptaXN3NEZzZFdKRUwrRy9EZzhQZTdoemp1T2U1N24yK2Q1NEc0bVRQL1I3ejd2NzgvUDkvVjlQOS92dzhBREtQY0xxbkxDQXY3VVFhQi8xN2ErSGxpckZRUktZYjQ5Q202V1VGck1sNkF0ekZiazlEZmJkTC9YRjBTOGtMb3gzT3ZOangwZmYxUC9WM04ycU1rMEJ6NDF1MmZPUW1BZU1nMlJrWjJkMnlJKy85NlNVMXgxcWlObDdZWFJyS3phZjFOVG12czM1RjA4VmwwZHR0dHFYU1VFTjl6V21jOHBhVy9QNSt0KzJ5ZHMzblNpNGcvTDJBOFpxdzJQSC8vdUU2R3o0eWd4bXd2NXJWdGZYQ2ZMUWtGYVd1L1BPZzR5NFk1eUo1UlFDdXoyN1QrK3VtTEZ4NTBaejZUa1hteXJwZ1VmdkVVTWhrUW1SaC9KR1o1Y3poY1Y3aEI2dWhvV3ZQM0crZ1NmVEtxUTJZcGFpTkxpZGlpVG1RbHNlQ2o3NVVDL3A3S2liRTljVmVWSHNIaXhucWlaRklCZ0FZWVF3SU1aUVFpTEtDa3RXbXF4RkI0QmdDZFFjU2d0Z3REdzhKQU41ODZScnVUVXBKeXVLM1U2NDVZc29LQVFoQUVnbGlVTTVUZ09XSTRIeW9TRFFxTVl4MFRQQXAxQTlnTkFMNjQ5aXEwV0twVG5lYWJNNTVNT0YzMjZ3LzlyWTBsb2RGUUVTeFdLbHJTY21Rb2RFcUpENkRKMEdnWDJHMVlReFI1MEx1T1JNQ3BKVXV4TUlvQUtyWStMMVNkZEd6eXRmLy9kM0NVY3h6K003b2pxTHBDazlVa0lBaDhEV2RhQi9mb2xFSjFYaWFKTWc5MCtPWUo1eWFpbEtDMVVxS0htNkh0SlFFUUVSZkU0UzdCUXdoQVU2eUhNd2dGQzlFRFlKZUNibG1IYzFncWkySTJmTDlIMjltRzZOcnZVaVh0T29BNmd0RkNoTGxHOEh1RndkTE1UNGhDbmdCNFlMZ0ZZUGhFNElaSGgrV1VQRWVZUmNMdWN4R1pySmE3SmJnQkZocnE2RHVtZHZLK244ZEhLa2JRSEZRd1Y2bTVwK2VlTUludXA0K2Jmek9CQU16aWRJMERJSWxSTWlDUXhNUTY4dnh2MlA0SHQ3c09OTWhRZlBLa2MrT3lYY1J6a3hNZkhmNHV0eXNGbUp0VEI1YktLbHFpZVhwdGRsdjNFTDdueG5pNFF1OTFDRkVVaEhxK05jVGc2WWNvM1JtWEpUL04zMWpqckd5em5FeEpDVmlQaS9QRHdzQmRiQlJVTUZib2JQK0hZcGxmSzlXWnptNkkrdVNTSklEcXQ0UEdNd0sxYi9mZzRMdHJkUFVvem55L3U2N295L0ZOTnpjYjFmWDNlYTBpWlJzMEpGWXFQRFFkNUh0S0tTNXJhc3RlVjJxOTJqZUhKVTVUUVVhcElOK254MmpZd3Z2YVZIMys5eXNPVkwrMDBHaHRVZDNOZ2dRa1Zxdlg5ZnJoVVcwdWZGU2M5aDNKZlB6THhkUG8rMTFQSlJ2dktWWG4waTBNbnorcjF3c3ZwNlN2TEVUaXZPdzB5V3dXaDZ0aG9CSG52WG1tLzJieDVrY3ZsZm01d2NHUkxkSFRJOHFhbWpLeGR1ejQ4MWRqWTRWSHo3cVgvUWRWa2t3a1VkQ09qODh1U0JHZUhoc1QrTld2T1NDYVRDYTlFemJpMy9nTUFBUC8vREM3b1R3QUFBQVpKUkVGVUF3QlRnYWc0d2ZFMDZnQUFBQUJKUlU1RXJrSmdnZz09IiB4PSIwIiB5PSIwIiB3aWR0aD0iMjEiIGhlaWdodD0iMjAiLz4KPC9zdmc+" width="21" height="20" style="image-rendering:pixelated;vertical-align:middle"/></button>
@@ -30226,7 +30528,7 @@ function edRenderOptionsPanel(mode){
   <div style="display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 0;min-height:32px;width:100%">
 
     ${isFill ? `<button id="op-fill-dodge" style="flex-shrink:0;border:2px solid ${_edIsDodgeBurn()?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:0;overflow:hidden;cursor:pointer;width:43px;height:33px;opacity:${_edIsDodgeBurn()?1:0.4};display:inline-flex;" title="${I18n.t('ed_dodgeBurnSimpleTitle')}"><span style="pointer-events:none;display:flex;width:100%;height:100%"><span id="op-fill-dodge-dark" style="flex:1;background:#111;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:900;color:#fff;line-height:1;outline:${_edDodgeBurnActive&&edDodgeBurnSign===-1?'2px solid #f90':'none'};outline-offset:-2px">−</span><span id="op-fill-dodge-light" style="flex:1;background:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:900;color:#111;line-height:1;border-left:1px solid #ccc;outline:${_edDodgeBurnActive&&edDodgeBurnSign===1?'2px solid #f90':'none'};outline-offset:-2px">+</span></span></button><div id="op-fill-dodge-pop" style="display:none;position:fixed;z-index:1200;background:var(--white);border:1px solid var(--gray-300);border-radius:10px;padding:6px;box-shadow:0 6px 24px rgba(0,0,0,.3),0 0 0 1px rgba(0,0,0,.07);flex-direction:row;align-items:flex-start;gap:6px;"><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_dodgeLighten')}</span><button id="op-fill-dodge-pop-light" style="border:1px solid var(--gray-300);border-radius:6px;padding:0;overflow:hidden;cursor:pointer;width:38px;height:38px;background:#fff;color:#111;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:900;line-height:1" title="${I18n.t('ed_dodgeLighten')}">+</button></div><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_dodgeDarken')}</span><button id="op-fill-dodge-pop-dark" style="border:1px solid var(--gray-300);border-radius:6px;padding:0;overflow:hidden;cursor:pointer;width:38px;height:38px;background:#111;color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:900;line-height:1" title="${I18n.t('ed_dodgeDarken')}">−</button></div></div><button id="op-fill-smudge" style="flex-shrink:0;border:2px solid ${_edIsSmudge()?'var(--black)':'var(--gray-300)'};border-radius:6px;padding:0;cursor:pointer;width:37px;height:33px;opacity:${_edIsSmudge()?1:0.4};display:inline-flex;align-items:center;justify-content:center;background:transparent" title="${I18n.t('ed_smudgeTitle')}">${_edSmudgeIcon(26)}</button><div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>` : ''}
-    ${(!isFill || edFillBrushType === 'watercolor' || _edDodgeBurnActive) ? `
+    ${(!isFill || _edIsLiveFillBrush() || _edDodgeBurnActive) ? `
 
     <button id="op-size-btn"
       style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)">${I18n.t('ed_thickness')}</button>
@@ -30249,6 +30551,24 @@ function edRenderOptionsPanel(mode){
         <span class="ed-slider-bubble"></span>
       </div>
     </div>
+    ${_actIsOil && !_edDodgeBurnActive ? `
+    <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>
+    <button id="op-load-btn" title="${I18n.t('op_oilLoadTitle')}"
+      style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)">${I18n.t('op_oilLoad')}</button>
+    <div id="op-load-slider" style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
+      <div class="ed-slider-wrap">
+        <input type="range" id="op-dload" min="0" max="100" data-suffix="%" value="${escHtml(_edOilParams.load)}" style="width:100%;accent-color:var(--black)">
+        <span class="ed-slider-bubble"></span>
+      </div>
+    </div>
+    <button id="op-drag-btn" title="${I18n.t('op_oilDragTitle')}"
+      style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)">${I18n.t('op_oilDrag')}</button>
+    <div id="op-drag-slider" style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
+      <div class="ed-slider-wrap">
+        <input type="range" id="op-ddrag" min="0" max="100" data-suffix="%" value="${escHtml(_edOilParams.drag)}" style="width:100%;accent-color:var(--black)">
+        <span class="ed-slider-bubble"></span>
+      </div>
+    </div>` : ''}
 
   </div>
   <!-- SEP H -->\n  <div style="height:1px;background:var(--gray-300);width:100%"></div>\n  <!-- FILA PALETA -->\n  ${!isEr ? `<div id="op-color-palette" style="display:flex;flex-direction:row;align-items:center;gap:4px;padding:4px 0;flex-wrap:wrap">\n    <div style="position:relative;display:flex;align-items:center;flex-shrink:0"><button id="op-custom-color-btn" style="width:26px;height:26px;border-radius:50%;background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;position:relative" title="${I18n.t('ed_customColorTitle')}">🎨<input type="color" id="op-dcolor" value="${escHtml(edDrawColor)}" style="width:0;height:0;opacity:0;position:absolute;pointer-events:none"></button></div>\n    <button id="op-eyedrop-btn" style="width:26px;height:26px;border-radius:50%;background:var(--gray-100);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;font-size:0.85rem" title="${I18n.t('ed_eyedropTool')}">💧</button>\n    <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div>\n    ${edColorPalette.map((c,i) => '<button class="op-pal-dot" data-colidx="'+i+'" style="width:22px;height:22px;border-radius:50%;background:'+c+';border:'+(c===edDrawColor?'3px solid var(--black)':'2px solid var(--gray-300)')+';cursor:pointer;flex-shrink:0;padding:0" title="'+c+'"></button>'+(i===0&&_edTmp.active==='pencil'?'<button id="op-pencil-sanguina" style="width:22px;height:22px;border-radius:50%;background:#7A2E20;border:'+(edDrawColor==='#7A2E20'?'3px solid var(--black)':'2px solid var(--gray-300)')+';cursor:pointer;flex-shrink:0;padding:0" title="'+I18n.t('op_darkSanguineTitle')+'"></button>':'')).join('')}\n    ${window._edIsTouch && (!_actIsBucket || _edDodgeBurnActive) ? `<div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div><button id="op-offset-btn" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;cursor:pointer;white-space:nowrap;background:${_edCursorOffset?'var(--black)':'transparent'};color:${_edCursorOffset?'var(--white)':'var(--gray-700)'}"><img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIgdmlld0JveD0iMCAwIDkwIDM0Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFGb0FBQUFpQ0FZQUFBRGYyYzZ1QUFBUDBVbEVRVlI0QWV5YUNYaE8xN3JIMzcyL1JDWkR6U2ROcFpXMjVxS1VLcHFXVzl4YlhPWDB0Tm9ldDZhVGxCcVBLY1FVQkEyQ2tsSVVOVk96b0VKRmhncmF0SlRUUXgyVUkyaU1TU1F5ZmQrK3YvY3ozRVM1RWlYNm5PZmtlZi9mR3ZZYS8rdGQ2MzMzMmpIbDMzK0ZZc0FTc1lIUzRDWFFCdnducUFMY2dlMXVqVDFNb2wzbzFBT1VBbVZCT1ZDMlZLbFNwZm5UdkJLa3ZZQ1djU04wQlRyUWh6a211cmcvZ1VSWFVJWGFFZUJINHJ2dElwdkFWdUtIeWRzUFJoS3ZCblF1SlA5UEh1U2tsTmpIeXBZdDYxT3NXTEZxSGg0ZWJSOS8vUEdSMWF0WGovVHo4enZtNit1YlZMVnExWjhxVmFyMHpSTlBQTEc5WnMyYXl5dFhyaHp1NCtNVFhMRml4UjdVNjFpeVpNbFdycTZ1RFJpZW43dTdlMlhnUzc1UDhlTEZ5NU5YRXJpREJ6bG1tcnUzUUZ3eFNuVUFVYmtpZ1JkRi92QVBFcnRCTFBoUnhQaEZwR3FXeUVnUldRcmVvSTZPbCtoMSthMkRWbkxMbFNoUm9wck5abXNKZ1NHUSttWHQyclcvZitXVlY1WjM3ZHExLy9qeDQ1c3VYNzY4MUpvMWE0b3RXYktrelB6NTg1K2VQbjE2Z3pGanhyUU9EZzRPNk4yNzkrQk9uVHFGdG0zYk5vSTZLeHMxYXJTcmJ0MjYvNmhWcTlhaE9uWHE3SG4yMldlM1ZLbFNaVGFMTklqRmVxdDgrZkpOMlJIUGVYdDdWK2VaWDQwYU5mN0Fnbm95SFFNOExHbEl3ek96Ulo3OGxzaGZEVVA4YmFhOENsNERUVUVYOGpid0xGbWtIbG8raGVnZklWdDNMRkdSK3lGYXlhM2c1ZVZWQjNKYlAvbmtrME1oWkV2ejVzMDNCQVlHZHA4MGFWS3R6WnMzdTIvZHV0VnQ3Tml4Ym0rODhZWTBiTmhRWG5qaEJTY2FOR2dnelpvMWt3NGRPa2kzYnQxa3lKQWhydFR4WExCZ1FZbU5HemNXajQyTmRVOU1URFMyYmR2bXljSjRUNTA2dGZidzRjUGI5K3paTStqTk45Lzg1TFhYWHR2aTcrLy9kZVBHamJmVnIxOS9FWXM2Z1lWNEJ6UjQ1cGxuOUFoeVR1eEIvVUNXYW5NSW1sd3VrVVo3bUlZc0FSQks2cnFrRW13anJ5ZUVUekJFVG9oVWNvZ01KcnN1OWZVNExCVFJwYW40UEdpSE52V3ZWNi9lNHRkZmYzMWw5KzdkZTB5Y09QR3BxS2dvRndqeFJDdWxRb1VLRkx0L01VMVR5cFFwSXhBbmFMaTBiOS9lNk5Pbmo4dVVLVk84bGkxYjVyVjY5ZW9TczJmUHJqUnMyTEFtN0pyTzdkcTErNWlGWE13eDAwWkVsQmlDL01LRURlQUMzSUFIS0E1S0FUVnM1UWdyQUcvd0JQQUZsY0hUdFBJS2FINlZuekRJL0FITkpYcEh1VXp1SE1hK0VyS3ZpRlFqK1JkUUN0eVRhTlg0aWhSc2hoRUxSQnNubzZFTG1Gd2Z0bjBOTk02TjBLTkpreVkwVGFraUVoY1hGeWxYcnB3ODk5eHowcUpGQytuWHI1OG5xT0ppbXBQMnVycDJoYUIzYjBDMzc5c2FaMmlkUUdmUURRU0FIcUFYNkF2K0NnYUJJQkFNOUt3TklSd0hRcWd2U3ZUTy80ZGt5amtsazkrbGxOTXpISzMrTDVMbHdGMkp0cm03dS90aTFOcFhxRkJoQU50MUd1UUdCd1VGdmZqcHA1OTZjcjU2dG1yVnlvYnhFc01vVW81MXpIY0VTaUM1MmRtVnkrVG16b0lZTlVpS3p5bXNXSHdqbkV1b1hzTTB3akNnUkk0aUhBb0dnajdnQTZDTG9RdlRrZmhMUUpSQUpWdmo5OElST0RsT29Sd1IzZHFWaVA2S2FGZklyWVZ4Nnd6Qkl6QlFFM3YxNnRWNzFLaFIxVUpDUW9wenJucVJiOU90clpWL1R6aDY5S2k0V0ZaYW1zZ1d4clVHZkFFaXdWcXdITndrZXo3eGVXQU9tQTArQVRQQngwQVhJSnh3TXRDRm1FZzRBNGdYUHo0V1MwaFlFRWxGL3pDS1dyUzQvcGo2QTlUQU5lVjRHTXgySE5tbFM1ZXhHS25PUTRjT3JUeGd3QUQzcGsyYkZvTjhpajFZc1JqNGdmMzdKUzR1VHZidDJ5Y0hEaHlRdzRjUHkrWExsMFdmWldkbnk3VnIxK1RxMWF1U2twSWlGeTllbE9Ua1pEbDc5cXljUG4xYVRwNDhLVXB3VEV5TXpKdzVNKzFhV3RxbktaWVZ6QnhWUTM4cmdtNjJRM2hRMldwWFFKNjFyQTlsTVJiWVVEbXJyQ25SM2hpUlVMUVZXelo4eU9qUm8vKzdmLy8rM25nUUxsaDFtNmVuZWs1YTlNRWpKeWRIRXIvN1RyWnMyaVNyVjYyU0pZc1d5Ynk1YzYySW1UUHRJMGVNc0JpSGZlREFnVGtzZWhhTGZtM0VpQkZYMlYwcElTRWhsL0Jvem84Yk4rNWNXRmpZaVlpSWlLOGlJeU5ERHljbGhUY1RPUUF4UjhFeGNBS2NCUDhFU2VBc1NBWVh3Q1Z3QmFqeVhTWE1BSmtnRytRQ3FCSWhUQmVSQ0Zod2RFSXgvQjNPYkxMdUx2NlVxOHBqdEhjL3dUK0JtQmlXR3MvWHJkc2RvL1pxUUVCQWlUWnQycmc5OWRSVGd1dW16eDhxOUFqQ2tBcDlpditMTDByamV2V2tVWjA2OHJTUGo1RjE5V3JLd3Zueko4eWJONjh6cmwrWGhRc1hkbG04ZUhHM0pVdVdkRis1Y3VWZlZxMWFGWUQzRVloLy9tRjBkUFNRNDhlUHo4ckl5RkR0dVRjVGhaL1ZPcHZJaWpyVUd3bUpmd1FsaWQ4dUVDdk5lUFloaStFandpa21uMUhtQ2hEbWFwYXZXYU9HQys2YW14bzN6U3dxc01oU3RXcFZlYWxKRTJtRXIvMWkvZnJTdUdGRHc3OXhZK1B0OXUzZFB1amE5WEdPajJVY0g4dkJTbzZRVldEMWxTdFgxb0wxWUNQSHpOWUxGeTZvaTZ2dTdNTWErbmthSG9lVC9sa1RrWXh4RUJuaGNFZ0FZUXVJVlhJN0V2K0l2SThJL1VWU3VWZFlRSjNOSUJNNGlmYXFXTDY4cVlsSEJkTm1jNTdKTi90bnV4cGxIbnZNdlU3dDJpK1M1N1RhaEk5TUdJL3VraU1NWUN6bmJtOHVQR0xmdENSbk9DUlBnOWdaSUpTNCtwWFBpM3pQTWFQdTRWVEtuN2xSVjB5TWptZVowcVZOaC8yR2plUnBVUXR1bWRnNXIvUDI2MkRnYUN3N1Z2UitJKytqUnhLSE1BYzRTZWZMUVRjSWI4ZnhNSXkza2xrUXUyNjdJYWVHRzNKb3ZBZ2k2dG1vYmJoRnFoTHQ1ZUhwYVRwUWV4b29jbEdDMHk5ZGt0djd6OHJNZEVUdDJzWDlqZndzdjZNL3lMNEc5SDFrTzhPYUNZWWZGT2tkWXBpUjh3ekRaN1RJWXp6UEFib0w1T2FmbnRGZW5oNGVwaU5YUFpHYjJVVVRabVZreU9Velp5UWpKVVU0TzI1MW1wdWJhKzNldCs5OGZFSkNDSm40L2Z6K3pnUWkxVE5KSTd6VVZpUXB5WEJFY1JpZnRreFRYOW05YngrdWFyUW5iNEdtVmNRYXJVZlZ3czgra3hadDIwcmJqaDJsNTRBQk1qNDhYRWFNSDIvdk8zVG8yYUNSSTkvRGQvN3E5Z0gvYnROMitSNWY4S2dsMXN1TThWZDJSWTJndTd1Ym0wMG5Ub0VpRTlObWsvYmM3SDArZTdhTURRNlcxcTFhU2RuU3BXWDNuajNHK3NqSUpoZFRVbll5R0s0TCtDMjhvR2pPdDk0cWJObkJoczNZbFJmazZSbUt5KzA4LzQzQ04zL0hHcWNzdTZWamRxWDk1cFFvQTI2SjZXS3plZUl6RzQ1SFlBeExsQ29sRmJucHExT3JsclJ1MlZJQ3UzU1JoWFBtR0x4QVRibzF3c0pIUEtqU3hUQ01OWVpwN0VmRHhvZ2w5Y0h6TjFDUHZMZDVGZ241VVdLVExwVDNBYXAwQkw5SmpsRTcyVEtzaG9SbHdTMHhiUzR1N3E3Y2hqMEtvZzIwV296OEN1WHI0eVBwNmVtNi9aU3dXd010UUVTSktvY2VoMEZpaEJpaWJaeUExSTh0aC9WbjBQSUcrTTVuQlVINlBsRERzSXpKYU9CWTJxOEYxTXNodUcvNUcvM3k5bW5Vb3dXOVZpYTRMdlJodXJ1NHVzb2pJZm8ya25WSXVkZHRoUnJBYTVvdUJHb3l5Ym1HR084UkhvVFVYcUNaT0VRdjREZlF6dDRiaUNWdkJtN3RuOUM4dnM2eVlyMXJHSVlhM2hjbzg2dnZmZVFWVk02eGNGaDIwUmZIZk8yWWhtRzRjWHlJbzRpOURpWXEyWGdkZVJkWWZlZk5PM1k0T0RwMkZYUm1OOHFWUlpNSE14Y3V4bzBObHQxNm4vd1ZJTytIRUpKNVJPU0MyR1VwWlVNaE94NjBwTDVxZGcxSzZlNGdLTFNVWWw0ZTdCUjkvYzdueHBrMDdpUTZKeXRMN0VWSXRpNXNOamR6MW5VTmxvek1USW5iczhjeExqUTBNU2twYVZRaHB1aEcyWGZSNVA5Z2dydnh4d2VRL2pzb3FFUkI5bWlJamdVdnMyQjZGMTJtb0pWdksxZVcrbnFqcWtUcnJyejFXRmZPRFdQb0pEbWQ2OG1pSUR1ZGE4KzlDUWtTdld1WDRDdEx3amZmV0R0aVlwTDdEeG15TmVuczJmNk1UdS9OQ1Fva05URnFmNkprRHRxazl3czZTWktGa25qSURvZm9BNmFZUFNDckE3WGRRV0dsT292OU9PUFFOMGk5OWJ0Vlh6WGFYWWxXelZLaUZicWxIeVRoZEN3T3ZKb2N0RGFUcS9tTDU4N0oxOXhCNzlpNVUzYkd4a3JjN3QyTzhJaUluYitjUC84aEk5T3YrQVFGRWh1a3ZNN2txcUhSbTZueE5jaW5TYVFMS3RzdHV6WE5FaXNKc2tkUTZXMVFHTExMWS9CYU1JN1NuUDM2d1VGdkVtbml1cGlRNEdiYWJNNlVrMnhlaDFQUG41ZXJoRnlrU3pia09DREpXYUNBUDdUcHZMdlFvMEhiU0w5eVJkSXVYSkJVa01MRnZZMGpxb1cvdjd6L3pqdE92UGZXVzZhZnI2OEhIMlBQRmJDTG04V2U0T2hyeE9RWXV1TkxNdFVRRWR5M3JJRG95Y0JobU1ab1d0SFBXUlVKN3lVVldmQk9sbGl0bVBzUmNZajYwL2x1RTAxRHBOZzFqSkxkc29SQjh5WnNpUktVempHU0NpbHBrSzdFSzFHYXA2L0xtV3o5elBSMHlRc2xORU1KNVN2SXpUck9ldFRYdE5ibGp0bTVBUFFwRmNxWGx5ZDlmWjN3OGZZMm52SHplL1VsUHorWGU4M290dWROME9hcVRPNTc4ZytCKzlWbXF0NFFoM3dDWWFHa3NpQTcyTFNaWTRpM0FPcEpFT1FUZFVGclFuSlhRd3pkalZtTVpSRWxUb0I4WW1McGR5NVl0T2hZMkxScDZST21UblZzMmJFajY2Zmp4KzJwYlBGc0RHUVdoTjRpRUkxVXd2TVNxQ1RlaEdyc1ZjbzRkME5xcXVnUnBEZHpxRnUrVHUrVXdNWE05SERUL3dTNDA5TTc1cFZrcXpabGd0NXMxUmhLNkFVVXdXOFdoemprYzh0aGZVUkxGeUN1R3paZ1BHU09GSnY4bVR3bHZUNWhhL0tHOGl5TU1lZ1g5VFRxVENGL1BjaW56YVRGdE52dDRTdldyT205WU9uU0FOQnZ5YXBWMCtjdFhyeGgycXhaUDNMdmtCWTZaWXA5MDdadE9VZVBIWE9rUUw1Nko3a3NnSjYzZWFHRXFpZkJ3TFRkUW1IUHQ5L2FqLy84ODRMRU0yY0tvNUZWSWJnbTJwY0VNUWwwV05DUDFCUzlwMlJSNGd1SUd3Q0pIN05yWEFrL3dFY2VoWlpQZ054d3dsRHlBbmpteDBrUVIxbTlIdFdQd3ZydkhWVFBMMlpxYXVyUjgrZlBiK1Z0YkJsZkwrYkV4TVdGZjdGMjdmQlY2OVlGcmxpOSt0MjFrWkhkVnF4ZEcvckovUGtyeDRhRi9lM0RRWU15cDgyZW5aMlFtR2puUHNLeURDTi9pL2RJNVhBK1grSzI3dGlKRTQ3NHZYdnRpMWFzeUdDaDF4ODRkR2h1WW1KaVlZaE90dXpXRGlhb1g3Ri9wRnM3ZUpDaUN4ZmpjRGpDNktPWElVWTRpQlpEenRDSkNjSDYxam1lWjRFT3UyTWtlWkhncmpiQzVHRmUwWlg4SlRzNysrOThJb3JQeXNxS1BIZnUzTEpkc2JFek4yN2VIQno1NVpmdmI0bUthcmQreTVhK00rZk1tVHMwSk9UQS93UUdadllOQ2tyZkdCV1ZkZlRrU2JuQ1VaT09BYjNHRit3TU5QOEM1L2FSNDhjZEc5a1Y3SkNzQWNPSG53NmRQSG43akxselo2emR0S2tmMnR6aHU0TUhnMDZkT25VeTcwQUtFRDlObVRsZ0NiZ0lIcGFvZ1k2SDhPbGdESXM3RVBSazV3NFNoK2psVkN3ZDZ4MUhCdUZkNVhhaTcxUlF0ZXhpWm1ibUNhNHRFM056YzdmemlYOHg1SWZFeHNlL0U3ZDc5OHRSMGRFQnN5QnVXRWhJWk05Ky9mWUg5dXQzR0J3SjZOUG5oNzZEQis4SW1UQmgzdWZMbGdYRnhjZTNqVXRJYUwxMSsvWVB2bGkzYnZ6S05Xc1diTmk4T2VyWXNXTjZrVjVZamRUeXZ6QmdKVm5qUkIrcWFEKzZ1RC9SQzNmOW9tTldyU2Q1YnlrSTBiZTNZcEdoenZpNXRMUzB3ems1T2Q5eS9Dejc0ZENoUWJzVEV0ckd4TWMvSHgwVFUvMnI2T2hxMGJHeGRYYkZ4YlVnTDNEUHZuM2hSMCtjMko2Y25Qd0RDNll2Sk1rMzJ0SDJpUDVyeS84Q0FBRC8vL0Y4NUo4QUFBQUdTVVJCVkFNQWkwVVBya3lkaDE4QUFBQUFTVVZPUks1Q1lJST0iIHg9IjAiIHk9IjAiIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIvPgo8L3N2Zz4=" width="38" height="14" style="image-rendering:pixelated;vertical-align:middle"/></button><div id="op-offset-pop" style="display:none;position:fixed;z-index:1200;background:var(--white);border:1px solid var(--gray-300);border-radius:10px;padding:6px;box-shadow:0 6px 24px rgba(0,0,0,.3),0 0 0 1px rgba(0,0,0,.07);flex-direction:row;align-items:flex-start;gap:6px;"><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_leftHanded')}</span><button id="op-offset-pop-l" style="border:1px solid var(--gray-300);border-radius:6px;padding:4px 6px;background:transparent;cursor:pointer;" title="${I18n.t('ed_tiltLeft')}"><svg width="22" height="28" viewBox="0 0 22 28"><line x1="15" y1="4" x2="7" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_rightHanded')}</span><button id="op-offset-pop-r" style="border:1px solid var(--gray-300);border-radius:6px;padding:4px 6px;background:transparent;cursor:pointer;" title="${I18n.t('ed_tiltRight')}"><svg width="22" height="28" viewBox="0 0 22 28"><line x1="7" y1="4" x2="15" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div></div>` : ''}\n  </div>` : ''}\n  ${isEr && window._edIsTouch ? `
@@ -30284,6 +30604,7 @@ function edRenderOptionsPanel(mode){
     panel.dataset.mode = 'draw';
     edFitCanvas();
     _edInitSliderBubbles(panel);
+    _edOilGaugeUpdate(true);   // v43.12: los medidores de carga del óleo se repintan con el panel
     // Centrar cámara en el contenido del DrawLayer al abrir el panel,
     // pero NO si ya estaba abierto en modo draw (cambio lápiz↔goma no mueve la cámara)
     _edFocusDone = _drawPanelAlreadyOpen;
@@ -30354,7 +30675,7 @@ function edRenderOptionsPanel(mode){
         } else {
           edDrawOpacity = 100;
         }
-        edCanvas.className = 'tool-fill' + ((edFillBrushType==='watercolor' || _edDodgeBurnActive)?' tool-watercolor':'');
+        edCanvas.className = 'tool-fill' + ((_edIsLiveFillBrush() || _edDodgeBurnActive)?' tool-watercolor':'');
         _edSyncFillCursor();
       }
       if(_wasEraser){
@@ -30382,6 +30703,12 @@ function edRenderOptionsPanel(mode){
     $('op-tmp-wc')?.addEventListener('click',()=>{
       _activateTmpLayer('watercolor','fill',null,'watercolor', 7);
     });
+    // v43.12 — Óleo: el lienzo temporal (≈ 25 MB) se reserva aquí, la primera vez que se pide; si no hay memoria, se avisa y no se activa
+    $('op-tmp-oil')?.addEventListener('click',()=>{
+      if(!_edOilAvailable()){ edToast(I18n.t('op_oilUnavailable')); return; }
+      if(!_edTmpEnsureOil()){ edToast(I18n.t('op_oilNoMemory')); return; }
+      _activateTmpLayer('oil','fill',null,'oil',100);
+    });
 
 
     $('op-tmp-bucket')?.addEventListener('click',()=>{
@@ -30399,7 +30726,7 @@ function edRenderOptionsPanel(mode){
       edRenderOptionsPanel('draw');
     });
     $('op-layer-clear')?.addEventListener('click',()=>{
-      const _names = {pen:I18n.t('op_inkTool'),pencil:I18n.t('op_pencilTool'),watercolor:I18n.t('op_watercolorTool'),bucket:I18n.t('ed_fillTool')};
+      const _names = {pen:I18n.t('op_inkTool'),pencil:I18n.t('op_pencilTool'),watercolor:I18n.t('op_watercolorTool'),oil:I18n.t('op_oilTool'),bucket:I18n.t('ed_fillTool')};
       const _name = _names[_edTmp.active] || _edTmp.active;
       edConfirm(I18n.t('ed_confirmClearLayer', { name: _name }), () => {
         _edDrawPushHistory();
@@ -30415,7 +30742,7 @@ function edRenderOptionsPanel(mode){
         const _drawCl = _pageCl?.layers.find(l => l.type === 'draw');
         if (_drawCl) {
           const _uidCl = _drawCl._uid || _drawCl._fillLayerId;
-          const _typeMapCl = {pencil:'pencil', watercolor:'watercolor', bucket:'fill'};
+          const _typeMapCl = {pencil:'pencil', watercolor:'watercolor', oil:'oil', bucket:'fill'};
           const _realTypeCl = _typeMapCl[_edTmp.active];
           if (_realTypeCl && _uidCl) {
             const _realLaCl = _pageCl.layers.find(l => l.type===_realTypeCl && l._drawLayerId===_uidCl);
@@ -30486,6 +30813,33 @@ function edRenderOptionsPanel(mode){
       if(window._edIsTouch) _edOffsetHide();
       edRenderOptionsPanel('fill');
     });
+    $('op-fill-oil')?.addEventListener('click', e => {
+      e.stopPropagation();
+      if(!_edOilActivate()) return;
+      edRenderOptionsPanel('draw');
+    });
+    $('op-oil-refill')?.addEventListener('click', e => { e.stopPropagation(); _edOilRefill(); });
+    // Carga / Arrastre: el botón despliega su deslizador y cierra los demás (Grosor, Op% y el otro del óleo)
+    const _opOilSl = { load: ['op-load-btn','op-load-slider'], drag: ['op-drag-btn','op-drag-slider'] };
+    const _opCloseSl = (except) => {
+      ['op-size-btn:op-size-slider','op-opacity-btn:op-opacity-slider','op-load-btn:op-load-slider','op-drag-btn:op-drag-slider'].forEach(p => {
+        const [b, s] = p.split(':'); if(s === except) return;
+        const se = $(s), be = $(b); if(se) se.style.display = 'none'; if(be) be.style.background = 'transparent';
+      });
+    };
+    Object.keys(_opOilSl).forEach(k => {
+      const [bId, sId] = _opOilSl[k];
+      $(bId)?.addEventListener('click', () => {
+        const se = $(sId); if(!se) return;
+        const open = se.style.display === 'none' || se.style.display === '';
+        _opCloseSl(open ? sId : '');
+        se.style.display = open ? 'flex' : 'none';
+        $(bId).style.background = open ? 'var(--gray-200)' : 'transparent';
+        if(open){ const inp = se.querySelector('input'); if(inp) _edUpdateBubble(inp, '%'); }
+      });
+    });
+    $('op-dload')?.addEventListener('input', e => { _edOilParams.load = +e.target.value; _edOilSync(); });
+    $('op-ddrag')?.addEventListener('input', e => { _edOilParams.drag = +e.target.value; _edOilSync(); });
     $('op-fill-watercolor')?.addEventListener('click', e => {
       e.stopPropagation();
       _edDodgeBurnActive = false;
@@ -30652,6 +31006,7 @@ function edRenderOptionsPanel(mode){
       const open = sl.style.display==='none' || sl.style.display==='';
       sl.style.display = open ? 'flex' : 'none';
       if(open && slO){ slO.style.display='none'; $('op-opacity-btn').style.background='transparent'; }
+      if(open){ ['op-load','op-drag'].forEach(k => { const s=$(k+'-slider'), b=$(k+'-btn'); if(s) s.style.display='none'; if(b) b.style.background='transparent'; }); }   // v43.12
       $('op-size-btn').style.background = open ? 'var(--gray-200)' : 'transparent';
     });
     $('op-dsize')?.addEventListener('input',e=>{
@@ -30692,6 +31047,7 @@ function edRenderOptionsPanel(mode){
       const open = slO.style.display==='none' || slO.style.display==='';
       slO.style.display = open ? 'flex' : 'none';
       if(open && sl){ sl.style.display='none'; $('op-size-btn').style.background='transparent'; }
+      if(open){ ['op-load','op-drag'].forEach(k => { const s=$(k+'-slider'), b=$(k+'-btn'); if(s) s.style.display='none'; if(b) b.style.background='transparent'; }); }   // v43.12
       $('op-opacity-btn').style.background = open ? 'var(--gray-200)' : 'transparent';
     });
     $('op-dopacity')?.addEventListener('input',e=>{
@@ -30803,7 +31159,7 @@ function edRenderOptionsPanel(mode){
         if(_dlDel) {
           const _dlDelUid = _dlDel._uid || _dlDel._fillLayerId;
           if (_dlDelUid) {
-            for (const _t of ['fill','pencil','watercolor']) {
+            for (const _t of ['fill','pencil','watercolor','oil']) {
               const _di = page.layers.findIndex(l=>l.type===_t&&l._drawLayerId===_dlDelUid);
               if(_di>=0) page.layers.splice(_di,1);
             }
@@ -30899,7 +31255,7 @@ function edRenderOptionsPanel(mode){
         const _lockUid3 = _la3._uid || _la3._fillLayerId;
         if(_lockUid3){
           edLayers.forEach(l => {
-            if((l.type==='fill'||l.type==='pencil'||l.type==='watercolor') && l._drawLayerId===_lockUid3)
+            if((l.type==='fill'||l.type==='pencil'||l.type==='watercolor'||l.type==='oil') && l._drawLayerId===_lockUid3)
               l.locked = _la3.locked;
           });
         }
@@ -30961,7 +31317,7 @@ function edRenderOptionsPanel(mode){
         const _uid = edLayers[mi]?._uid || edLayers[mi]?._fillLayerId;
         if(_uid){
           edLayers.forEach((sl, si) => {
-            if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor') && sl._drawLayerId===_uid)
+            if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor'||sl.type==='oil') && sl._drawLayerId===_uid)
               _grpLockSubIdxs0.push(si);
           });
         }
@@ -31011,7 +31367,7 @@ function edRenderOptionsPanel(mode){
           const _uid = edLayers[mi]?._uid || edLayers[mi]?._fillLayerId;
           if(_uid){
             edLayers.forEach((sl, si) => {
-              if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor') && sl._drawLayerId===_uid)
+              if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor'||sl.type==='oil') && sl._drawLayerId===_uid)
                 _subSet.add(si);
             });
           }
@@ -31064,7 +31420,7 @@ function edRenderOptionsPanel(mode){
             const _uid = edLayers[mi]?._uid || edLayers[mi]?._fillLayerId;
             if(_uid){
               edLayers.forEach((sl, si) => {
-                if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor') && sl._drawLayerId===_uid)
+                if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor'||sl.type==='oil') && sl._drawLayerId===_uid)
                   _delSubIdxsSet.add(si);
               });
             }
@@ -31104,7 +31460,7 @@ function edRenderOptionsPanel(mode){
           const _uid = edLayers[mi]?._uid || edLayers[mi]?._fillLayerId;
           if(_uid){
             edLayers.forEach((sl, si) => {
-              if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor') && sl._drawLayerId===_uid)
+              if((sl.type==='fill'||sl.type==='pencil'||sl.type==='watercolor'||sl.type==='oil') && sl._drawLayerId===_uid)
                 _lockIdxSet.add(si);
             });
           }
@@ -31459,7 +31815,7 @@ function edRenderOptionsPanel(mode){
         const _lockUid = _la._uid || _la._fillLayerId;
         if(_lockUid){
           edLayers.forEach(l => {
-            if((l.type==='fill'||l.type==='pencil'||l.type==='watercolor') && l._drawLayerId===_lockUid)
+            if((l.type==='fill'||l.type==='pencil'||l.type==='watercolor'||l.type==='oil') && l._drawLayerId===_lockUid)
               l.locked = _la.locked;
           });
         }
@@ -31633,15 +31989,18 @@ function edRenderOptionsPanel(mode){
       if(sl._fillLayerId)       dl._fillLayerId       = sl._fillLayerId;
       if(sl._pencilLayerId)     dl._pencilLayerId     = sl._pencilLayerId;
       if(sl._watercolorLayerId) dl._watercolorLayerId = sl._watercolorLayerId;
+      if(sl._oilLayerId)        dl._oilLayerId        = sl._oilLayerId;   // v43.12
       const _slUid = sl._uid || sl._fillLayerId;
       // Expandir TODAS las capas del grupo al canvas workspace
       if (_slUid) {
         const _flEdit     = page.layers.find(f => f.type==='fill'       && f._drawLayerId===_slUid);
         const _pencilEdit = page.layers.find(f => f.type==='pencil'     && f._drawLayerId===_slUid);
         const _wcEdit     = page.layers.find(f => f.type==='watercolor' && f._drawLayerId===_slUid);
+        const _oilEdit    = page.layers.find(f => f.type==='oil'        && f._drawLayerId===_slUid);
         _edExpandGroupLayerToWs(_flEdit,     dl);
         _edExpandGroupLayerToWs(_pencilEdit, dl);
         _edExpandGroupLayerToWs(_wcEdit,     dl);
+        _edExpandGroupLayerToWs(_oilEdit,    dl);
       }
       page.layers.splice(edSelectedIdx, 1, dl);
       edLayers=page.layers;
@@ -31774,7 +32133,7 @@ function edRenderOptionsPanel(mode){
       // Sincronizar opacidad con todas las capas del grupo
       const _opUid = la._uid || la._fillLayerId;
       if (_opUid) {
-        for (const _t of ['fill','pencil','watercolor']) {
+        for (const _t of ['fill','pencil','watercolor','oil']) {
           const _lOp = edLayers.find(l=>l.type===_t&&l._drawLayerId===_opUid);
           if (_lOp) _lOp.opacity = la.opacity;
         }
@@ -32894,7 +33253,7 @@ function edInitSelectMenu(){
     edCloseMenus();   // v42.24: también restablece edMenuOpen (con solo quitar «open» el siguiente toque en «Selección ▾» no volvía a abrirlo)
     const _all = [];
     edLayers.forEach((la, i)=>{
-      if(la && !_edLayerEffHidden(la) && la.type!=='fill' && la.type!=='pencil' && la.type!=='watercolor') _all.push(i);   // v42.76
+      if(la && !_edLayerEffHidden(la) && la.type!=='fill' && la.type!=='pencil' && la.type!=='watercolor'&&la.type!=='oil') _all.push(i);   // v42.76
     });
     if(_all.length === 0) return;
     if(_all.length === 1){
@@ -33605,7 +33964,9 @@ function edInitDrawBar() {
     // v40.92: capturar ANTES de mutar edActiveTool más abajo — ver declaración de _edbPreTapWasEraser
     _edbPreTapWasEraser = (edActiveTool === 'eraser');
     // Cambio inmediato de cursor al tocar el botón de dibujo
-    if (_edTmp.active === 'watercolor') {
+    if (_edTmp.active === 'oil' && _edTmp.oil) {
+      edFillBrushType='oil'; edActiveTool='fill'; edCanvas.className='tool-fill'; _edSyncFillCursor();   // v43.12
+    } else if (_edTmp.active === 'watercolor') {
       edFillBrushType='watercolor'; edDrawOpacity=7; edDrawSize=20;
       edActiveTool='fill'; edCanvas.className='tool-fill'; _edSyncFillCursor();
     } else if (_edTmp.active === 'bucket') {
@@ -33642,6 +34003,9 @@ function edInitDrawBar() {
     const _activateLastDrawTool = () => {
       window._edEraserLayer = null;
       if (_edDodgeBurnActive) {
+        edActiveTool='fill'; edCanvas.className='tool-fill'; _edSyncFillCursor();
+      } else if (_edTmp.active === 'oil' && _edTmp.oil) {
+        _edDodgeBurnActive=false; edFillBrushType='oil';   // v43.12
         edActiveTool='fill'; edCanvas.className='tool-fill'; _edSyncFillCursor();
       } else if (_edTmp.active === 'watercolor') {
         _edDodgeBurnActive=false; edFillBrushType='watercolor'; edDrawOpacity=7; edDrawSize=20;
@@ -33683,6 +34047,10 @@ function edInitDrawBar() {
       // Acuarela
       { icon:`<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyOSIgaGVpZ2h0PSIzMSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="38" height="41" style="image-rendering:pixelated;vertical-align:middle"/>`, active: _edTmp.active === 'watercolor' && !_edDodgeBurnActive,
         action:()=>{ _edDodgeBurnActive=false; _edTmp.active='watercolor'; edFillBrushType='watercolor'; edDrawOpacity=7; edDrawSize=20; edActiveTool='fill'; edCanvas.className='tool-fill'; _edSyncFillCursor(); _edbSyncTool(); edRenderOptionsPanel('draw'); }
+      },
+      // Óleo (v43.12)
+      { icon:`<img src="${ED_OIL_ICON}" width="38" height="41" style="vertical-align:middle"/>`, active: _edTmp.active === 'oil' && !_edDodgeBurnActive,
+        action:()=>{ if(!_edOilActivate()) return; _edbSyncTool(); edRenderOptionsPanel('draw'); }
       },
       // Iluminar/Oscurecer (elemento custom bicolor) — al tocar en cualquier
       // punto (no según la mitad tocada) abre un popover con las 2 opciones
@@ -33765,6 +34133,9 @@ function edInitDrawBar() {
       { icon: `<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyOSIgaGVpZ2h0PSIzMSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="38" height="41" style="image-rendering:pixelated;vertical-align:middle"/>`, active: _eraserCurrent === 'watercolor',
         action: () => { window._edEraserLayer = 'watercolor'; _activateEraser(); }
       },
+      ...(_edTmp.oil ? [{ icon: `<img src="${ED_OIL_ICON}" width="34" height="36" style="vertical-align:middle"/>`, active: _eraserCurrent === 'oil',   // v43.12
+        action: () => { window._edEraserLayer = 'oil'; _activateEraser(); }
+      }] : []),
       { icon: `<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI1MCIgaGVpZ2h0PSI0NyIgdmlld0JveD0iMCAwIDUwIDQ3Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFESUFBQUF2Q0FZQUFBQ2hkNW4wQUFBTS9FbEVRVlI0QWN4WkIxaFVWeFkrYjNxakRDQlZGRUhCUlVWRkpWald0V3hpaVlpb0cxd05saVRZZFkwcmlXV3RFWldJV1d6QmFHU2pKaG9WRUZFcGxxaG9SRVFFQlVWNkhjb012Y3dNVS9mY1FSQU1xeURNOSsxODUzL3YzWHZQUGVmODcvWTNOUGovK3ZYRmNHWWpkdmNSR0NZYnNkbHlTd05EMVNRYlc5a29zMTdGRmx4ZW5vbUJ3WDRzLzRQb2s4aGs5TFo0Y08vZVYwWVpHSi9BWjJkRVc3SEJ4RXpFVG5NTzU3NGhrMWx2eHVGa1RIVVljRzY3cDllV3cwdVhEMHNMREdLWEJKK2czd3dJNUNRRUhiRzV1bm1yM2JnQlRodUdBdjBZMW1zbnRIYXBua3RzWTlCb3NYTmRSNTZZNGpKc3h1alI3bDl3bWN6N1FwN2dtTDJ4U2FJSmg5Tmd3dVhtZitRNE1HeUxoK2UyNE9XcnhqNExEQktJZnp6Rmp0cTVtN1Y5OGhUdzRBckFwa3dDa0o0Qm9GTHBJaHZSeng3T3J2NEhOQm53LzRZWjR4R3RvZzhpZ3l6Wm5KM0ZSNDdSTDZ6M1kreWY3d05CdmUxQktCQUlQVnhITE51M2NOSElSM3UrNVZlYytJa1JzM1U3NHh2M2NlQWxWME9mMk5zQSs3NERhc1U2b05iNkFlVy8velY4MXdEMXcwbUFyQnpnc1ZndzFXV29BUU5nV2lzTGZOQUhFYnZlWEY2dFJVWTJWQWQ4QjFzLzlkRk12eGxWTWdyb01Kek9nTG5GNWVCd05neW85WnVBOGxrSzFKWmRRQjA3Q1ZSVUxGQnBMd0RxR3pDc04wU3BCTGdYRHhRU0pTMjBaTVpNSnAvQlhOVldTeDlFS3FxYTVIbktnOEd3UERNdC84NUlGOG4wRGV1dEg4aGw5VkYzN3dBVmZnWGc4Uk1BTVhhYnRwRjA1cm1wU2RkS1E3UVV1RmhhWWFPQWQwczFmUkJKeUpOSks2NkJDaFRHUm5ZVHAwNjFXTE5tRGF6ZjlpK0RGQmFqVVF6YUZ0L3ZmYWMyN3dSZmo1bGNHNzVnUzRzUmZSQWhvVjQ5RGNyaUNlV1ZjRFR3Z0NZckt3czJidHdJUHF0WFNXY3lWWlV0enJ0ejk3bHhENlFhdFRQYUdJZ0F2UkJCdzlkaVFXV3dEbGl3V2E2aHpaLytzUlR6NE1DQkE3M00vanBSdVFoa05TVGRMV1RuZ29mVG43UTRPeTRoZHZSRkpGc0RVQlFIYXRpQVpGeXk4M2tMUEdkVkU0ZFhvNklza3h3ZDFBR2dVSk4wZCtCSTBSZzhKbXN0c2FFdklpQUhDRDhMeW5MaTVDUndJQzg2VmhqZzcxOUwwcEhSVWFZQkFxWWlGTWNSU2I4ditHWW1ZRUtuaytxSDlFWUVyVis5RENxZEYzeUdFQ1VkL0hmc01MaCsvVHJZMjl2RHhZZ0k3bnk2UXAyRXJVYkt1NHFVUGxZZ1p6TEF3ZHFLWTh6bEQ5WW5rY1E2WEpOVEFUc1pSamtRaCtNcEZaTzJ3TXRMVVZSVUJKTW5UNGFqd2NIME9RSjZmVFdaSGxDbks1SmlhNmxUTitKeWdhWlVtT3VUQ0NoQkczNEpsUFU2ajNqeEFnYXNrNnBaN3NOZFpaZ0VYMTlmbUx2VWwrYkpwNnBJdXJNZ3JWRm1KTkNwQ3hwazZpcVZzbERQUkNEeVBLaDBRZXU4NG1VZE1LRzhzb0xyTVdWS0dTWWg4TUFCdnRHZng5SjlhUXJkK0NGNWI4Tk5ad2VJR2R5L1ZlV2x1QXdiSHBSNkpZTGVZck5Bd3hlMTZUcDhvT0J6SkpOeTQ1YjU5bTNiU2xFSHdpTWpqUjcyNzBzUEFzWC9YQzFmV3ByQno2T0h3bU03YTFKRmgyVGNlK1UwTmlvd2NWamZSQ2dOblU2dGVlTnRMMElpVEsyV2RuanZQclB3OFBBbUpwTUpvWkdSZ2gxOGhnb25DSXlyV1dwNUhJaDNzSVdRY2NNaHd2VlBVQ3cwMUJWb3RGcTRGdjlRL1h0T2RtRWxhSTlpNWsyOUVuRndjRWljTVdNRzc1bVJnSW5PV21VTTBNRUNXMmE5aW1KKzZ1MU5UMDFOQlNjbkovZzFOSlE1bjZWV3h4ano0WnFMSXdSUEdBVjNuZXhBYk5nOEhsUWFEYVNscENyM3hNUks3MWRYWFJkcDFMUFI2RGNJbkVySVZROFlQMzU4RG1KRVJFUUVNTTE2c1c2Q3VsMjNJYTFDWnJSQUZZTXhjOHFVS3FsVUNsT25Ub1hObXpaUkszZzBTTEl5ZXgxVmt3S2VKejFWN28yOUx2K2xwT2pYUnExbUhCWk9SeVFoZEtLWEZuRnpjMHUxdHJhMkR3a0pnWXpjRXBnMDNZc1J4R2ZxVm5hZFY3d1FJbGR3UVhRVm1zQWdvSVR6NTgyRFp5a3A0RDU2Tk0xdHpCaTRoUHN6YzBrVlpNY255bmYrZHF2cGZMbm9WNmxXOHdGV1hZaElSclNUbmlTaU0yeHVibjZheStVT1BuZnVIS1JtRkVGUmFSVk1tZTRKc2JKNllYbWJRYzlGN2NVNFZyYjNFc0M0NGNPb25PUmsyTHQzTCtZQ0xQM2lDNkFiR3FxV1BrN1FYS2lXaE1xMTJoRjRJaUVFbnVrVU9yajBOSkdObHBaVzgyN2Z2cTBqVVY3UlBLUHkrQUw0Y1Bvc0twaWhiYmRabk1VMWdLZTRPSks0aG5PNGNDazhYSk9YbjArUzRPM3R6ZUR5K1ptNENQbGd4blBFVzZVbmlTeGlzVmk3dzhKQ21YbkZFbWdoMGVMZGJjeGY0QkFMREJxd1ZjaFVldmFESWZCa29qdXdLQnBzaVk3VzNsTXFGTjd6NXRINjJkbUJTQ1NDMjNmdTFQQjRQQkYwOHRkalJJeU5qVGZnU2syenNPb05oU1dWN2R4WFYxZEN3b000a0NzVjB0VU9WcnFwdE5EVVdLZno0ZUJCd05CcWF3dUxpa0l2aG9WbHpmZnh5VnIvMVZkSjBiR3haOFJpOFNxZFVpY3VQVVVrMk5IUnFmK1JJMGVvM0NJeGZ2UjR2VU5YNFBIMDZ1VlFTSHAwUDB1bVZDNzdYU0p1L2lUeUtqaEpRd05Zc1RuRkdvMW1xVXdtY3hSTEpDTXJLeXRIWWpIWm5tZmd2VlBTSTBTTWpJd1hCZ2QvenlFdElhbXNhK2M0TXpNZG9pTkRteVRpOHMxWWNBNVV5cUlyejU5RFZIbzZITHA3VnhHWG15dlNzRm5uc2F3UlFhUzlBWkxUQ1hTYmlORFU5R3RuWjJlT3E2c3JkcW1LZGk1bHVEWmN2WHdCYURSR0RoYUVJaUJiS3AxUkl5b051NWVYdDdlMHNYRlhyVnpldTZpdWJqY3A2dzY2VFlUTlpHL2FzOGVmVmxSYUNmSW1uQ1RiUkZOWFh3ZXB5WTgxTmRXU2pXMnlYN3hRS2VaaW1yU1FQOTU3UkxwTHhNZlplYURoaEFrVFFGVFdicjBEalZZRHVkbVpJSk5KVlUxTlRWZDZKTnEzR09rc0ViSlhJcXZxZUxTMWFPaHcxOU1mZk9EK2pNdmxoZUMyZ2hManVHaVF5ckhvdFRRMk5FTGl3M3ZBNC9Gcmg0OXdYNDRsZGdpOXlkdUlrS0JqNkhUNlBUTXo4MXloMENSdWxKdmJMUjhmbjU4K25qN054M253NENFNE5oaCtmbjc0Y2JEZGtVTVhyTHhKaGkyU0FRYUdSaVl5V1dPUTBNUTBpOEZnYUN5dGJOUjk3QndhblFjTlMrN1R6OEVYbFp1M3RQalFIWG1UU0grS29zSnhpeUd4dGJXOTdPazFaK3lGaStIamZvdUw3MzAvNFJucnlQR3pqQ1VyTnNMRWFmTkFqWHZBMmJPOWRMNXI2blZmZTNUUExSZVpWQVo4Z1FFc1c3MkJmdmo0V2ZhRnlEdU1pTmlIMU01OWgyaWozTWZ5aklUR3d5aUFZTE5lRmxYT0xzUFNzTjRNeEh0TEN4RkhPenY3Vzdpb1pYaDRlTXlLanIxcEZuTXIzdmlmbTNZTERNM3RvYnhLQ2lYaWFxaHJrSUVhdDlMRTI4djBOT2pmdi9ta1ZsM2JNbk9Ta21aSXBZMUlWZ1hhVi9va2w4MW1nNzJESXl4ZjdRZTc5aDJHSDg5RTBJT0N6OUF0TFd3R21WdFlYVFFTQ3YySTN2dUFFRmxnTEJTR3pmVDBuRlFzS3FQdDJYK1VVdElNZFlFM0tkcXRYYTMyNVhJWmxKV1Z3eWVmZk5LYTE5RkRXYWtJaklRbUhSVzE1bGxZV3NHbTdmdmc2KzBCSEJPVFhtUWE5bTh0N01JRElUSnZsdGVjdmdlRHZvTUNVUVdVU3RydDZ6bzB4Y0VOM3AzN2o5cXQ0RzhxOG5HanVPL2Z4NEcwd0p0bEhhVUYyQTFkaG85a0dSZ2FUK2lvL0YxNU5MNUE0SFRvNENFRG9raTZEN2wzQmprRjVYQW5JUjErZjV6Wm9icXRiUit3dEh4OXZ1NVE2VlVtVHMrZ1VDaGdvUE5Rd081dGlkbmtCZU90ODBKcmJHZ29pWXU3cTV0MmhqalpkcjdtSzAxWkV6bjd2MHE4eDAycFZJQllYQVljRGdlU0V1NlhGeFhtSjZBWkRhSkxRcGlmMnJCaFE0My9ubjFnWVdZRUU5MmRZY1RnZmpEQXpoS3N6WVZnS09BQ25VN1V1bVMzUTJVVi9vWFcyTmdBVlZWVlVGcGFBdm41dVZCUVVBQ1pMOUlVZ2Y1YlN1L2VqaTNFaWo4anVpd2t3dis4VEgrK2RlZU83YytHdVk0czJSTVFXQytSU0RRMmxrSndIbUFEYmtNZFlPUVFlNkRUaUNwMDY0ZnJDSlNYbDBGRTZDOXc1dVQzRFJoODJhWXZmWE1DOTI1OW1wR2VkaENQSktQUlFSU2l5OUlTM1VtbFV1SDVORG5wNXJZdFgyYzREZWhYeldRd3RFd21xMVlvTkNudGI5OVh6bWFUeGIzTDl2OVF3Y1RVRkdLdWhzT1R4QWRaR1B6eW11cktsU3FWa2hBSVFHVTE0cjJraFFpcFRNNllpL0JoRklKOHdxQ2pBMGM2azNXQnplR3dKWkwyaHlYVWVUL0JiMUpmYnR3RlFGRkRzWVhJREhVZEFONGtnRmxkazdaRTNxeXB4WXhabEZhekt1TFNKUXBuTjB4MlQyUXlHZFRWMVlQUXhCVG16RnRNRXhnYWplbWV4ZGUxMzBhRWFJMVl1V3ExeGhYUEdweHVkQzBsL2l0TFpxYUNnandnS3o2Tm9rQmNKbExqRm9XOExPS24yM2dYRVcxaFVRbUxlT2xyUTNvYmVlbzg2dkU4SWhJVlEyNXV0bTZtNHJBNWtJTW54dE1uRDlmZHZuRXR1YnFxa3V5S08yL3dMWnJ2SW5JNkxPejgwNCttelpEbTVlVkNYMnZUdDVocUxpTGJGN0c0SEFvTEMvRHRTeEdONnZpNFczWG5UaDh2OTF1N3BPU0hJOThtSmp5NGQ2YTJ0b2FNeFpUbVd0Mi92b3ZJZy9yYW1zOSt1eEVUOHVIRThmR085dGFhanllTnFQS2VOU2wzMmVJNUx6NWI0Sm5qdC9ieng4c1d6Y240Nmt2ZlIrUysydmZ2YWNzV3ppNWNzWGgyMldMdmFWa3JsOHdWL1hMcWg5UUhjYmQrcXFtdVdpbVRTdDB3N05XSUhwVjNFU0hPbnFqVjZqVUtoWndNVERwdUpWeXFLaVM3YzdNenR4WVY1RjVNZWZJb0pEY25Nem81OGVFWnZFY1c1T1ZzYldpbyt3YjFSdU1DU041Nlh6UXlEckVSY1JtaEYva3ZBQUFBLy85UmhLb1BBQUFBQmtsRVFWUURBQ00xQTlDTHU4M1NBQUFBQUVsRlRrU3VRbUNDIiB4PSIwIiB5PSIwIiB3aWR0aD0iNTAiIGhlaWdodD0iNDciLz4KPC9zdmc+" class="ed-bucket-ico" width="32" height="30"/>`, active: _eraserCurrent === 'bucket',
         action: () => { window._edEraserLayer = 'bucket';    _activateEraser(); }
       },
@@ -33794,6 +34165,8 @@ function edInitDrawBar() {
     _edbCloseBrushPop();
     _edbTogglePalette();
   });
+  // v43.12 — recargar el pincel de óleo (gota con el nivel de carga)
+  $('edb-oil-refill')?.addEventListener('click', e => { e.stopPropagation(); _edbCloseBrushPop(); _edOilRefill(); });
 
   // ── Opacidad de dibujo — slider adjunto a la barra (mismo panel y mecánica
   // que esb-opacity de la barra vectorial, ver _esbShowSlider; a cambio del
@@ -34204,12 +34577,13 @@ function _edbSyncTool() {
         const _s = edDodgeBurnSign === -1;
         penBtn.innerHTML = '<span style="display:inline-flex;width:22px;height:22px;border-radius:3px;background:'+(_s?'#111':'#fff')+';border:'+(_s?'none':'1px solid #888')+';align-items:center;justify-content:center;vertical-align:middle"><span style="font-size:14px;font-weight:900;color:'+(_s?'#fff':'#111')+';line-height:1">'+(_s?'−':'+')+'</span></span>';
       } else {
-      penBtn.innerHTML = (typeof edFillBrushType!=='undefined' && edFillBrushType==='watercolor') ? `<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNyIgaGVpZ2h0PSIyOSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="29" height="31" style="image-rendering:pixelated;vertical-align:middle"/>` : `<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI1MCIgaGVpZ2h0PSI0NyIgdmlld0JveD0iMCAwIDUwIDQ3Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFESUFBQUF2Q0FZQUFBQ2hkNW4wQUFBTS9FbEVRVlI0QWN4WkIxaFVWeFkrYjNxakRDQlZGRUhCUlVWRkpWald0V3hpaVlpb0cxd05saVRZZFkwcmlXV3RFWldJV1d6QmFHU2pKaG9WRUZFcGxxaG9SRVFFQlVWNkhjb012Y3dNVS9mY1FSQU1xeURNOSsxODUzL3YzWHZQUGVmODcvWTNOUGovK3ZYRmNHWWpkdmNSR0NZYnNkbHlTd05EMVNRYlc5a29zMTdGRmx4ZW5vbUJ3WDRzLzRQb2s4aGs5TFo0Y08vZVYwWVpHSi9BWjJkRVc3SEJ4RXpFVG5NTzU3NGhrMWx2eHVGa1RIVVljRzY3cDllV3cwdVhEMHNMREdLWEJKK2czd3dJNUNRRUhiRzV1bm1yM2JnQlRodUdBdjBZMW1zbnRIYXBua3RzWTlCb3NYTmRSNTZZNGpKc3h1alI3bDl3bWN6N1FwN2dtTDJ4U2FJSmg5Tmd3dVhtZitRNE1HeUxoK2UyNE9XcnhqNExEQktJZnp6Rmp0cTVtN1Y5OGhUdzRBckFwa3dDa0o0Qm9GTHBJaHZSeng3T3J2NEhOQm53LzRZWjR4R3RvZzhpZ3l6Wm5KM0ZSNDdSTDZ6M1kreWY3d05CdmUxQktCQUlQVnhITE51M2NOSElSM3UrNVZlYytJa1JzM1U3NHh2M2NlQWxWME9mMk5zQSs3NERhc1U2b05iNkFlVy8velY4MXdEMXcwbUFyQnpnc1ZndzFXV29BUU5nV2lzTGZOQUhFYnZlWEY2dFJVWTJWQWQ4QjFzLzlkRk12eGxWTWdyb01Kek9nTG5GNWVCd05neW85WnVBOGxrSzFKWmRRQjA3Q1ZSVUxGQnBMd0RxR3pDc04wU3BCTGdYRHhRU0pTMjBaTVpNSnAvQlhOVldTeDlFS3FxYTVIbktnOEd3UERNdC84NUlGOG4wRGV1dEg4aGw5VkYzN3dBVmZnWGc4Uk1BTVhhYnRwRjA1cm1wU2RkS1E3UVV1RmhhWWFPQWQwczFmUkJKeUpOSks2NkJDaFRHUm5ZVHAwNjFXTE5tRGF6ZjlpK0RGQmFqVVF6YUZ0L3ZmYWMyN3dSZmo1bGNHNzVnUzRzUmZSQWhvVjQ5RGNyaUNlV1ZjRFR3Z0NZckt3czJidHdJUHF0WFNXY3lWWlV0enJ0ejk3bHhENlFhdFRQYUdJZ0F2UkJCdzlkaVFXV3dEbGl3V2E2aHpaLytzUlR6NE1DQkE3M00vanBSdVFoa05TVGRMV1RuZ29mVG43UTRPeTRoZHZSRkpGc0RVQlFIYXRpQVpGeXk4M2tMUEdkVkU0ZFhvNklza3h3ZDFBR2dVSk4wZCtCSTBSZzhKbXN0c2FFdklpQUhDRDhMeW5MaTVDUndJQzg2VmhqZzcxOUwwcEhSVWFZQkFxWWlGTWNSU2I4ditHWW1ZRUtuaytxSDlFWUVyVis5RENxZEYzeUdFQ1VkL0hmc01MaCsvVHJZMjl2RHhZZ0k3bnk2UXAyRXJVYkt1NHFVUGxZZ1p6TEF3ZHFLWTh6bEQ5WW5rY1E2WEpOVEFUc1pSamtRaCtNcEZaTzJ3TXRMVVZSVUJKTW5UNGFqd2NIME9RSjZmVFdaSGxDbks1SmlhNmxUTitKeWdhWlVtT3VUQ0NoQkczNEpsUFU2ajNqeEFnYXNrNnBaN3NOZFpaZ0VYMTlmbUx2VWwrYkpwNnBJdXJNZ3JWRm1KTkNwQ3hwazZpcVZzbERQUkNEeVBLaDBRZXU4NG1VZE1LRzhzb0xyTVdWS0dTWWg4TUFCdnRHZng5SjlhUXJkK0NGNWI4Tk5ad2VJR2R5L1ZlV2x1QXdiSHBSNkpZTGVZck5Bd3hlMTZUcDhvT0J6SkpOeTQ1YjU5bTNiU2xFSHdpTWpqUjcyNzBzUEFzWC9YQzFmV3ByQno2T0h3bU03YTFKRmgyVGNlK1UwTmlvd2NWamZSQ2dOblU2dGVlTnRMMElpVEsyV2RuanZQclB3OFBBbUpwTUpvWkdSZ2gxOGhnb25DSXlyV1dwNUhJaDNzSVdRY2NNaHd2VlBVQ3cwMUJWb3RGcTRGdjlRL1h0T2RtRWxhSTlpNWsyOUVuRndjRWljTVdNRzc1bVJnSW5PV21VTTBNRUNXMmE5aW1KKzZ1MU5UMDFOQlNjbkovZzFOSlE1bjZWV3h4ano0WnFMSXdSUEdBVjNuZXhBYk5nOEhsUWFEYVNscENyM3hNUks3MWRYWFJkcDFMUFI2RGNJbkVySVZROFlQMzU4RG1KRVJFUUVNTTE2c1c2Q3VsMjNJYTFDWnJSQUZZTXhjOHFVS3FsVUNsT25Ub1hObXpaUkszZzBTTEl5ZXgxVmt3S2VKejFWN28yOUx2K2xwT2pYUnExbUhCWk9SeVFoZEtLWEZuRnpjMHUxdHJhMkR3a0pnWXpjRXBnMDNZc1J4R2ZxVm5hZFY3d1FJbGR3UVhRVm1zQWdvSVR6NTgyRFp5a3A0RDU2Tk0xdHpCaTRoUHN6YzBrVlpNY255bmYrZHF2cGZMbm9WNmxXOHdGV1hZaElSclNUbmlTaU0yeHVibjZheStVT1BuZnVIS1JtRkVGUmFSVk1tZTRKc2JKNllYbWJRYzlGN2NVNFZyYjNFc0M0NGNPb25PUmsyTHQzTCtZQ0xQM2lDNkFiR3FxV1BrN1FYS2lXaE1xMTJoRjRJaUVFbnVrVU9yajBOSkdObHBaVzgyN2Z2cTBqVVY3UlBLUHkrQUw0Y1Bvc0twaWhiYmRabk1VMWdLZTRPSks0aG5PNGNDazhYSk9YbjArUzRPM3R6ZUR5K1ptNENQbGd4blBFVzZVbmlTeGlzVmk3dzhKQ21YbkZFbWdoMGVMZGJjeGY0QkFMREJxd1ZjaFVldmFESWZCa29qdXdLQnBzaVk3VzNsTXFGTjd6NXRINjJkbUJTQ1NDMjNmdTFQQjRQQkYwOHRkalJJeU5qVGZnU2syenNPb05oU1dWN2R4WFYxZEN3b000a0NzVjB0VU9WcnFwdE5EVVdLZno0ZUJCd05CcWF3dUxpa0l2aG9WbHpmZnh5VnIvMVZkSjBiR3haOFJpOFNxZFVpY3VQVVVrMk5IUnFmK1JJMGVvM0NJeGZ2UjR2VU5YNFBIMDZ1VlFTSHAwUDB1bVZDNzdYU0p1L2lUeUtqaEpRd05Zc1RuRkdvMW1xVXdtY3hSTEpDTXJLeXRIWWpIWm5tZmd2VlBTSTBTTWpJd1hCZ2QvenlFdElhbXNhK2M0TXpNZG9pTkRteVRpOHMxWWNBNVV5cUlyejU5RFZIbzZITHA3VnhHWG15dlNzRm5uc2F3UlFhUzlBWkxUQ1hTYmlORFU5R3RuWjJlT3E2c3JkcW1LZGk1bHVEWmN2WHdCYURSR0RoYUVJaUJiS3AxUkl5b051NWVYdDdlMHNYRlhyVnpldTZpdWJqY3A2dzY2VFlUTlpHL2FzOGVmVmxSYUNmSW1uQ1RiUkZOWFh3ZXB5WTgxTmRXU2pXMnlYN3hRS2VaaW1yU1FQOTU3UkxwTHhNZlplYURoaEFrVFFGVFdicjBEalZZRHVkbVpJSk5KVlUxTlRWZDZKTnEzR09rc0ViSlhJcXZxZUxTMWFPaHcxOU1mZk9EK2pNdmxoZUMyZ2hManVHaVF5ckhvdFRRMk5FTGl3M3ZBNC9Gcmg0OXdYNDRsZGdpOXlkdUlrS0JqNkhUNlBUTXo4MXloMENSdWxKdmJMUjhmbjU4K25qN054M253NENFNE5oaCtmbjc0Y2JEZGtVTVhyTHhKaGkyU0FRYUdSaVl5V1dPUTBNUTBpOEZnYUN5dGJOUjk3QndhblFjTlMrN1R6OEVYbFp1M3RQalFIWG1UU0grS29zSnhpeUd4dGJXOTdPazFaK3lGaStIamZvdUw3MzAvNFJucnlQR3pqQ1VyTnNMRWFmTkFqWHZBMmJPOWRMNXI2blZmZTNUUExSZVpWQVo4Z1FFc1c3MkJmdmo0V2ZhRnlEdU1pTmlIMU01OWgyaWozTWZ5aklUR3d5aUFZTE5lRmxYT0xzUFNzTjRNeEh0TEN4RkhPenY3Vzdpb1pYaDRlTXlLanIxcEZuTXIzdmlmbTNZTERNM3RvYnhLQ2lYaWFxaHJrSUVhdDlMRTI4djBOT2pmdi9ta1ZsM2JNbk9Ta21aSXBZMUlWZ1hhVi9va2w4MW1nNzJESXl4ZjdRZTc5aDJHSDg5RTBJT0N6OUF0TFd3R21WdFlYVFFTQ3YySTN2dUFFRmxnTEJTR3pmVDBuRlFzS3FQdDJYK1VVdElNZFlFM0tkcXRYYTMyNVhJWmxKV1Z3eWVmZk5LYTE5RkRXYWtJaklRbUhSVzE1bGxZV3NHbTdmdmc2KzBCSEJPVFhtUWE5bTh0N01JRElUSnZsdGVjdmdlRHZvTUNVUVdVU3RydDZ6bzB4Y0VOM3AzN2o5cXQ0RzhxOG5HanVPL2Z4NEcwd0p0bEhhVUYyQTFkaG85a0dSZ2FUK2lvL0YxNU5MNUE0SFRvNENFRG9raTZEN2wzQmprRjVYQW5JUjErZjV6Wm9icXRiUit3dEh4OXZ1NVE2VlVtVHMrZ1VDaGdvUE5Rd081dGlkbmtCZU90ODBKcmJHZ29pWXU3cTV0MmhqalpkcjdtSzAxWkV6bjd2MHE4eDAycFZJQllYQVljRGdlU0V1NlhGeFhtSjZBWkRhSkxRcGlmMnJCaFE0My9ubjFnWVdZRUU5MmRZY1RnZmpEQXpoS3N6WVZnS09BQ25VN1V1bVMzUTJVVi9vWFcyTmdBVlZWVlVGcGFBdm41dVZCUVVBQ1pMOUlVZ2Y1YlN1L2VqaTNFaWo4anVpd2t3dis4VEgrK2RlZU83YytHdVk0czJSTVFXQytSU0RRMmxrSndIbUFEYmtNZFlPUVFlNkRUaUNwMDY0ZnJDSlNYbDBGRTZDOXc1dVQzRFJoODJhWXZmWE1DOTI1OW1wR2VkaENQSktQUlFSU2l5OUlTM1VtbFV1SDVORG5wNXJZdFgyYzREZWhYeldRd3RFd21xMVlvTkNudGI5OVh6bWFUeGIzTDl2OVF3Y1RVRkdLdWhzT1R4QWRaR1B6eW11cktsU3FWa2hBSVFHVTE0cjJraFFpcFRNNllpL0JoRklKOHdxQ2pBMGM2azNXQnplR3dKWkwyaHlYVWVUL0JiMUpmYnR3RlFGRkRzWVhJREhVZEFONGtnRmxkazdaRTNxeXB4WXhabEZhekt1TFNKUXBuTjB4MlQyUXlHZFRWMVlQUXhCVG16RnRNRXhnYWplbWV4ZGUxMzBhRWFJMVl1V3ExeGhYUEdweHVkQzBsL2l0TFpxYUNnandnS3o2Tm9rQmNKbExqRm9XOExPS24yM2dYRVcxaFVRbUxlT2xyUTNvYmVlbzg2dkU4SWhJVlEyNXV0bTZtNHJBNWtJTW54dE1uRDlmZHZuRXR1YnFxa3V5S08yL3dMWnJ2SW5JNkxPejgwNCttelpEbTVlVkNYMnZUdDVocUxpTGJGN0c0SEFvTEMvRHRTeEdONnZpNFczWG5UaDh2OTF1N3BPU0hJOThtSmp5NGQ2YTJ0b2FNeFpUbVd0Mi92b3ZJZy9yYW1zOSt1eEVUOHVIRThmR085dGFhanllTnFQS2VOU2wzMmVJNUx6NWI0Sm5qdC9ieng4c1d6Y240Nmt2ZlIrUysydmZ2YWNzV3ppNWNzWGgyMldMdmFWa3JsOHdWL1hMcWg5UUhjYmQrcXFtdVdpbVRTdDB3N05XSUhwVjNFU0hPbnFqVjZqVUtoWndNVERwdUpWeXFLaVM3YzdNenR4WVY1RjVNZWZJb0pEY25Nem81OGVFWnZFY1c1T1ZzYldpbyt3YjFSdU1DU041Nlh6UXlEckVSY1JtaEYva3ZBQUFBLy85UmhLb1BBQUFBQmtsRVFWUURBQ00xQTlDTHU4M1NBQUFBQUVsRlRrU3VRbUNDIiB4PSIwIiB5PSIwIiB3aWR0aD0iNTAiIGhlaWdodD0iNDciLz4KPC9zdmc+" class="ed-bucket-ico" width="28" height="26"/>`;
+      penBtn.innerHTML = (typeof edFillBrushType!=='undefined' && edFillBrushType==='oil') ? `<img src="${ED_OIL_ICON}" width="28" height="30" style="vertical-align:middle"/>` : (typeof edFillBrushType!=='undefined' && edFillBrushType==='watercolor') ? `<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNyIgaGVpZ2h0PSIyOSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="29" height="31" style="image-rendering:pixelated;vertical-align:middle"/>` : `<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI1MCIgaGVpZ2h0PSI0NyIgdmlld0JveD0iMCAwIDUwIDQ3Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFESUFBQUF2Q0FZQUFBQ2hkNW4wQUFBTS9FbEVRVlI0QWN4WkIxaFVWeFkrYjNxakRDQlZGRUhCUlVWRkpWald0V3hpaVlpb0cxd05saVRZZFkwcmlXV3RFWldJV1d6QmFHU2pKaG9WRUZFcGxxaG9SRVFFQlVWNkhjb012Y3dNVS9mY1FSQU1xeURNOSsxODUzL3YzWHZQUGVmODcvWTNOUGovK3ZYRmNHWWpkdmNSR0NZYnNkbHlTd05EMVNRYlc5a29zMTdGRmx4ZW5vbUJ3WDRzLzRQb2s4aGs5TFo0Y08vZVYwWVpHSi9BWjJkRVc3SEJ4RXpFVG5NTzU3NGhrMWx2eHVGa1RIVVljRzY3cDllV3cwdVhEMHNMREdLWEJKK2czd3dJNUNRRUhiRzV1bm1yM2JnQlRodUdBdjBZMW1zbnRIYXBua3RzWTlCb3NYTmRSNTZZNGpKc3h1alI3bDl3bWN6N1FwN2dtTDJ4U2FJSmg5Tmd3dVhtZitRNE1HeUxoK2UyNE9XcnhqNExEQktJZnp6Rmp0cTVtN1Y5OGhUdzRBckFwa3dDa0o0Qm9GTHBJaHZSeng3T3J2NEhOQm53LzRZWjR4R3RvZzhpZ3l6Wm5KM0ZSNDdSTDZ6M1kreWY3d05CdmUxQktCQUlQVnhITE51M2NOSElSM3UrNVZlYytJa1JzM1U3NHh2M2NlQWxWME9mMk5zQSs3NERhc1U2b05iNkFlVy8velY4MXdEMXcwbUFyQnpnc1ZndzFXV29BUU5nV2lzTGZOQUhFYnZlWEY2dFJVWTJWQWQ4QjFzLzlkRk12eGxWTWdyb01Kek9nTG5GNWVCd05neW85WnVBOGxrSzFKWmRRQjA3Q1ZSVUxGQnBMd0RxR3pDc04wU3BCTGdYRHhRU0pTMjBaTVpNSnAvQlhOVldTeDlFS3FxYTVIbktnOEd3UERNdC84NUlGOG4wRGV1dEg4aGw5VkYzN3dBVmZnWGc4Uk1BTVhhYnRwRjA1cm1wU2RkS1E3UVV1RmhhWWFPQWQwczFmUkJKeUpOSks2NkJDaFRHUm5ZVHAwNjFXTE5tRGF6ZjlpK0RGQmFqVVF6YUZ0L3ZmYWMyN3dSZmo1bGNHNzVnUzRzUmZSQWhvVjQ5RGNyaUNlV1ZjRFR3Z0NZckt3czJidHdJUHF0WFNXY3lWWlV0enJ0ejk3bHhENlFhdFRQYUdJZ0F2UkJCdzlkaVFXV3dEbGl3V2E2aHpaLytzUlR6NE1DQkE3M00vanBSdVFoa05TVGRMV1RuZ29mVG43UTRPeTRoZHZSRkpGc0RVQlFIYXRpQVpGeXk4M2tMUEdkVkU0ZFhvNklza3h3ZDFBR2dVSk4wZCtCSTBSZzhKbXN0c2FFdklpQUhDRDhMeW5MaTVDUndJQzg2VmhqZzcxOUwwcEhSVWFZQkFxWWlGTWNSU2I4ditHWW1ZRUtuaytxSDlFWUVyVis5RENxZEYzeUdFQ1VkL0hmc01MaCsvVHJZMjl2RHhZZ0k3bnk2UXAyRXJVYkt1NHFVUGxZZ1p6TEF3ZHFLWTh6bEQ5WW5rY1E2WEpOVEFUc1pSamtRaCtNcEZaTzJ3TXRMVVZSVUJKTW5UNGFqd2NIME9RSjZmVFdaSGxDbks1SmlhNmxUTitKeWdhWlVtT3VUQ0NoQkczNEpsUFU2ajNqeEFnYXNrNnBaN3NOZFpaZ0VYMTlmbUx2VWwrYkpwNnBJdXJNZ3JWRm1KTkNwQ3hwazZpcVZzbERQUkNEeVBLaDBRZXU4NG1VZE1LRzhzb0xyTVdWS0dTWWg4TUFCdnRHZng5SjlhUXJkK0NGNWI4Tk5ad2VJR2R5L1ZlV2x1QXdiSHBSNkpZTGVZck5Bd3hlMTZUcDhvT0J6SkpOeTQ1YjU5bTNiU2xFSHdpTWpqUjcyNzBzUEFzWC9YQzFmV3ByQno2T0h3bU03YTFKRmgyVGNlK1UwTmlvd2NWamZSQ2dOblU2dGVlTnRMMElpVEsyV2RuanZQclB3OFBBbUpwTUpvWkdSZ2gxOGhnb25DSXlyV1dwNUhJaDNzSVdRY2NNaHd2VlBVQ3cwMUJWb3RGcTRGdjlRL1h0T2RtRWxhSTlpNWsyOUVuRndjRWljTVdNRzc1bVJnSW5PV21VTTBNRUNXMmE5aW1KKzZ1MU5UMDFOQlNjbkovZzFOSlE1bjZWV3h4ano0WnFMSXdSUEdBVjNuZXhBYk5nOEhsUWFEYVNscENyM3hNUks3MWRYWFJkcDFMUFI2RGNJbkVySVZROFlQMzU4RG1KRVJFUUVNTTE2c1c2Q3VsMjNJYTFDWnJSQUZZTXhjOHFVS3FsVUNsT25Ub1hObXpaUkszZzBTTEl5ZXgxVmt3S2VKejFWN28yOUx2K2xwT2pYUnExbUhCWk9SeVFoZEtLWEZuRnpjMHUxdHJhMkR3a0pnWXpjRXBnMDNZc1J4R2ZxVm5hZFY3d1FJbGR3UVhRVm1zQWdvSVR6NTgyRFp5a3A0RDU2Tk0xdHpCaTRoUHN6YzBrVlpNY255bmYrZHF2cGZMbm9WNmxXOHdGV1hZaElSclNUbmlTaU0yeHVibjZheStVT1BuZnVIS1JtRkVGUmFSVk1tZTRKc2JKNllYbWJRYzlGN2NVNFZyYjNFc0M0NGNPb25PUmsyTHQzTCtZQ0xQM2lDNkFiR3FxV1BrN1FYS2lXaE1xMTJoRjRJaUVFbnVrVU9yajBOSkdObHBaVzgyN2Z2cTBqVVY3UlBLUHkrQUw0Y1Bvc0twaWhiYmRabk1VMWdLZTRPSks0aG5PNGNDazhYSk9YbjArUzRPM3R6ZUR5K1ptNENQbGd4blBFVzZVbmlTeGlzVmk3dzhKQ21YbkZFbWdoMGVMZGJjeGY0QkFMREJxd1ZjaFVldmFESWZCa29qdXdLQnBzaVk3VzNsTXFGTjd6NXRINjJkbUJTQ1NDMjNmdTFQQjRQQkYwOHRkalJJeU5qVGZnU2syenNPb05oU1dWN2R4WFYxZEN3b000a0NzVjB0VU9WcnFwdE5EVVdLZno0ZUJCd05CcWF3dUxpa0l2aG9WbHpmZnh5VnIvMVZkSjBiR3haOFJpOFNxZFVpY3VQVVVrMk5IUnFmK1JJMGVvM0NJeGZ2UjR2VU5YNFBIMDZ1VlFTSHAwUDB1bVZDNzdYU0p1L2lUeUtqaEpRd05Zc1RuRkdvMW1xVXdtY3hSTEpDTXJLeXRIWWpIWm5tZmd2VlBTSTBTTWpJd1hCZ2QvenlFdElhbXNhK2M0TXpNZG9pTkRteVRpOHMxWWNBNVV5cUlyejU5RFZIbzZITHA3VnhHWG15dlNzRm5uc2F3UlFhUzlBWkxUQ1hTYmlORFU5R3RuWjJlT3E2c3JkcW1LZGk1bHVEWmN2WHdCYURSR0RoYUVJaUJiS3AxUkl5b051NWVYdDdlMHNYRlhyVnpldTZpdWJqY3A2dzY2VFlUTlpHL2FzOGVmVmxSYUNmSW1uQ1RiUkZOWFh3ZXB5WTgxTmRXU2pXMnlYN3hRS2VaaW1yU1FQOTU3UkxwTHhNZlplYURoaEFrVFFGVFdicjBEalZZRHVkbVpJSk5KVlUxTlRWZDZKTnEzR09rc0ViSlhJcXZxZUxTMWFPaHcxOU1mZk9EK2pNdmxoZUMyZ2hManVHaVF5ckhvdFRRMk5FTGl3M3ZBNC9Gcmg0OXdYNDRsZGdpOXlkdUlrS0JqNkhUNlBUTXo4MXloMENSdWxKdmJMUjhmbjU4K25qN054M253NENFNE5oaCtmbjc0Y2JEZGtVTVhyTHhKaGkyU0FRYUdSaVl5V1dPUTBNUTBpOEZnYUN5dGJOUjk3QndhblFjTlMrN1R6OEVYbFp1M3RQalFIWG1UU0grS29zSnhpeUd4dGJXOTdPazFaK3lGaStIamZvdUw3MzAvNFJucnlQR3pqQ1VyTnNMRWFmTkFqWHZBMmJPOWRMNXI2blZmZTNUUExSZVpWQVo4Z1FFc1c3MkJmdmo0V2ZhRnlEdU1pTmlIMU01OWgyaWozTWZ5aklUR3d5aUFZTE5lRmxYT0xzUFNzTjRNeEh0TEN4RkhPenY3Vzdpb1pYaDRlTXlLanIxcEZuTXIzdmlmbTNZTERNM3RvYnhLQ2lYaWFxaHJrSUVhdDlMRTI4djBOT2pmdi9ta1ZsM2JNbk9Ta21aSXBZMUlWZ1hhVi9va2w4MW1nNzJESXl4ZjdRZTc5aDJHSDg5RTBJT0N6OUF0TFd3R21WdFlYVFFTQ3YySTN2dUFFRmxnTEJTR3pmVDBuRlFzS3FQdDJYK1VVdElNZFlFM0tkcXRYYTMyNVhJWmxKV1Z3eWVmZk5LYTE5RkRXYWtJaklRbUhSVzE1bGxZV3NHbTdmdmc2KzBCSEJPVFhtUWE5bTh0N01JRElUSnZsdGVjdmdlRHZvTUNVUVdVU3RydDZ6bzB4Y0VOM3AzN2o5cXQ0RzhxOG5HanVPL2Z4NEcwd0p0bEhhVUYyQTFkaG85a0dSZ2FUK2lvL0YxNU5MNUE0SFRvNENFRG9raTZEN2wzQmprRjVYQW5JUjErZjV6Wm9icXRiUit3dEh4OXZ1NVE2VlVtVHMrZ1VDaGdvUE5Rd081dGlkbmtCZU90ODBKcmJHZ29pWXU3cTV0MmhqalpkcjdtSzAxWkV6bjd2MHE4eDAycFZJQllYQVljRGdlU0V1NlhGeFhtSjZBWkRhSkxRcGlmMnJCaFE0My9ubjFnWVdZRUU5MmRZY1RnZmpEQXpoS3N6WVZnS09BQ25VN1V1bVMzUTJVVi9vWFcyTmdBVlZWVlVGcGFBdm41dVZCUVVBQ1pMOUlVZ2Y1YlN1L2VqaTNFaWo4anVpd2t3dis4VEgrK2RlZU83YytHdVk0czJSTVFXQytSU0RRMmxrSndIbUFEYmtNZFlPUVFlNkRUaUNwMDY0ZnJDSlNYbDBGRTZDOXc1dVQzRFJoODJhWXZmWE1DOTI1OW1wR2VkaENQSktQUlFSU2l5OUlTM1VtbFV1SDVORG5wNXJZdFgyYzREZWhYeldRd3RFd21xMVlvTkNudGI5OVh6bWFUeGIzTDl2OVF3Y1RVRkdLdWhzT1R4QWRaR1B6eW11cktsU3FWa2hBSVFHVTE0cjJraFFpcFRNNllpL0JoRklKOHdxQ2pBMGM2azNXQnplR3dKWkwyaHlYVWVUL0JiMUpmYnR3RlFGRkRzWVhJREhVZEFONGtnRmxkazdaRTNxeXB4WXhabEZhekt1TFNKUXBuTjB4MlQyUXlHZFRWMVlQUXhCVG16RnRNRXhnYWplbWV4ZGUxMzBhRWFJMVl1V3ExeGhYUEdweHVkQzBsL2l0TFpxYUNnandnS3o2Tm9rQmNKbExqRm9XOExPS24yM2dYRVcxaFVRbUxlT2xyUTNvYmVlbzg2dkU4SWhJVlEyNXV0bTZtNHJBNWtJTW54dE1uRDlmZHZuRXR1YnFxa3V5S08yL3dMWnJ2SW5JNkxPejgwNCttelpEbTVlVkNYMnZUdDVocUxpTGJGN0c0SEFvTEMvRHRTeEdONnZpNFczWG5UaDh2OTF1N3BPU0hJOThtSmp5NGQ2YTJ0b2FNeFpUbVd0Mi92b3ZJZy9yYW1zOSt1eEVUOHVIRThmR085dGFhanllTnFQS2VOU2wzMmVJNUx6NWI0Sm5qdC9ieng4c1d6Y240Nmt2ZlIrUysydmZ2YWNzV3ppNWNzWGgyMldMdmFWa3JsOHdWL1hMcWg5UUhjYmQrcXFtdVdpbVRTdDB3N05XSUhwVjNFU0hPbnFqVjZqVUtoWndNVERwdUpWeXFLaVM3YzdNenR4WVY1RjVNZWZJb0pEY25Nem81OGVFWnZFY1c1T1ZzYldpbyt3YjFSdU1DU041Nlh6UXlEckVSY1JtaEYva3ZBQUFBLy85UmhLb1BBQUFBQmtsRVFWUURBQ00xQTlDTHU4M1NBQUFBQUVsRlRrU3VRbUNDIiB4PSIwIiB5PSIwIiB3aWR0aD0iNTAiIGhlaWdodD0iNDciLz4KPC9zdmc+" class="ed-bucket-ico" width="28" height="26"/>`;
       }
     } else if (t === 'eraser') {
       // Con el borrador: mostrar el icono de la sub-capa que se está borrando
       const _ea = window._edEraserLayer || _edTmp.active;
-      if (_ea === 'watercolor')   penBtn.innerHTML = `<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNyIgaGVpZ2h0PSIyOSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="29" height="31" style="image-rendering:pixelated;vertical-align:middle"/>`;
+      if (_ea === 'oil')          penBtn.innerHTML = `<img src="${ED_OIL_ICON}" width="28" height="30" style="vertical-align:middle"/>`;
+      else if (_ea === 'watercolor')   penBtn.innerHTML = `<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNyIgaGVpZ2h0PSIyOSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="29" height="31" style="image-rendering:pixelated;vertical-align:middle"/>`;
       else if (_ea === 'bucket')  penBtn.innerHTML = `<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI1MCIgaGVpZ2h0PSI0NyIgdmlld0JveD0iMCAwIDUwIDQ3Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFESUFBQUF2Q0FZQUFBQ2hkNW4wQUFBTS9FbEVRVlI0QWN4WkIxaFVWeFkrYjNxakRDQlZGRUhCUlVWRkpWald0V3hpaVlpb0cxd05saVRZZFkwcmlXV3RFWldJV1d6QmFHU2pKaG9WRUZFcGxxaG9SRVFFQlVWNkhjb012Y3dNVS9mY1FSQU1xeURNOSsxODUzL3YzWHZQUGVmODcvWTNOUGovK3ZYRmNHWWpkdmNSR0NZYnNkbHlTd05EMVNRYlc5a29zMTdGRmx4ZW5vbUJ3WDRzLzRQb2s4aGs5TFo0Y08vZVYwWVpHSi9BWjJkRVc3SEJ4RXpFVG5NTzU3NGhrMWx2eHVGa1RIVVljRzY3cDllV3cwdVhEMHNMREdLWEJKK2czd3dJNUNRRUhiRzV1bm1yM2JnQlRodUdBdjBZMW1zbnRIYXBua3RzWTlCb3NYTmRSNTZZNGpKc3h1alI3bDl3bWN6N1FwN2dtTDJ4U2FJSmg5Tmd3dVhtZitRNE1HeUxoK2UyNE9XcnhqNExEQktJZnp6Rmp0cTVtN1Y5OGhUdzRBckFwa3dDa0o0Qm9GTHBJaHZSeng3T3J2NEhOQm53LzRZWjR4R3RvZzhpZ3l6Wm5KM0ZSNDdSTDZ6M1kreWY3d05CdmUxQktCQUlQVnhITE51M2NOSElSM3UrNVZlYytJa1JzM1U3NHh2M2NlQWxWME9mMk5zQSs3NERhc1U2b05iNkFlVy8velY4MXdEMXcwbUFyQnpnc1ZndzFXV29BUU5nV2lzTGZOQUhFYnZlWEY2dFJVWTJWQWQ4QjFzLzlkRk12eGxWTWdyb01Kek9nTG5GNWVCd05neW85WnVBOGxrSzFKWmRRQjA3Q1ZSVUxGQnBMd0RxR3pDc04wU3BCTGdYRHhRU0pTMjBaTVpNSnAvQlhOVldTeDlFS3FxYTVIbktnOEd3UERNdC84NUlGOG4wRGV1dEg4aGw5VkYzN3dBVmZnWGc4Uk1BTVhhYnRwRjA1cm1wU2RkS1E3UVV1RmhhWWFPQWQwczFmUkJKeUpOSks2NkJDaFRHUm5ZVHAwNjFXTE5tRGF6ZjlpK0RGQmFqVVF6YUZ0L3ZmYWMyN3dSZmo1bGNHNzVnUzRzUmZSQWhvVjQ5RGNyaUNlV1ZjRFR3Z0NZckt3czJidHdJUHF0WFNXY3lWWlV0enJ0ejk3bHhENlFhdFRQYUdJZ0F2UkJCdzlkaVFXV3dEbGl3V2E2aHpaLytzUlR6NE1DQkE3M00vanBSdVFoa05TVGRMV1RuZ29mVG43UTRPeTRoZHZSRkpGc0RVQlFIYXRpQVpGeXk4M2tMUEdkVkU0ZFhvNklza3h3ZDFBR2dVSk4wZCtCSTBSZzhKbXN0c2FFdklpQUhDRDhMeW5MaTVDUndJQzg2VmhqZzcxOUwwcEhSVWFZQkFxWWlGTWNSU2I4ditHWW1ZRUtuaytxSDlFWUVyVis5RENxZEYzeUdFQ1VkL0hmc01MaCsvVHJZMjl2RHhZZ0k3bnk2UXAyRXJVYkt1NHFVUGxZZ1p6TEF3ZHFLWTh6bEQ5WW5rY1E2WEpOVEFUc1pSamtRaCtNcEZaTzJ3TXRMVVZSVUJKTW5UNGFqd2NIME9RSjZmVFdaSGxDbks1SmlhNmxUTitKeWdhWlVtT3VUQ0NoQkczNEpsUFU2ajNqeEFnYXNrNnBaN3NOZFpaZ0VYMTlmbUx2VWwrYkpwNnBJdXJNZ3JWRm1KTkNwQ3hwazZpcVZzbERQUkNEeVBLaDBRZXU4NG1VZE1LRzhzb0xyTVdWS0dTWWg4TUFCdnRHZng5SjlhUXJkK0NGNWI4Tk5ad2VJR2R5L1ZlV2x1QXdiSHBSNkpZTGVZck5Bd3hlMTZUcDhvT0J6SkpOeTQ1YjU5bTNiU2xFSHdpTWpqUjcyNzBzUEFzWC9YQzFmV3ByQno2T0h3bU03YTFKRmgyVGNlK1UwTmlvd2NWamZSQ2dOblU2dGVlTnRMMElpVEsyV2RuanZQclB3OFBBbUpwTUpvWkdSZ2gxOGhnb25DSXlyV1dwNUhJaDNzSVdRY2NNaHd2VlBVQ3cwMUJWb3RGcTRGdjlRL1h0T2RtRWxhSTlpNWsyOUVuRndjRWljTVdNRzc1bVJnSW5PV21VTTBNRUNXMmE5aW1KKzZ1MU5UMDFOQlNjbkovZzFOSlE1bjZWV3h4ano0WnFMSXdSUEdBVjNuZXhBYk5nOEhsUWFEYVNscENyM3hNUks3MWRYWFJkcDFMUFI2RGNJbkVySVZROFlQMzU4RG1KRVJFUUVNTTE2c1c2Q3VsMjNJYTFDWnJSQUZZTXhjOHFVS3FsVUNsT25Ub1hObXpaUkszZzBTTEl5ZXgxVmt3S2VKejFWN28yOUx2K2xwT2pYUnExbUhCWk9SeVFoZEtLWEZuRnpjMHUxdHJhMkR3a0pnWXpjRXBnMDNZc1J4R2ZxVm5hZFY3d1FJbGR3UVhRVm1zQWdvSVR6NTgyRFp5a3A0RDU2Tk0xdHpCaTRoUHN6YzBrVlpNY255bmYrZHF2cGZMbm9WNmxXOHdGV1hZaElSclNUbmlTaU0yeHVibjZheStVT1BuZnVIS1JtRkVGUmFSVk1tZTRKc2JKNllYbWJRYzlGN2NVNFZyYjNFc0M0NGNPb25PUmsyTHQzTCtZQ0xQM2lDNkFiR3FxV1BrN1FYS2lXaE1xMTJoRjRJaUVFbnVrVU9yajBOSkdObHBaVzgyN2Z2cTBqVVY3UlBLUHkrQUw0Y1Bvc0twaWhiYmRabk1VMWdLZTRPSks0aG5PNGNDazhYSk9YbjArUzRPM3R6ZUR5K1ptNENQbGd4blBFVzZVbmlTeGlzVmk3dzhKQ21YbkZFbWdoMGVMZGJjeGY0QkFMREJxd1ZjaFVldmFESWZCa29qdXdLQnBzaVk3VzNsTXFGTjd6NXRINjJkbUJTQ1NDMjNmdTFQQjRQQkYwOHRkalJJeU5qVGZnU2syenNPb05oU1dWN2R4WFYxZEN3b000a0NzVjB0VU9WcnFwdE5EVVdLZno0ZUJCd05CcWF3dUxpa0l2aG9WbHpmZnh5VnIvMVZkSjBiR3haOFJpOFNxZFVpY3VQVVVrMk5IUnFmK1JJMGVvM0NJeGZ2UjR2VU5YNFBIMDZ1VlFTSHAwUDB1bVZDNzdYU0p1L2lUeUtqaEpRd05Zc1RuRkdvMW1xVXdtY3hSTEpDTXJLeXRIWWpIWm5tZmd2VlBTSTBTTWpJd1hCZ2QvenlFdElhbXNhK2M0TXpNZG9pTkRteVRpOHMxWWNBNVV5cUlyejU5RFZIbzZITHA3VnhHWG15dlNzRm5uc2F3UlFhUzlBWkxUQ1hTYmlORFU5R3RuWjJlT3E2c3JkcW1LZGk1bHVEWmN2WHdCYURSR0RoYUVJaUJiS3AxUkl5b051NWVYdDdlMHNYRlhyVnpldTZpdWJqY3A2dzY2VFlUTlpHL2FzOGVmVmxSYUNmSW1uQ1RiUkZOWFh3ZXB5WTgxTmRXU2pXMnlYN3hRS2VaaW1yU1FQOTU3UkxwTHhNZlplYURoaEFrVFFGVFdicjBEalZZRHVkbVpJSk5KVlUxTlRWZDZKTnEzR09rc0ViSlhJcXZxZUxTMWFPaHcxOU1mZk9EK2pNdmxoZUMyZ2hManVHaVF5ckhvdFRRMk5FTGl3M3ZBNC9Gcmg0OXdYNDRsZGdpOXlkdUlrS0JqNkhUNlBUTXo4MXloMENSdWxKdmJMUjhmbjU4K25qN054M253NENFNE5oaCtmbjc0Y2JEZGtVTVhyTHhKaGkyU0FRYUdSaVl5V1dPUTBNUTBpOEZnYUN5dGJOUjk3QndhblFjTlMrN1R6OEVYbFp1M3RQalFIWG1UU0grS29zSnhpeUd4dGJXOTdPazFaK3lGaStIamZvdUw3MzAvNFJucnlQR3pqQ1VyTnNMRWFmTkFqWHZBMmJPOWRMNXI2blZmZTNUUExSZVpWQVo4Z1FFc1c3MkJmdmo0V2ZhRnlEdU1pTmlIMU01OWgyaWozTWZ5aklUR3d5aUFZTE5lRmxYT0xzUFNzTjRNeEh0TEN4RkhPenY3Vzdpb1pYaDRlTXlLanIxcEZuTXIzdmlmbTNZTERNM3RvYnhLQ2lYaWFxaHJrSUVhdDlMRTI4djBOT2pmdi9ta1ZsM2JNbk9Ta21aSXBZMUlWZ1hhVi9va2w4MW1nNzJESXl4ZjdRZTc5aDJHSDg5RTBJT0N6OUF0TFd3R21WdFlYVFFTQ3YySTN2dUFFRmxnTEJTR3pmVDBuRlFzS3FQdDJYK1VVdElNZFlFM0tkcXRYYTMyNVhJWmxKV1Z3eWVmZk5LYTE5RkRXYWtJaklRbUhSVzE1bGxZV3NHbTdmdmc2KzBCSEJPVFhtUWE5bTh0N01JRElUSnZsdGVjdmdlRHZvTUNVUVdVU3RydDZ6bzB4Y0VOM3AzN2o5cXQ0RzhxOG5HanVPL2Z4NEcwd0p0bEhhVUYyQTFkaG85a0dSZ2FUK2lvL0YxNU5MNUE0SFRvNENFRG9raTZEN2wzQmprRjVYQW5JUjErZjV6Wm9icXRiUit3dEh4OXZ1NVE2VlVtVHMrZ1VDaGdvUE5Rd081dGlkbmtCZU90ODBKcmJHZ29pWXU3cTV0MmhqalpkcjdtSzAxWkV6bjd2MHE4eDAycFZJQllYQVljRGdlU0V1NlhGeFhtSjZBWkRhSkxRcGlmMnJCaFE0My9ubjFnWVdZRUU5MmRZY1RnZmpEQXpoS3N6WVZnS09BQ25VN1V1bVMzUTJVVi9vWFcyTmdBVlZWVlVGcGFBdm41dVZCUVVBQ1pMOUlVZ2Y1YlN1L2VqaTNFaWo4anVpd2t3dis4VEgrK2RlZU83YytHdVk0czJSTVFXQytSU0RRMmxrSndIbUFEYmtNZFlPUVFlNkRUaUNwMDY0ZnJDSlNYbDBGRTZDOXc1dVQzRFJoODJhWXZmWE1DOTI1OW1wR2VkaENQSktQUlFSU2l5OUlTM1VtbFV1SDVORG5wNXJZdFgyYzREZWhYeldRd3RFd21xMVlvTkNudGI5OVh6bWFUeGIzTDl2OVF3Y1RVRkdLdWhzT1R4QWRaR1B6eW11cktsU3FWa2hBSVFHVTE0cjJraFFpcFRNNllpL0JoRklKOHdxQ2pBMGM2azNXQnplR3dKWkwyaHlYVWVUL0JiMUpmYnR3RlFGRkRzWVhJREhVZEFONGtnRmxkazdaRTNxeXB4WXhabEZhekt1TFNKUXBuTjB4MlQyUXlHZFRWMVlQUXhCVG16RnRNRXhnYWplbWV4ZGUxMzBhRWFJMVl1V3ExeGhYUEdweHVkQzBsL2l0TFpxYUNnandnS3o2Tm9rQmNKbExqRm9XOExPS24yM2dYRVcxaFVRbUxlT2xyUTNvYmVlbzg2dkU4SWhJVlEyNXV0bTZtNHJBNWtJTW54dE1uRDlmZHZuRXR1YnFxa3V5S08yL3dMWnJ2SW5JNkxPejgwNCttelpEbTVlVkNYMnZUdDVocUxpTGJGN0c0SEFvTEMvRHRTeEdONnZpNFczWG5UaDh2OTF1N3BPU0hJOThtSmp5NGQ2YTJ0b2FNeFpUbVd0Mi92b3ZJZy9yYW1zOSt1eEVUOHVIRThmR085dGFhanllTnFQS2VOU2wzMmVJNUx6NWI0Sm5qdC9ieng4c1d6Y240Nmt2ZlIrUysydmZ2YWNzV3ppNWNzWGgyMldMdmFWa3JsOHdWL1hMcWg5UUhjYmQrcXFtdVdpbVRTdDB3N05XSUhwVjNFU0hPbnFqVjZqVUtoWndNVERwdUpWeXFLaVM3YzdNenR4WVY1RjVNZWZJb0pEY25Nem81OGVFWnZFY1c1T1ZzYldpbyt3YjFSdU1DU041Nlh6UXlEckVSY1JtaEYva3ZBQUFBLy85UmhLb1BBQUFBQmtsRVFWUURBQ00xQTlDTHU4M1NBQUFBQUVsRlRrU3VRbUNDIiB4PSIwIiB5PSIwIiB3aWR0aD0iNTAiIGhlaWdodD0iNDciLz4KPC9zdmc+" class="ed-bucket-ico" width="28" height="26"/>`;
       else if (_ea === 'pencil')  penBtn.innerHTML = `<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxOSIgaGVpZ2h0PSIzMSIgdmlld0JveD0iMCAwIDE5IDMxIj4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC42NjIgMTUuMzM5KSI+PHBhdGggZD0iTSAtNy4yNjMgMy4wMjAgTCAwLjc5NSAtMTQuMTA1IEwgMy44NzAgLTE1LjA1OSBMIDYuOTQ1IC0xMy4yNTcgTCA4LjE2NSAtOS44MTEgTCAwLjE1OSA3LjIwOCBMIC01Ljk3MiAxMy4wNjYgUSAtOC4xNjUgMTUuMTYxIC03Ljk0MCAxMi4xMzYgTCAtNy4yNjMgMy4wMjAgWiIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMDAwMDAwIiBzdHJva2Utd2lkdGg9IjEiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg2Ljg2MCAyMS41MjApIj48cGF0aCBkPSJNIC0zLjgyNCAzLjc1MSBMIC0xLjE3NyA1LjczNiBMIDMuODk4IDAuODA5IEwgNC4yNjYgLTIuMzUzIEwgMC4wNzQgLTUuNzM2IEwgLTMuMzA5IC0zLjA4OSBMIC0zLjgyNCAzLjc1MSBaIiBmaWxsPSIjZmZlZGM3IiBzdHJva2U9Im5vbmUiLz48L2c+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNC4xOTAgMjcuMTQxKSByb3RhdGUoLTguOTQyMDQ0NTA2MjY4NzQyKSI+PHBhdGggZD0iTSAwLjI0MyAxLjIyMCBMIC0wLjY2MyAxLjY5NSBRIC0xLjU3MCAyLjE2OSAtMS40MzcgMS4xNTUgTCAtMS4zMDEgMC4xMTkgTCAtMC44MzMgLTIuMTY5IEwgMC4xMDIgLTEuOTQxIFEgMS4wMjcgLTEuNzE2IDEuMjk5IC0wLjgwMiBMIDEuNTcwIDAuMTExIEwgMC4yNDMgMS4yMjAgWiIgZmlsbD0iIzRlMzIzMiIgc3Ryb2tlPSJub25lIi8+PC9nPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDcuODY4IDIyLjQ4MCkiPjxwYXRoIGQ9Ik0gLTIuNjM3IDMuNDIzIEwgMi45MzEgLTQuODAxIEwgMi44OTggLTAuMTgyIEwgLTIuMTA3IDQuNjk1IEwgLTIuNjM3IDMuNDIzIFoiIGZpbGw9IiNjNGI2OTciIHN0cm9rZT0ibm9uZSIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg5LjExNSA5LjUwOSkiPjxwYXRoIGQ9Ik0gLTUuNDk2IDguODM5IEwgLTQuNjgzIDguODMzIFEgLTMuODcwIDguODI4IC0zLjI1OSA4LjI5MyBMIC0yLjU5OCA3LjcxNCBMIDUuNDQ3IC05LjA3OSBMIDIuNjgyIC04LjExNiBMIC01LjQ5NiA4LjgzOSBaIiBmaWxsPSIjZjdmNWJiIiBzdHJva2U9Im5vbmUiLz48L2c+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTIuMTI5IDEwLjIzMykgcm90YXRlKDIuODYyODU5NzgyNjk0MDgzNikiPjxwYXRoIGQ9Ik0gLTUuMjM3IDcuMjg5IEwgMS44MDggLTkuOTk3IEwgNS4wMjcgLTguMjQ3IEwgLTEuNjk3IDkuMDc2IEwgLTIuMzAwIDkuNTYyIFEgLTIuODIwIDkuOTgxIC0zLjQ4NiA5LjkzNSBMIC0zLjQ4NiA5LjkzNSBRIC00LjE1MiA5Ljg4OSAtNC41NzUgOS4zNzIgTCAtNC42NTkgOS4yNzAgUSAtNS4xMTMgOC43MTYgLTUuMTc1IDguMDAyIEwgLTUuMjM3IDcuMjg5IFoiIGZpbGw9IiM1MjM4MzgiIHN0cm9rZT0ibm9uZSIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxNC4zMjggMTIuMzcyKSI+PHBhdGggZD0iTSAtNC4zNjcgNi45NDQgTCAtNC4yOTUgOC4zMTkgUSAtNC4yNjEgOC45NTkgLTMuOTQzIDkuNTE2IEwgLTMuNjI1IDEwLjA3MiBMIDQuMjc0IC02Ljc4NyBMIDMuMTYxIC0xMC4wNzUgTCAtNC4zNjcgNi45NDQgWiIgZmlsbD0iI2FmYWIzYyIgc3Ryb2tlPSJub25lIi8+PC9nPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDguNjg2IDE1LjAyMikiPjxwYXRoIGQ9Ik0gLTUuNjY4IDE0LjUzMiBMIC0zLjg4OSAyLjYyOCBMIDQuMTg0IC0xNC4wMDIgTCA1LjY2OCAtMTQuNTMyIEwgLTIuMzQ5IDMuMTAyIEwgLTUuNjY4IDE0LjUzMiBaIiBmaWxsPSIjZmZmZmZmIiBzdHJva2U9Im5vbmUiLz48L2c+Cjwvc3ZnPg==" width="16" height="26" style="image-rendering:pixelated;vertical-align:middle"/>`;
       else                        penBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="30" viewBox="0 0 64 70"><g transform="translate(27.143 54.666)"><path d="M 5.726 5.124 L 7.133 0.079 L 6.731 -5.386 L 1.507 -6.542 L -5.124 -2.496 L -7.133 0.867 L -7.133 6.542 L 5.726 5.124 Z" fill="#aa6e6e" stroke="none" stroke-width="0"/></g><g transform="translate(25.853 55.352)"><path d="M -2.039 5.295 L -1.768 -0.655 L -4.747 7.279 L -6.102 3.312 L -5.435 -1.244 L -2.190 -4.450 L 3.217 -7.279 L 6.102 -6.336 L 2.496 -0.490 L 1.054 6.110 L -2.039 5.295 Z" fill="#f9cdcd" stroke="none" stroke-width="0"/></g><g transform="translate(26.201 62.884)"><path d="M -6.530 -4.099 L -5.274 -4.388 Q -4.018 -4.677 -2.779 -4.323 L -0.006 -3.532 Q 2.612 -2.785 5.124 -3.836 L 7.635 -4.887 L 6.077 -1.166 L -0.402 3.100 L -7.937 4.835 L -6.329 2.312 L -6.329 -0.841 L -6.530 -4.099 Z" fill="#321a1a" stroke="none" stroke-width="0"/></g><g transform="translate(45.560 24.586)"><path d="M -15.267 20.131 L -10.178 21.130 L -2.863 10.648 L 3.181 1.830 L 10.496 -8.652 L 14.631 -15.140 L 15.267 -19.133 L 14.313 -21.130 L 10.178 -19.965 L 3.817 -15.307 L -1.272 -7.154 L -6.997 3.327 L -11.132 12.312 L -15.267 20.131 Z" fill="#f2deba" stroke="none" stroke-width="0"/></g><g transform="translate(44.755 24.239)"><path d="M -14.421 19.989 L -10.816 20.744 L -0.000 -3.583 L 5.768 -11.503 L 14.060 -20.744 L 1.803 -11.315 L -3.245 -1.697 L -8.292 9.429 L -14.421 19.989 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(48.009 24.598)"><path d="M -11.710 21.312 L -5.900 10.714 L 0.655 2.766 L 6.912 -6.274 L 13.795 -16.437 L 12.601 -21.312 L 10.450 -16.749 Q 8.299 -12.187 5.412 -8.051 L 5.148 -7.672 Q 1.996 -3.157 -1.295 1.258 L -2.145 2.399 Q -4.857 6.039 -7.539 9.701 L -7.895 10.188 Q -10.220 13.364 -12.008 16.870 L -13.795 20.377 L -11.710 21.312 Z" fill="#9f8484" stroke="none" stroke-width="0"/></g><g transform="translate(32.546 46.929)"><path d="M -1.812 -2.397 L 3.730 -1.059 L 1.428 2.700 L -3.844 1.666 L -1.812 -2.397 Z" fill="#ffe135" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(39.607 34.949)"><path d="M -20.214 30.952 L -19.812 29.954 Q -19.410 28.955 -19.534 27.886 L -19.611 27.221 Q -19.812 25.487 -19.677 23.746 L -19.587 22.604 Q -19.410 20.337 -18.004 18.550 L -18.004 18.550 Q -16.598 16.764 -14.643 15.601 L -10.526 13.152 L -7.010 6.168 Q -3.495 -0.815 -0.357 -7.976 L 0.819 -10.659 Q 3.495 -16.766 7.466 -22.121 L 8.164 -23.063 Q 11.437 -27.477 16.203 -30.213 L 17.987 -31.237 Q 20.969 -32.949 21.127 -29.515 L 21.127 -29.515 Q 21.286 -26.080 19.518 -23.131 L 18.109 -20.782 Q 14.932 -15.485 11.152 -10.600 L 7.727 -6.174 Q 2.859 0.116 -1.067 7.034 L -5.401 14.670 L -5.195 19.963 Q -5.083 22.820 -6.354 25.381 L -6.354 25.381 Q -7.625 27.943 -10.096 29.381 L -10.325 29.515 Q -13.026 31.086 -16.074 31.774 L -20.181 32.700 Q -21.286 32.949 -20.750 31.951 L -20.214 30.952 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(15.616 16.910) rotate(0.9187586633190588)"><path d="M -11.511 6.000 L -11.413 3.361 Q -11.315 0.740 -8.780 0.069 L -6.909 -0.427 Q -4.375 -1.098 -3.977 -3.690 L -3.544 -6.511 L 3.641 -6.358 L 4.396 -2.943 Q 4.961 -0.383 7.532 0.131 L 9.037 0.431 Q 11.608 0.945 11.448 3.562 L 11.266 6.511 L -11.511 6.000 Z" fill="#d4d4d4" stroke="none" stroke-width="0"/></g><g transform="translate(15.522 12.241) rotate(0.9187586633190588)"><path d="M -4.950 -1.528 L 5.193 -1.528 L 5.922 1.645 L -5.436 0.947 L -4.950 -1.528 Z" fill="#9d9595" stroke="none" stroke-width="0"/></g><g transform="translate(15.472 33.578) rotate(0.9187586633190588)"><path d="M -11.467 -12.687 L 11.467 -12.687 L 11.467 11.420 Q 11.467 12.687 10.199 12.687 L -10.199 12.687 Q -11.467 12.687 -11.467 11.420 L -11.467 -12.687 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(15.663 32.395) rotate(0.9187586633190588)"><path d="M -12.327 -4.912 L 12.327 -4.912 L 12.327 4.912 L -12.327 4.912 L -12.327 -4.912 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(8.883 32.059) rotate(0.9187586633190588)"><path d="M -1.030 -3.400 L 0.910 -3.431 L 1.030 3.431 L -1.000 3.400 L -1.030 -3.400 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(13.737 32.126) rotate(0.9187586633190588)"><path d="M -2.791 3.446 L -3.000 -3.509 L -1.119 -3.509 L 0.821 0.109 L 0.761 -3.540 L 2.798 -3.534 L 3.000 3.480 L 0.940 3.478 L -1.060 0.140 L -0.911 3.540 L -2.791 3.446 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(26.554 32.567) rotate(0.9187586633190588)"><path d="M -1.977 -4.989 L 1.977 -4.897 L 1.932 4.989 L -1.932 4.850 L -1.977 -4.989 Z" fill="#bdb7b7" stroke="none" stroke-width="0"/></g><g transform="translate(15.633 6.439) rotate(0.9187586633190588)"><path d="M -10.419 -4.144 L 10.606 -4.133 L 10.742 4.079 L -10.606 4.133 L -10.419 -4.144 Z" fill="#d4d4d4" stroke="none" stroke-width="0"/></g><g transform="translate(15.639 6.416) rotate(0.9187586633190588)"><path d="M -10.484 4.327 L -10.446 -4.019 L 10.560 -4.137 L 10.684 -4.058 L -7.331 -2.781 Q -8.515 -2.697 -8.551 -1.510 L -8.721 4.073 L -10.484 4.327 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(20.844 6.483) rotate(0.9187586633190588)"><path d="M -5.636 4.196 L 2.582 3.096 Q 3.628 2.956 3.692 1.903 L 4.038 -3.814 L 5.499 -4.196 L 5.636 4.053 L -5.636 4.196 Z" fill="#9d9595" stroke="none" stroke-width="0"/></g><g transform="translate(15.666 25.233) rotate(0.9187586633190588)"><path d="M -13.089 -6.323 Q -13.072 -8.723 -10.753 -9.342 L -8.009 -10.074 Q -6.052 -10.596 -5.609 -12.572 L -5.166 -14.548 L -10.782 -14.548 L -10.707 -22.786 L 10.342 -22.864 L 10.416 -14.743 L 5.024 -14.743 L 5.340 -12.532 Q 5.657 -10.321 7.843 -9.864 L 11.422 -9.116 Q 13.301 -8.723 13.298 -6.803 L 13.248 20.578 Q 13.244 22.786 11.036 22.786 L -11.225 22.786 Q -13.301 22.786 -13.286 20.710 L -13.089 -6.323 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(20.776 32.253) rotate(0.9187586633190588)"><path d="M -3.023 -3.438 L -2.909 3.535 L -0.887 3.451 L -0.917 1.549 L 0.725 3.483 L 2.844 3.451 L 0.157 -0.167 L 3.023 -3.379 L 0.814 -3.410 L -1.007 -1.570 L -0.917 -3.535 L -3.023 -3.438 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(15.530 10.656) rotate(0.9187586633190588)"><path d="M -5.031 0.039 L 5.332 -0.169" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(6.643 31.419) rotate(0.9187586633190588)"><path d="M -1.072 -14.966 L 1.030 -15.213 L 1.072 15.213 L -1.072 14.985 L -1.072 -14.966 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g></svg>`;
@@ -34225,7 +34599,7 @@ function _edbSyncTool() {
   // El offset de cursor debe seguir disponible con relleno cuando hay un
   // trazo continuo real: acuarela, o iluminar/oscurecer sobre cualquier
   // tipo (acuarela o bote) — ver _edDodgeBurnActive.
-  const _isLiveStrokeFill = isFill && (_edDodgeBurnActive || (typeof edFillBrushType!=='undefined' && edFillBrushType==='watercolor'));
+  const _isLiveStrokeFill = isFill && (_edDodgeBurnActive || _edIsLiveFillBrush());
   const _hideOffset = (!_isLiveStrokeFill && isFill) || !window._edIsTouch;
   if(offsetBtn) offsetBtn.style.display = _hideOffset ? 'none' : '';
   if(_hideOffset) { const pop=$('edb-offset-pop'); if(pop) pop.style.display='none'; }
@@ -34253,6 +34627,9 @@ function _edbCtxUpdate(){
   const bucket = isFill && !dodgeLike && edFillBrushType === 'bucket';
   _edbHide($('edb-color'), edActiveTool === 'eraser' || dodgeLike);
   _edbHide($('edb-pen-size'), bucket);
+  const _oilOn = isFill && !dodgeLike && edFillBrushType === 'oil';   // v43.12: recargar el pincel solo con el óleo
+  _edbHide($('edb-oil-refill'), !_oilOn);
+  if(_oilOn) _edOilGaugeUpdate(true);
   const zoomBtn = $('edb-zoom');
   if(zoomBtn){
     const noZoom = edGetDeviceClass() !== 'desktop';
@@ -34319,7 +34696,7 @@ function _edDodgeBurnTargetType(){
   // siempre en acuarela desde la barra flotante, sin importar qué relleno
   // estuviera realmente seleccionado la última vez (típicamente bote, su
   // valor por defecto).
-  return (edFillBrushType === 'bucket') ? 'bucket' : 'watercolor';
+  return (edFillBrushType === 'bucket') ? 'bucket' : ((edFillBrushType === 'oil' && _edTmp.oil) ? 'oil' : 'watercolor');   // v43.12: el óleo se conserva como tipo activo
 }
 // Activa iluminar/oscurecer (sign: +1 iluminar, -1 oscurecer) preservando
 // el tipo de relleno actual (acuarela o bote) en vez de forzar siempre
@@ -36252,6 +36629,8 @@ const _edHelpContent = {
     const icoCOF = '<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIgdmlld0JveD0iMCAwIDkwIDM0Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFGb0FBQUFpQ0FZQUFBRGYyYzZ1QUFBUDBVbEVRVlI0QWV5YUNYaE8xN3JIMzcyL1JDWkR6U2ROcFpXMjVxS1VLcHFXVzl4YlhPWDB0Tm9ldDZhVGxCcVBLY1FVQkEyQ2tsSVVOVk96b0VKRmhncmF0SlRUUXgyVUkyaU1TU1F5ZmQrK3YvY3ozRVM1RWlYNm5PZmtlZi9mR3ZZYS8rdGQ2MzMzMmpIbDMzK0ZZc0FTc1lIUzRDWFFCdnducUFMY2dlMXVqVDFNb2wzbzFBT1VBbVZCT1ZDMlZLbFNwZm5UdkJLa3ZZQ1djU04wQlRyUWh6a211cmcvZ1VSWFVJWGFFZUJINHJ2dElwdkFWdUtIeWRzUFJoS3ZCblF1SlA5UEh1U2tsTmpIeXBZdDYxT3NXTEZxSGg0ZWJSOS8vUEdSMWF0WGovVHo4enZtNit1YlZMVnExWjhxVmFyMHpSTlBQTEc5WnMyYXl5dFhyaHp1NCtNVFhMRml4UjdVNjFpeVpNbFdycTZ1RFJpZW43dTdlMlhnUzc1UDhlTEZ5NU5YRXJpREJ6bG1tcnUzUUZ3eFNuVUFVYmtpZ1JkRi92QVBFcnRCTFBoUnhQaEZwR3FXeUVnUldRcmVvSTZPbCtoMSthMkRWbkxMbFNoUm9wck5abXNKZ1NHUSttWHQyclcvZitXVlY1WjM3ZHExLy9qeDQ1c3VYNzY4MUpvMWE0b3RXYktrelB6NTg1K2VQbjE2Z3pGanhyUU9EZzRPNk4yNzkrQk9uVHFGdG0zYk5vSTZLeHMxYXJTcmJ0MjYvNmhWcTlhaE9uWHE3SG4yMldlM1ZLbFNaVGFMTklqRmVxdDgrZkpOMlJIUGVYdDdWK2VaWDQwYU5mN0Fnbm95SFFNOExHbEl3ek96Ulo3OGxzaGZEVVA4YmFhOENsNERUVUVYOGpid0xGbWtIbG8raGVnZklWdDNMRkdSK3lGYXlhM2c1ZVZWQjNKYlAvbmtrME1oWkV2ejVzMDNCQVlHZHA4MGFWS3R6WnMzdTIvZHV0VnQ3Tml4Ym0rODhZWTBiTmhRWG5qaEJTY2FOR2dnelpvMWt3NGRPa2kzYnQxa3lKQWhydFR4WExCZ1FZbU5HemNXajQyTmRVOU1URFMyYmR2bXljSjRUNTA2dGZidzRjUGI5K3paTStqTk45Lzg1TFhYWHR2aTcrLy9kZVBHamJmVnIxOS9FWXM2Z1lWNEJ6UjQ1cGxuOUFoeVR1eEIvVUNXYW5NSW1sd3VrVVo3bUlZc0FSQks2cnFrRW13anJ5ZUVUekJFVG9oVWNvZ01KcnN1OWZVNExCVFJwYW40UEdpSE52V3ZWNi9lNHRkZmYzMWw5KzdkZTB5Y09QR3BxS2dvRndqeFJDdWxRb1VLRkx0L01VMVR5cFFwSXhBbmFMaTBiOS9lNk5Pbmo4dVVLVk84bGkxYjVyVjY5ZW9TczJmUHJqUnMyTEFtN0pyTzdkcTErNWlGWE13eDAwWkVsQmlDL01LRURlQUMzSUFIS0E1S0FUVnM1UWdyQUcvd0JQQUZsY0hUdFBJS2FINlZuekRJL0FITkpYcEh1VXp1SE1hK0VyS3ZpRlFqK1JkUUN0eVRhTlg0aWhSc2hoRUxSQnNubzZFTG1Gd2Z0bjBOTk02TjBLTkpreVkwVGFraUVoY1hGeWxYcnB3ODk5eHowcUpGQytuWHI1OG5xT0ppbXBQMnVycDJoYUIzYjBDMzc5c2FaMmlkUUdmUURRU0FIcUFYNkF2K0NnYUJJQkFNOUt3TklSd0hRcWd2U3ZUTy80ZGt5amtsazkrbGxOTXpISzMrTDVMbHdGMkp0cm03dS90aTFOcFhxRkJoQU50MUd1UUdCd1VGdmZqcHA1OTZjcjU2dG1yVnlvYnhFc01vVW81MXpIY0VTaUM1MmRtVnkrVG16b0lZTlVpS3p5bXNXSHdqbkV1b1hzTTB3akNnUkk0aUhBb0dnajdnQTZDTG9RdlRrZmhMUUpSQUpWdmo5OElST0RsT29Sd1IzZHFWaVA2S2FGZklyWVZ4Nnd6Qkl6QlFFM3YxNnRWNzFLaFIxVUpDUW9wenJucVJiOU90clpWL1R6aDY5S2k0V0ZaYW1zZ1d4clVHZkFFaXdWcXdITndrZXo3eGVXQU9tQTArQVRQQngwQVhJSnh3TXRDRm1FZzRBNGdYUHo0V1MwaFlFRWxGL3pDS1dyUzQvcGo2QTlUQU5lVjRHTXgySE5tbFM1ZXhHS25PUTRjT3JUeGd3QUQzcGsyYkZvTjhpajFZc1JqNGdmMzdKUzR1VHZidDJ5Y0hEaHlRdzRjUHkrWExsMFdmWldkbnk3VnIxK1RxMWF1U2twSWlGeTllbE9Ua1pEbDc5cXljUG4xYVRwNDhLVXB3VEV5TXpKdzVNKzFhV3RxbktaWVZ6QnhWUTM4cmdtNjJRM2hRMldwWFFKNjFyQTlsTVJiWVVEbXJyQ25SM2hpUlVMUVZXelo4eU9qUm8vKzdmLy8rM25nUUxsaDFtNmVuZWs1YTlNRWpKeWRIRXIvN1RyWnMyaVNyVjYyU0pZc1d5Ynk1YzYySW1UUHRJMGVNc0JpSGZlREFnVGtzZWhhTGZtM0VpQkZYMlYwcElTRWhsL0Jvem84Yk4rNWNXRmpZaVlpSWlLOGlJeU5ERHljbGhUY1RPUUF4UjhFeGNBS2NCUDhFU2VBc1NBWVh3Q1Z3QmFqeVhTWE1BSmtnRytRQ3FCSWhUQmVSQ0Zod2RFSXgvQjNPYkxMdUx2NlVxOHBqdEhjL3dUK0JtQmlXR3MvWHJkc2RvL1pxUUVCQWlUWnQycmc5OWRSVGd1dW16eDhxOUFqQ2tBcDlpditMTDByamV2V2tVWjA2OHJTUGo1RjE5V3JLd3Zueko4eWJONjh6cmwrWGhRc1hkbG04ZUhHM0pVdVdkRis1Y3VWZlZxMWFGWUQzRVloLy9tRjBkUFNRNDhlUHo4ckl5RkR0dVRjVGhaL1ZPcHZJaWpyVUd3bUpmd1FsaWQ4dUVDdk5lUFloaStFandpa21uMUhtQ2hEbWFwYXZXYU9HQys2YW14bzN6U3dxc01oU3RXcFZlYWxKRTJtRXIvMWkvZnJTdUdGRHc3OXhZK1B0OXUzZFB1amE5WEdPajJVY0g4dkJTbzZRVldEMWxTdFgxb0wxWUNQSHpOWUxGeTZvaTZ2dTdNTWErbmthSG9lVC9sa1RrWXh4RUJuaGNFZ0FZUXVJVlhJN0V2K0l2SThJL1VWU3VWZFlRSjNOSUJNNGlmYXFXTDY4cVlsSEJkTm1jNTdKTi90bnV4cGxIbnZNdlU3dDJpK1M1N1RhaEk5TUdJL3VraU1NWUN6bmJtOHVQR0xmdENSbk9DUlBnOWdaSUpTNCtwWFBpM3pQTWFQdTRWVEtuN2xSVjB5TWptZVowcVZOaC8yR2plUnBVUXR1bWRnNXIvUDI2MkRnYUN3N1Z2UitJKytqUnhLSE1BYzRTZWZMUVRjSWI4ZnhNSXkza2xrUXUyNjdJYWVHRzNKb3ZBZ2k2dG1vYmJoRnFoTHQ1ZUhwYVRwUWV4b29jbEdDMHk5ZGt0djd6OHJNZEVUdDJzWDlqZndzdjZNL3lMNEc5SDFrTzhPYUNZWWZGT2tkWXBpUjh3ekRaN1RJWXp6UEFib0w1T2FmbnRGZW5oNGVwaU5YUFpHYjJVVVRabVZreU9Velp5UWpKVVU0TzI1MW1wdWJhKzNldCs5OGZFSkNDSm40L2Z6K3pnUWkxVE5KSTd6VVZpUXB5WEJFY1JpZnRreFRYOW05YngrdWFyUW5iNEdtVmNRYXJVZlZ3czgra3hadDIwcmJqaDJsNTRBQk1qNDhYRWFNSDIvdk8zVG8yYUNSSTkvRGQvN3E5Z0gvYnROMitSNWY4S2dsMXN1TThWZDJSWTJndTd1Ym0wMG5Ub0VpRTlObWsvYmM3SDArZTdhTURRNlcxcTFhU2RuU3BXWDNuajNHK3NqSUpoZFRVbll5R0s0TCtDMjhvR2pPdDk0cWJObkJoczNZbFJmazZSbUt5KzA4LzQzQ04zL0hHcWNzdTZWamRxWDk1cFFvQTI2SjZXS3plZUl6RzQ1SFlBeExsQ29sRmJucHExT3JsclJ1MlZJQ3UzU1JoWFBtR0x4QVRibzF3c0pIUEtqU3hUQ01OWVpwN0VmRHhvZ2w5Y0h6TjFDUHZMZDVGZ241VVdLVExwVDNBYXAwQkw5SmpsRTcyVEtzaG9SbHdTMHhiUzR1N3E3Y2hqMEtvZzIwV296OEN1WHI0eVBwNmVtNi9aU3dXd010UUVTSktvY2VoMEZpaEJpaWJaeUExSTh0aC9WbjBQSUcrTTVuQlVINlBsRERzSXpKYU9CWTJxOEYxTXNodUcvNUcvM3k5bW5Vb3dXOVZpYTRMdlJodXJ1NHVzb2pJZm8ya25WSXVkZHRoUnJBYTVvdUJHb3l5Ym1HR084UkhvVFVYcUNaT0VRdjREZlF6dDRiaUNWdkJtN3RuOUM4dnM2eVlyMXJHSVlhM2hjbzg2dnZmZVFWVk02eGNGaDIwUmZIZk8yWWhtRzRjWHlJbzRpOURpWXEyWGdkZVJkWWZlZk5PM1k0T0RwMkZYUm1OOHFWUlpNSE14Y3V4bzBObHQxNm4vd1ZJTytIRUpKNVJPU0MyR1VwWlVNaE94NjBwTDVxZGcxSzZlNGdLTFNVWWw0ZTdCUjkvYzdueHBrMDdpUTZKeXRMN0VWSXRpNXNOamR6MW5VTmxvek1USW5iczhjeExqUTBNU2twYVZRaHB1aEcyWGZSNVA5Z2dydnh4d2VRL2pzb3FFUkI5bWlJamdVdnMyQjZGMTJtb0pWdksxZVcrbnFqcWtUcnJyejFXRmZPRFdQb0pEbWQ2OG1pSUR1ZGE4KzlDUWtTdld1WDRDdEx3amZmV0R0aVlwTDdEeG15TmVuczJmNk1UdS9OQ1Fva05URnFmNkprRHRxazl3czZTWktGa25qSURvZm9BNmFZUFNDckE3WGRRV0dsT292OU9PUFFOMGk5OWJ0Vlh6WGFYWWxXelZLaUZicWxIeVRoZEN3T3ZKb2N0RGFUcS9tTDU4N0oxOXhCNzlpNVUzYkd4a3JjN3QyTzhJaUluYitjUC84aEk5T3YrQVFGRWh1a3ZNN2txcUhSbTZueE5jaW5TYVFMS3RzdHV6WE5FaXNKc2tkUTZXMVFHTExMWS9CYU1JN1NuUDM2d1VGdkVtbml1cGlRNEdiYWJNNlVrMnhlaDFQUG41ZXJoRnlrU3pia09DREpXYUNBUDdUcHZMdlFvMEhiU0w5eVJkSXVYSkJVa01MRnZZMGpxb1cvdjd6L3pqdE92UGZXVzZhZnI2OEhIMlBQRmJDTG04V2U0T2hyeE9RWXV1TkxNdFVRRWR5M3JJRG95Y0JobU1ab1d0SFBXUlVKN3lVVldmQk9sbGl0bVBzUmNZajYwL2x1RTAxRHBOZzFqSkxkc29SQjh5WnNpUktVempHU0NpbHBrSzdFSzFHYXA2L0xtV3o5elBSMHlRc2xORU1KNVN2SXpUck9ldFRYdE5ibGp0bTVBUFFwRmNxWGx5ZDlmWjN3OGZZMm52SHplL1VsUHorWGU4M290dWROME9hcVRPNTc4ZytCKzlWbXF0NFFoM3dDWWFHa3NpQTcyTFNaWTRpM0FPcEpFT1FUZFVGclFuSlhRd3pkalZtTVpSRWxUb0I4WW1McGR5NVl0T2hZMkxScDZST21UblZzMmJFajY2Zmp4KzJwYlBGc0RHUVdoTjRpRUkxVXd2TVNxQ1RlaEdyc1ZjbzRkME5xcXVnUnBEZHpxRnUrVHUrVXdNWE05SERUL3dTNDA5TTc1cFZrcXpabGd0NXMxUmhLNkFVVXdXOFdoemprYzh0aGZVUkxGeUN1R3paZ1BHU09GSnY4bVR3bHZUNWhhL0tHOGl5TU1lZ1g5VFRxVENGL1BjaW56YVRGdE52dDRTdldyT205WU9uU0FOQnZ5YXBWMCtjdFhyeGgycXhaUDNMdmtCWTZaWXA5MDdadE9VZVBIWE9rUUw1Nko3a3NnSjYzZWFHRXFpZkJ3TFRkUW1IUHQ5L2FqLy84ODRMRU0yY0tvNUZWSWJnbTJwY0VNUWwwV05DUDFCUzlwMlJSNGd1SUd3Q0pIN05yWEFrL3dFY2VoWlpQZ054d3dsRHlBbmpteDBrUVIxbTlIdFdQd3ZydkhWVFBMMlpxYXVyUjgrZlBiK1Z0YkJsZkwrYkV4TVdGZjdGMjdmQlY2OVlGcmxpOSt0MjFrWkhkVnF4ZEcvckovUGtyeDRhRi9lM0RRWU15cDgyZW5aMlFtR2puUHNLeURDTi9pL2RJNVhBK1grSzI3dGlKRTQ3NHZYdnRpMWFzeUdDaDF4ODRkR2h1WW1KaVlZaE90dXpXRGlhb1g3Ri9wRnM3ZUpDaUN4ZmpjRGpDNktPWElVWTRpQlpEenRDSkNjSDYxam1lWjRFT3UyTWtlWkhncmpiQzVHRmUwWlg4SlRzNysrOThJb3JQeXNxS1BIZnUzTEpkc2JFek4yN2VIQno1NVpmdmI0bUthcmQreTVhK00rZk1tVHMwSk9UQS93UUdadllOQ2tyZkdCV1ZkZlRrU2JuQ1VaT09BYjNHRit3TU5QOEM1L2FSNDhjZEc5a1Y3SkNzQWNPSG53NmRQSG43akxselo2emR0S2tmMnR6aHU0TUhnMDZkT25VeTcwQUtFRDlObVRsZ0NiZ0lIcGFvZ1k2SDhPbGdESXM3RVBSazV3NFNoK2psVkN3ZDZ4MUhCdUZkNVhhaTcxUlF0ZXhpWm1ibUNhNHRFM056YzdmemlYOHg1SWZFeHNlL0U3ZDc5OHRSMGRFQnN5QnVXRWhJWk05Ky9mWUg5dXQzR0J3SjZOUG5oNzZEQis4SW1UQmgzdWZMbGdYRnhjZTNqVXRJYUwxMSsvWVB2bGkzYnZ6S05Xc1diTmk4T2VyWXNXTjZrVjVZamRUeXZ6QmdKVm5qUkIrcWFEKzZ1RC9SQzNmOW9tTldyU2Q1YnlrSTBiZTNZcEdoenZpNXRMUzB3ems1T2Q5eS9Dejc0ZENoUWJzVEV0ckd4TWMvSHgwVFUvMnI2T2hxMGJHeGRYYkZ4YlVnTDNEUHZuM2hSMCtjMko2Y25Qd0RDNll2Sk1rMzJ0SDJpUDVyeS84Q0FBRC8vL0Y4NUo4QUFBQUdTVVJCVkFNQWkwVVBya3lkaDE4QUFBQUFTVVZPUks1Q1lJST0iIHg9IjAiIHk9IjAiIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIvPgo8L3N2Zz4=" width="46" height="17" style="display:inline-block;vertical-align:middle;flex-shrink:0">';
     const icoInk = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="17" style="display:inline-block;vertical-align:middle;flex-shrink:0" viewBox="0 0 64 70"><g transform="translate(27.143 54.666)"><path d="M 5.726 5.124 L 7.133 0.079 L 6.731 -5.386 L 1.507 -6.542 L -5.124 -2.496 L -7.133 0.867 L -7.133 6.542 L 5.726 5.124 Z" fill="#aa6e6e" stroke="none" stroke-width="0"/></g><g transform="translate(25.853 55.352)"><path d="M -2.039 5.295 L -1.768 -0.655 L -4.747 7.279 L -6.102 3.312 L -5.435 -1.244 L -2.190 -4.450 L 3.217 -7.279 L 6.102 -6.336 L 2.496 -0.490 L 1.054 6.110 L -2.039 5.295 Z" fill="#f9cdcd" stroke="none" stroke-width="0"/></g><g transform="translate(26.201 62.884)"><path d="M -6.530 -4.099 L -5.274 -4.388 Q -4.018 -4.677 -2.779 -4.323 L -0.006 -3.532 Q 2.612 -2.785 5.124 -3.836 L 7.635 -4.887 L 6.077 -1.166 L -0.402 3.100 L -7.937 4.835 L -6.329 2.312 L -6.329 -0.841 L -6.530 -4.099 Z" fill="#321a1a" stroke="none" stroke-width="0"/></g><g transform="translate(45.560 24.586)"><path d="M -15.267 20.131 L -10.178 21.130 L -2.863 10.648 L 3.181 1.830 L 10.496 -8.652 L 14.631 -15.140 L 15.267 -19.133 L 14.313 -21.130 L 10.178 -19.965 L 3.817 -15.307 L -1.272 -7.154 L -6.997 3.327 L -11.132 12.312 L -15.267 20.131 Z" fill="#f2deba" stroke="none" stroke-width="0"/></g><g transform="translate(44.755 24.239)"><path d="M -14.421 19.989 L -10.816 20.744 L -0.000 -3.583 L 5.768 -11.503 L 14.060 -20.744 L 1.803 -11.315 L -3.245 -1.697 L -8.292 9.429 L -14.421 19.989 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(48.009 24.598)"><path d="M -11.710 21.312 L -5.900 10.714 L 0.655 2.766 L 6.912 -6.274 L 13.795 -16.437 L 12.601 -21.312 L 10.450 -16.749 Q 8.299 -12.187 5.412 -8.051 L 5.148 -7.672 Q 1.996 -3.157 -1.295 1.258 L -2.145 2.399 Q -4.857 6.039 -7.539 9.701 L -7.895 10.188 Q -10.220 13.364 -12.008 16.870 L -13.795 20.377 L -11.710 21.312 Z" fill="#9f8484" stroke="none" stroke-width="0"/></g><g transform="translate(32.546 46.929)"><path d="M -1.812 -2.397 L 3.730 -1.059 L 1.428 2.700 L -3.844 1.666 L -1.812 -2.397 Z" fill="#ffe135" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(39.607 34.949)"><path d="M -20.214 30.952 L -19.812 29.954 Q -19.410 28.955 -19.534 27.886 L -19.611 27.221 Q -19.812 25.487 -19.677 23.746 L -19.587 22.604 Q -19.410 20.337 -18.004 18.550 L -18.004 18.550 Q -16.598 16.764 -14.643 15.601 L -10.526 13.152 L -7.010 6.168 Q -3.495 -0.815 -0.357 -7.976 L 0.819 -10.659 Q 3.495 -16.766 7.466 -22.121 L 8.164 -23.063 Q 11.437 -27.477 16.203 -30.213 L 17.987 -31.237 Q 20.969 -32.949 21.127 -29.515 L 21.127 -29.515 Q 21.286 -26.080 19.518 -23.131 L 18.109 -20.782 Q 14.932 -15.485 11.152 -10.600 L 7.727 -6.174 Q 2.859 0.116 -1.067 7.034 L -5.401 14.670 L -5.195 19.963 Q -5.083 22.820 -6.354 25.381 L -6.354 25.381 Q -7.625 27.943 -10.096 29.381 L -10.325 29.515 Q -13.026 31.086 -16.074 31.774 L -20.181 32.700 Q -21.286 32.949 -20.750 31.951 L -20.214 30.952 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(15.616 16.910) rotate(0.9187586633190588)"><path d="M -11.511 6.000 L -11.413 3.361 Q -11.315 0.740 -8.780 0.069 L -6.909 -0.427 Q -4.375 -1.098 -3.977 -3.690 L -3.544 -6.511 L 3.641 -6.358 L 4.396 -2.943 Q 4.961 -0.383 7.532 0.131 L 9.037 0.431 Q 11.608 0.945 11.448 3.562 L 11.266 6.511 L -11.511 6.000 Z" fill="#d4d4d4" stroke="none" stroke-width="0"/></g><g transform="translate(15.522 12.241) rotate(0.9187586633190588)"><path d="M -4.950 -1.528 L 5.193 -1.528 L 5.922 1.645 L -5.436 0.947 L -4.950 -1.528 Z" fill="#9d9595" stroke="none" stroke-width="0"/></g><g transform="translate(15.472 33.578) rotate(0.9187586633190588)"><path d="M -11.467 -12.687 L 11.467 -12.687 L 11.467 11.420 Q 11.467 12.687 10.199 12.687 L -10.199 12.687 Q -11.467 12.687 -11.467 11.420 L -11.467 -12.687 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(15.663 32.395) rotate(0.9187586633190588)"><path d="M -12.327 -4.912 L 12.327 -4.912 L 12.327 4.912 L -12.327 4.912 L -12.327 -4.912 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(8.883 32.059) rotate(0.9187586633190588)"><path d="M -1.030 -3.400 L 0.910 -3.431 L 1.030 3.431 L -1.000 3.400 L -1.030 -3.400 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(13.737 32.126) rotate(0.9187586633190588)"><path d="M -2.791 3.446 L -3.000 -3.509 L -1.119 -3.509 L 0.821 0.109 L 0.761 -3.540 L 2.798 -3.534 L 3.000 3.480 L 0.940 3.478 L -1.060 0.140 L -0.911 3.540 L -2.791 3.446 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(26.554 32.567) rotate(0.9187586633190588)"><path d="M -1.977 -4.989 L 1.977 -4.897 L 1.932 4.989 L -1.932 4.850 L -1.977 -4.989 Z" fill="#bdb7b7" stroke="none" stroke-width="0"/></g><g transform="translate(15.633 6.439) rotate(0.9187586633190588)"><path d="M -10.419 -4.144 L 10.606 -4.133 L 10.742 4.079 L -10.606 4.133 L -10.419 -4.144 Z" fill="#d4d4d4" stroke="none" stroke-width="0"/></g><g transform="translate(15.639 6.416) rotate(0.9187586633190588)"><path d="M -10.484 4.327 L -10.446 -4.019 L 10.560 -4.137 L 10.684 -4.058 L -7.331 -2.781 Q -8.515 -2.697 -8.551 -1.510 L -8.721 4.073 L -10.484 4.327 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(20.844 6.483) rotate(0.9187586633190588)"><path d="M -5.636 4.196 L 2.582 3.096 Q 3.628 2.956 3.692 1.903 L 4.038 -3.814 L 5.499 -4.196 L 5.636 4.053 L -5.636 4.196 Z" fill="#9d9595" stroke="none" stroke-width="0"/></g><g transform="translate(15.666 25.233) rotate(0.9187586633190588)"><path d="M -13.089 -6.323 Q -13.072 -8.723 -10.753 -9.342 L -8.009 -10.074 Q -6.052 -10.596 -5.609 -12.572 L -5.166 -14.548 L -10.782 -14.548 L -10.707 -22.786 L 10.342 -22.864 L 10.416 -14.743 L 5.024 -14.743 L 5.340 -12.532 Q 5.657 -10.321 7.843 -9.864 L 11.422 -9.116 Q 13.301 -8.723 13.298 -6.803 L 13.248 20.578 Q 13.244 22.786 11.036 22.786 L -11.225 22.786 Q -13.301 22.786 -13.286 20.710 L -13.089 -6.323 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(20.776 32.253) rotate(0.9187586633190588)"><path d="M -3.023 -3.438 L -2.909 3.535 L -0.887 3.451 L -0.917 1.549 L 0.725 3.483 L 2.844 3.451 L 0.157 -0.167 L 3.023 -3.379 L 0.814 -3.410 L -1.007 -1.570 L -0.917 -3.535 L -3.023 -3.438 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(15.530 10.656) rotate(0.9187586633190588)"><path d="M -5.031 0.039 L 5.332 -0.169" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(6.643 31.419) rotate(0.9187586633190588)"><path d="M -1.072 -14.966 L 1.030 -15.213 L 1.072 15.213 L -1.072 14.985 L -1.072 -14.966 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g></svg>`;
     const icoPencil = '<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxOSIgaGVpZ2h0PSIzMSIgdmlld0JveD0iMCAwIDE5IDMxIj4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC42NjIgMTUuMzM5KSI+PHBhdGggZD0iTSAtNy4yNjMgMy4wMjAgTCAwLjc5NSAtMTQuMTA1IEwgMy44NzAgLTE1LjA1OSBMIDYuOTQ1IC0xMy4yNTcgTCA4LjE2NSAtOS44MTEgTCAwLjE1OSA3LjIwOCBMIC01Ljk3MiAxMy4wNjYgUSAtOC4xNjUgMTUuMTYxIC03Ljk0MCAxMi4xMzYgTCAtNy4yNjMgMy4wMjAgWiIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMDAwMDAwIiBzdHJva2Utd2lkdGg9IjEiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg2Ljg2MCAyMS41MjApIj48cGF0aCBkPSJNIC0zLjgyNCAzLjc1MSBMIC0xLjE3NyA1LjczNiBMIDMuODk4IDAuODA5IEwgNC4yNjYgLTIuMzUzIEwgMC4wNzQgLTUuNzM2IEwgLTMuMzA5IC0zLjA4OSBMIC0zLjgyNCAzLjc1MSBaIiBmaWxsPSIjZmZlZGM3IiBzdHJva2U9Im5vbmUiLz48L2c+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNC4xOTAgMjcuMTQxKSByb3RhdGUoLTguOTQyMDQ0NTA2MjY4NzQyKSI+PHBhdGggZD0iTSAwLjI0MyAxLjIyMCBMIC0wLjY2MyAxLjY5NSBRIC0xLjU3MCAyLjE2OSAtMS40MzcgMS4xNTUgTCAtMS4zMDEgMC4xMTkgTCAtMC44MzMgLTIuMTY5IEwgMC4xMDIgLTEuOTQxIFEgMS4wMjcgLTEuNzE2IDEuMjk5IC0wLjgwMiBMIDEuNTcwIDAuMTExIEwgMC4yNDMgMS4yMjAgWiIgZmlsbD0iIzRlMzIzMiIgc3Ryb2tlPSJub25lIi8+PC9nPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDcuODY4IDIyLjQ4MCkiPjxwYXRoIGQ9Ik0gLTIuNjM3IDMuNDIzIEwgMi45MzEgLTQuODAxIEwgMi44OTggLTAuMTgyIEwgLTIuMTA3IDQuNjk1IEwgLTIuNjM3IDMuNDIzIFoiIGZpbGw9IiNjNGI2OTciIHN0cm9rZT0ibm9uZSIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg5LjExNSA5LjUwOSkiPjxwYXRoIGQ9Ik0gLTUuNDk2IDguODM5IEwgLTQuNjgzIDguODMzIFEgLTMuODcwIDguODI4IC0zLjI1OSA4LjI5MyBMIC0yLjU5OCA3LjcxNCBMIDUuNDQ3IC05LjA3OSBMIDIuNjgyIC04LjExNiBMIC01LjQ5NiA4LjgzOSBaIiBmaWxsPSIjZjdmNWJiIiBzdHJva2U9Im5vbmUiLz48L2c+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTIuMTI5IDEwLjIzMykgcm90YXRlKDIuODYyODU5NzgyNjk0MDgzNikiPjxwYXRoIGQ9Ik0gLTUuMjM3IDcuMjg5IEwgMS44MDggLTkuOTk3IEwgNS4wMjcgLTguMjQ3IEwgLTEuNjk3IDkuMDc2IEwgLTIuMzAwIDkuNTYyIFEgLTIuODIwIDkuOTgxIC0zLjQ4NiA5LjkzNSBMIC0zLjQ4NiA5LjkzNSBRIC00LjE1MiA5Ljg4OSAtNC41NzUgOS4zNzIgTCAtNC42NTkgOS4yNzAgUSAtNS4xMTMgOC43MTYgLTUuMTc1IDguMDAyIEwgLTUuMjM3IDcuMjg5IFoiIGZpbGw9IiM1MjM4MzgiIHN0cm9rZT0ibm9uZSIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxNC4zMjggMTIuMzcyKSI+PHBhdGggZD0iTSAtNC4zNjcgNi45NDQgTCAtNC4yOTUgOC4zMTkgUSAtNC4yNjEgOC45NTkgLTMuOTQzIDkuNTE2IEwgLTMuNjI1IDEwLjA3MiBMIDQuMjc0IC02Ljc4NyBMIDMuMTYxIC0xMC4wNzUgTCAtNC4zNjcgNi45NDQgWiIgZmlsbD0iI2FmYWIzYyIgc3Ryb2tlPSJub25lIi8+PC9nPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDguNjg2IDE1LjAyMikiPjxwYXRoIGQ9Ik0gLTUuNjY4IDE0LjUzMiBMIC0zLjg4OSAyLjYyOCBMIDQuMTg0IC0xNC4wMDIgTCA1LjY2OCAtMTQuNTMyIEwgLTIuMzQ5IDMuMTAyIEwgLTUuNjY4IDE0LjUzMiBaIiBmaWxsPSIjZmZmZmZmIiBzdHJva2U9Im5vbmUiLz48L2c+Cjwvc3ZnPg==" width="11" height="18" style="display:inline-block;vertical-align:middle;flex-shrink:0">';
+    const icoOil = '<img src="' + ED_OIL_ICON + '" width="17" height="18" style="display:inline-block;vertical-align:middle;flex-shrink:0">';   // v43.12
+    const icoRefill = '<span class="op-oil-refill" style="display:inline-block;vertical-align:middle"><span class="cx-oil-gauge" style="--oil-lv:65%;--oil-col:#c0392b;width:11px;height:15px"></span></span>';   // v43.12
     const icoWatercolor = '<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNyIgaGVpZ2h0PSIyOSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="16" height="17" style="display:inline-block;vertical-align:middle;flex-shrink:0">';
     const icoBucket = '<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI1MCIgaGVpZ2h0PSI0NyIgdmlld0JveD0iMCAwIDUwIDQ3Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFESUFBQUF2Q0FZQUFBQ2hkNW4wQUFBTS9FbEVRVlI0QWN4WkIxaFVWeFkrYjNxakRDQlZGRUhCUlVWRkpWald0V3hpaVlpb0cxd05saVRZZFkwcmlXV3RFWldJV1d6QmFHU2pKaG9WRUZFcGxxaG9SRVFFQlVWNkhjb012Y3dNVS9mY1FSQU1xeURNOSsxODUzL3YzWHZQUGVmODcvWTNOUGovK3ZYRmNHWWpkdmNSR0NZYnNkbHlTd05EMVNRYlc5a29zMTdGRmx4ZW5vbUJ3WDRzLzRQb2s4aGs5TFo0Y08vZVYwWVpHSi9BWjJkRVc3SEJ4RXpFVG5NTzU3NGhrMWx2eHVGa1RIVVljRzY3cDllV3cwdVhEMHNMREdLWEJKK2czd3dJNUNRRUhiRzV1bm1yM2JnQlRodUdBdjBZMW1zbnRIYXBua3RzWTlCb3NYTmRSNTZZNGpKc3h1alI3bDl3bWN6N1FwN2dtTDJ4U2FJSmg5Tmd3dVhtZitRNE1HeUxoK2UyNE9XcnhqNExEQktJZnp6Rmp0cTVtN1Y5OGhUdzRBckFwa3dDa0o0Qm9GTHBJaHZSeng3T3J2NEhOQm53LzRZWjR4R3RvZzhpZ3l6Wm5KM0ZSNDdSTDZ6M1kreWY3d05CdmUxQktCQUlQVnhITE51M2NOSElSM3UrNVZlYytJa1JzM1U3NHh2M2NlQWxWME9mMk5zQSs3NERhc1U2b05iNkFlVy8velY4MXdEMXcwbUFyQnpnc1ZndzFXV29BUU5nV2lzTGZOQUhFYnZlWEY2dFJVWTJWQWQ4QjFzLzlkRk12eGxWTWdyb01Kek9nTG5GNWVCd05neW85WnVBOGxrSzFKWmRRQjA3Q1ZSVUxGQnBMd0RxR3pDc04wU3BCTGdYRHhRU0pTMjBaTVpNSnAvQlhOVldTeDlFS3FxYTVIbktnOEd3UERNdC84NUlGOG4wRGV1dEg4aGw5VkYzN3dBVmZnWGc4Uk1BTVhhYnRwRjA1cm1wU2RkS1E3UVV1RmhhWWFPQWQwczFmUkJKeUpOSks2NkJDaFRHUm5ZVHAwNjFXTE5tRGF6ZjlpK0RGQmFqVVF6YUZ0L3ZmYWMyN3dSZmo1bGNHNzVnUzRzUmZSQWhvVjQ5RGNyaUNlV1ZjRFR3Z0NZckt3czJidHdJUHF0WFNXY3lWWlV0enJ0ejk3bHhENlFhdFRQYUdJZ0F2UkJCdzlkaVFXV3dEbGl3V2E2aHpaLytzUlR6NE1DQkE3M00vanBSdVFoa05TVGRMV1RuZ29mVG43UTRPeTRoZHZSRkpGc0RVQlFIYXRpQVpGeXk4M2tMUEdkVkU0ZFhvNklza3h3ZDFBR2dVSk4wZCtCSTBSZzhKbXN0c2FFdklpQUhDRDhMeW5MaTVDUndJQzg2VmhqZzcxOUwwcEhSVWFZQkFxWWlGTWNSU2I4ditHWW1ZRUtuaytxSDlFWUVyVis5RENxZEYzeUdFQ1VkL0hmc01MaCsvVHJZMjl2RHhZZ0k3bnk2UXAyRXJVYkt1NHFVUGxZZ1p6TEF3ZHFLWTh6bEQ5WW5rY1E2WEpOVEFUc1pSamtRaCtNcEZaTzJ3TXRMVVZSVUJKTW5UNGFqd2NIME9RSjZmVFdaSGxDbks1SmlhNmxUTitKeWdhWlVtT3VUQ0NoQkczNEpsUFU2ajNqeEFnYXNrNnBaN3NOZFpaZ0VYMTlmbUx2VWwrYkpwNnBJdXJNZ3JWRm1KTkNwQ3hwazZpcVZzbERQUkNEeVBLaDBRZXU4NG1VZE1LRzhzb0xyTVdWS0dTWWg4TUFCdnRHZng5SjlhUXJkK0NGNWI4Tk5ad2VJR2R5L1ZlV2x1QXdiSHBSNkpZTGVZck5Bd3hlMTZUcDhvT0J6SkpOeTQ1YjU5bTNiU2xFSHdpTWpqUjcyNzBzUEFzWC9YQzFmV3ByQno2T0h3bU03YTFKRmgyVGNlK1UwTmlvd2NWamZSQ2dOblU2dGVlTnRMMElpVEsyV2RuanZQclB3OFBBbUpwTUpvWkdSZ2gxOGhnb25DSXlyV1dwNUhJaDNzSVdRY2NNaHd2VlBVQ3cwMUJWb3RGcTRGdjlRL1h0T2RtRWxhSTlpNWsyOUVuRndjRWljTVdNRzc1bVJnSW5PV21VTTBNRUNXMmE5aW1KKzZ1MU5UMDFOQlNjbkovZzFOSlE1bjZWV3h4ano0WnFMSXdSUEdBVjNuZXhBYk5nOEhsUWFEYVNscENyM3hNUks3MWRYWFJkcDFMUFI2RGNJbkVySVZROFlQMzU4RG1KRVJFUUVNTTE2c1c2Q3VsMjNJYTFDWnJSQUZZTXhjOHFVS3FsVUNsT25Ub1hObXpaUkszZzBTTEl5ZXgxVmt3S2VKejFWN28yOUx2K2xwT2pYUnExbUhCWk9SeVFoZEtLWEZuRnpjMHUxdHJhMkR3a0pnWXpjRXBnMDNZc1J4R2ZxVm5hZFY3d1FJbGR3UVhRVm1zQWdvSVR6NTgyRFp5a3A0RDU2Tk0xdHpCaTRoUHN6YzBrVlpNY255bmYrZHF2cGZMbm9WNmxXOHdGV1hZaElSclNUbmlTaU0yeHVibjZheStVT1BuZnVIS1JtRkVGUmFSVk1tZTRKc2JKNllYbWJRYzlGN2NVNFZyYjNFc0M0NGNPb25PUmsyTHQzTCtZQ0xQM2lDNkFiR3FxV1BrN1FYS2lXaE1xMTJoRjRJaUVFbnVrVU9yajBOSkdObHBaVzgyN2Z2cTBqVVY3UlBLUHkrQUw0Y1Bvc0twaWhiYmRabk1VMWdLZTRPSks0aG5PNGNDazhYSk9YbjArUzRPM3R6ZUR5K1ptNENQbGd4blBFVzZVbmlTeGlzVmk3dzhKQ21YbkZFbWdoMGVMZGJjeGY0QkFMREJxd1ZjaFVldmFESWZCa29qdXdLQnBzaVk3VzNsTXFGTjd6NXRINjJkbUJTQ1NDMjNmdTFQQjRQQkYwOHRkalJJeU5qVGZnU2syenNPb05oU1dWN2R4WFYxZEN3b000a0NzVjB0VU9WcnFwdE5EVVdLZno0ZUJCd05CcWF3dUxpa0l2aG9WbHpmZnh5VnIvMVZkSjBiR3haOFJpOFNxZFVpY3VQVVVrMk5IUnFmK1JJMGVvM0NJeGZ2UjR2VU5YNFBIMDZ1VlFTSHAwUDB1bVZDNzdYU0p1L2lUeUtqaEpRd05Zc1RuRkdvMW1xVXdtY3hSTEpDTXJLeXRIWWpIWm5tZmd2VlBTSTBTTWpJd1hCZ2QvenlFdElhbXNhK2M0TXpNZG9pTkRteVRpOHMxWWNBNVV5cUlyejU5RFZIbzZITHA3VnhHWG15dlNzRm5uc2F3UlFhUzlBWkxUQ1hTYmlORFU5R3RuWjJlT3E2c3JkcW1LZGk1bHVEWmN2WHdCYURSR0RoYUVJaUJiS3AxUkl5b051NWVYdDdlMHNYRlhyVnpldTZpdWJqY3A2dzY2VFlUTlpHL2FzOGVmVmxSYUNmSW1uQ1RiUkZOWFh3ZXB5WTgxTmRXU2pXMnlYN3hRS2VaaW1yU1FQOTU3UkxwTHhNZlplYURoaEFrVFFGVFdicjBEalZZRHVkbVpJSk5KVlUxTlRWZDZKTnEzR09rc0ViSlhJcXZxZUxTMWFPaHcxOU1mZk9EK2pNdmxoZUMyZ2hManVHaVF5ckhvdFRRMk5FTGl3M3ZBNC9Gcmg0OXdYNDRsZGdpOXlkdUlrS0JqNkhUNlBUTXo4MXloMENSdWxKdmJMUjhmbjU4K25qN054M253NENFNE5oaCtmbjc0Y2JEZGtVTVhyTHhKaGkyU0FRYUdSaVl5V1dPUTBNUTBpOEZnYUN5dGJOUjk3QndhblFjTlMrN1R6OEVYbFp1M3RQalFIWG1UU0grS29zSnhpeUd4dGJXOTdPazFaK3lGaStIamZvdUw3MzAvNFJucnlQR3pqQ1VyTnNMRWFmTkFqWHZBMmJPOWRMNXI2blZmZTNUUExSZVpWQVo4Z1FFc1c3MkJmdmo0V2ZhRnlEdU1pTmlIMU01OWgyaWozTWZ5aklUR3d5aUFZTE5lRmxYT0xzUFNzTjRNeEh0TEN4RkhPenY3Vzdpb1pYaDRlTXlLanIxcEZuTXIzdmlmbTNZTERNM3RvYnhLQ2lYaWFxaHJrSUVhdDlMRTI4djBOT2pmdi9ta1ZsM2JNbk9Ta21aSXBZMUlWZ1hhVi9va2w4MW1nNzJESXl4ZjdRZTc5aDJHSDg5RTBJT0N6OUF0TFd3R21WdFlYVFFTQ3YySTN2dUFFRmxnTEJTR3pmVDBuRlFzS3FQdDJYK1VVdElNZFlFM0tkcXRYYTMyNVhJWmxKV1Z3eWVmZk5LYTE5RkRXYWtJaklRbUhSVzE1bGxZV3NHbTdmdmc2KzBCSEJPVFhtUWE5bTh0N01JRElUSnZsdGVjdmdlRHZvTUNVUVdVU3RydDZ6bzB4Y0VOM3AzN2o5cXQ0RzhxOG5HanVPL2Z4NEcwd0p0bEhhVUYyQTFkaG85a0dSZ2FUK2lvL0YxNU5MNUE0SFRvNENFRG9raTZEN2wzQmprRjVYQW5JUjErZjV6Wm9icXRiUit3dEh4OXZ1NVE2VlVtVHMrZ1VDaGdvUE5Rd081dGlkbmtCZU90ODBKcmJHZ29pWXU3cTV0MmhqalpkcjdtSzAxWkV6bjd2MHE4eDAycFZJQllYQVljRGdlU0V1NlhGeFhtSjZBWkRhSkxRcGlmMnJCaFE0My9ubjFnWVdZRUU5MmRZY1RnZmpEQXpoS3N6WVZnS09BQ25VN1V1bVMzUTJVVi9vWFcyTmdBVlZWVlVGcGFBdm41dVZCUVVBQ1pMOUlVZ2Y1YlN1L2VqaTNFaWo4anVpd2t3dis4VEgrK2RlZU83YytHdVk0czJSTVFXQytSU0RRMmxrSndIbUFEYmtNZFlPUVFlNkRUaUNwMDY0ZnJDSlNYbDBGRTZDOXc1dVQzRFJoODJhWXZmWE1DOTI1OW1wR2VkaENQSktQUlFSU2l5OUlTM1VtbFV1SDVORG5wNXJZdFgyYzREZWhYeldRd3RFd21xMVlvTkNudGI5OVh6bWFUeGIzTDl2OVF3Y1RVRkdLdWhzT1R4QWRaR1B6eW11cktsU3FWa2hBSVFHVTE0cjJraFFpcFRNNllpL0JoRklKOHdxQ2pBMGM2azNXQnplR3dKWkwyaHlYVWVUL0JiMUpmYnR3RlFGRkRzWVhJREhVZEFONGtnRmxkazdaRTNxeXB4WXhabEZhekt1TFNKUXBuTjB4MlQyUXlHZFRWMVlQUXhCVG16RnRNRXhnYWplbWV4ZGUxMzBhRWFJMVl1V3ExeGhYUEdweHVkQzBsL2l0TFpxYUNnandnS3o2Tm9rQmNKbExqRm9XOExPS24yM2dYRVcxaFVRbUxlT2xyUTNvYmVlbzg2dkU4SWhJVlEyNXV0bTZtNHJBNWtJTW54dE1uRDlmZHZuRXR1YnFxa3V5S08yL3dMWnJ2SW5JNkxPejgwNCttelpEbTVlVkNYMnZUdDVocUxpTGJGN0c0SEFvTEMvRHRTeEdONnZpNFczWG5UaDh2OTF1N3BPU0hJOThtSmp5NGQ2YTJ0b2FNeFpUbVd0Mi92b3ZJZy9yYW1zOSt1eEVUOHVIRThmR085dGFhanllTnFQS2VOU2wzMmVJNUx6NWI0Sm5qdC9ieng4c1d6Y240Nmt2ZlIrUysydmZ2YWNzV3ppNWNzWGgyMldMdmFWa3JsOHdWL1hMcWg5UUhjYmQrcXFtdVdpbVRTdDB3N05XSUhwVjNFU0hPbnFqVjZqVUtoWndNVERwdUpWeXFLaVM3YzdNenR4WVY1RjVNZWZJb0pEY25Nem81OGVFWnZFY1c1T1ZzYldpbyt3YjFSdU1DU041Nlh6UXlEckVSY1JtaEYva3ZBQUFBLy85UmhLb1BBQUFBQmtsRVFWUURBQ00xQTlDTHU4M1NBQUFBQUVsRlRrU3VRbUNDIiB4PSIwIiB5PSIwIiB3aWR0aD0iNTAiIGhlaWdodD0iNDciLz4KPC9zdmc+" width="17" height="16" style="display:inline-block;vertical-align:middle;flex-shrink:0">';
     const icoEraser = '<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSIyMSIgaGVpZ2h0PSIyMCIgdmlld0JveD0iMCAwIDIxIDIwIj4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFCVUFBQUFVQ0FZQUFBQmlTM1l6QUFBRUZVbEVRVlI0QWJTU2YweVVkUnpIUDkvbkYyZUFRQndKaG9hRnpybXhydkZqSWJVd0NZMVowOHdMYTVXTmlVNjNhblBKeWorNldFd2JZTG1BbEJoSktjZWdXb1dMTUptaXN3NEZzZFdKRUwrRy9EZzhQZTdoemp1T2U1N24yK2Q1NEc0bVRQL1I3ejd2NzgvUDkvVjlQOS92dzhBREtQY0xxbkxDQXY3VVFhQi8xN2ErSGxpckZRUktZYjQ5Q202V1VGck1sNkF0ekZiazlEZmJkTC9YRjBTOGtMb3gzT3ZOangwZmYxUC9WM04ycU1rMEJ6NDF1MmZPUW1BZU1nMlJrWjJkMnlJKy85NlNVMXgxcWlObDdZWFJyS3phZjFOVG12czM1RjA4VmwwZHR0dHFYU1VFTjl6V21jOHBhVy9QNSt0KzJ5ZHMzblNpNGcvTDJBOFpxdzJQSC8vdUU2R3o0eWd4bXd2NXJWdGZYQ2ZMUWtGYVd1L1BPZzR5NFk1eUo1UlFDdXoyN1QrK3VtTEZ4NTBaejZUa1hteXJwZ1VmdkVVTWhrUW1SaC9KR1o1Y3poY1Y3aEI2dWhvV3ZQM0crZ1NmVEtxUTJZcGFpTkxpZGlpVG1RbHNlQ2o3NVVDL3A3S2liRTljVmVWSHNIaXhucWlaRklCZ0FZWVF3SU1aUVFpTEtDa3RXbXF4RkI0QmdDZFFjU2d0Z3REdzhKQU41ODZScnVUVXBKeXVLM1U2NDVZc29LQVFoQUVnbGlVTTVUZ09XSTRIeW9TRFFxTVl4MFRQQXAxQTlnTkFMNjQ5aXEwV0twVG5lYWJNNTVNT0YzMjZ3LzlyWTBsb2RGUUVTeFdLbHJTY21Rb2RFcUpENkRKMEdnWDJHMVlReFI1MEx1T1JNQ3BKVXV4TUlvQUtyWStMMVNkZEd6eXRmLy9kM0NVY3h6K003b2pxTHBDazlVa0lBaDhEV2RhQi9mb2xFSjFYaWFKTWc5MCtPWUo1eWFpbEtDMVVxS0htNkh0SlFFUUVSZkU0UzdCUXdoQVU2eUhNd2dGQzlFRFlKZUNibG1IYzFncWkySTJmTDlIMjltRzZOcnZVaVh0T29BNmd0RkNoTGxHOEh1RndkTE1UNGhDbmdCNFlMZ0ZZUGhFNElaSGgrV1VQRWVZUmNMdWN4R1pySmE3SmJnQkZocnE2RHVtZHZLK244ZEhLa2JRSEZRd1Y2bTVwK2VlTUludXA0K2Jmek9CQU16aWRJMERJSWxSTWlDUXhNUTY4dnh2MlA0SHQ3c09OTWhRZlBLa2MrT3lYY1J6a3hNZkhmNHV0eXNGbUp0VEI1YktLbHFpZVhwdGRsdjNFTDdueG5pNFF1OTFDRkVVaEhxK05jVGc2WWNvM1JtWEpUL04zMWpqckd5em5FeEpDVmlQaS9QRHdzQmRiQlJVTUZib2JQK0hZcGxmSzlXWnptNkkrdVNTSklEcXQ0UEdNd0sxYi9mZzRMdHJkUFVvem55L3U2N295L0ZOTnpjYjFmWDNlYTBpWlJzMEpGWXFQRFFkNUh0S0tTNXJhc3RlVjJxOTJqZUhKVTVUUVVhcElOK254MmpZd3Z2YVZIMys5eXNPVkwrMDBHaHRVZDNOZ2dRa1Zxdlg5ZnJoVVcwdWZGU2M5aDNKZlB6THhkUG8rMTFQSlJ2dktWWG4waTBNbnorcjF3c3ZwNlN2TEVUaXZPdzB5V3dXaDZ0aG9CSG52WG1tLzJieDVrY3ZsZm01d2NHUkxkSFRJOHFhbWpLeGR1ejQ4MWRqWTRWSHo3cVgvUWRWa2t3a1VkQ09qODh1U0JHZUhoc1QrTld2T1NDYVRDYTlFemJpMy9nTUFBUC8vREM3b1R3QUFBQVpKUkVGVUF3QlRnYWc0d2ZFMDZnQUFBQUJKUlU1RXJrSmdnZz09IiB4PSIwIiB5PSIwIiB3aWR0aD0iMjEiIGhlaWdodD0iMjAiLz4KPC9zdmc+" width="17" height="16" style="display:inline-block;vertical-align:middle;flex-shrink:0">';
@@ -36266,6 +36645,7 @@ const _edHelpContent = {
         <b>2.</b> ${I18n.t('ed_helpDrawP2', {
           ink: withIco('<b>' + I18n.t('op_inkTool') + '</b>', icoInk),
           pencil: withIco('<b>' + I18n.t('op_pencilTool') + '</b>', icoPencil),
+          oil: withIco('<b>' + I18n.t('op_oilTool') + '</b>', icoOil),
           watercolor: withIco('<b>' + I18n.t('op_watercolorTool') + '</b>', icoWatercolor),
           fill: withIco('<b>' + I18n.t('ed_fillTool') + '</b>', icoBucket),
           eraser: withIco('<b>' + I18n.t('ed_eraserWord') + '</b>', icoEraser),
@@ -36278,14 +36658,22 @@ const _edHelpContent = {
           fill2: withIco('<b>' + I18n.t('ed_fillTool') + '</b>', icoBucket),
           ink3: withIco('<b>' + I18n.t('op_inkTool') + '</b>', icoInk),
           watercolor2: withIco('<b>' + I18n.t('op_watercolorTool') + '</b>', icoWatercolor),
+          oil2: withIco('<b>' + I18n.t('op_oilTool') + '</b>', icoOil),
           dodge: withIco('<b>' + I18n.t('ed_dodgeWord') + '</b>', icoDodge),
         }) }
       </div>
-      <div>
+      <div style="margin-bottom:14px">
         <b>4.</b> ${I18n.t('ed_helpDrawP4', {
           smudge: withIco('<b>' + I18n.t('ed_smudgeWord') + '</b>', _edSmudgeIcon(18, true)),
           watercolor3: withIco('<b>' + I18n.t('op_watercolorTool') + '</b>', icoWatercolor),
+          oil3: withIco('<b>' + I18n.t('op_oilTool') + '</b>', icoOil),
           fill3: withIco('<b>' + I18n.t('ed_fillTool') + '</b>', icoBucket),
+        }) }
+      </div>
+      <div>
+        <b>5.</b> ${I18n.t('ed_helpDrawP5', {
+          oil5: withIco('<b>' + I18n.t('op_oilTool') + '</b>', icoOil),
+          refill: withIco('<b>' + I18n.t('op_oilRefill') + '</b>', icoRefill),
         }) }
       </div>
     `;
@@ -37457,9 +37845,9 @@ async function _edSaveProjectInner(_keepOverlay){
       _releaseTemp = await _edTempLoadPage(_pi);
       // v43.01: si tras cargarla alguna capa pesada sigue «descargada» (fallo de reconstrucción) la imagen de la hoja que se guardaría (la que
       // ve el lector y las miniaturas) saldría SIN ese dibujo: se reintenta una vez y, si sigue igual, no se guarda (nada se sobrescribe).
-      if (p.layers.some(l => l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && l._canvasUnloaded)) {
+      if (p.layers.some(l => l && ['fill','pencil','watercolor','oil','draw','stroke'].includes(l.type) && l._canvasUnloaded)) {
         try { await _edLoadPageCanvases(_pi); } catch (_) {}
-        if (p.layers.some(l => l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type) && l._canvasUnloaded)) {
+        if (p.layers.some(l => l && ['fill','pencil','watercolor','oil','draw','stroke'].includes(l.type) && l._canvasUnloaded)) {
           _cxgLog('save_page_unloaded', { page: _pi });
           try { _releaseTemp && _releaseTemp(); } catch (_) {}
           edOrientation = _savedOrient2; edCurrentPage = _savedPage2;
@@ -38045,7 +38433,7 @@ function edGroupSelected(){
   edMultiSel.forEach(i => {
     const _l = edLayers[i];
     // No asignar groupId a sub-capas vinculadas (fill/pencil/watercolor) — son parte del stroke
-    if(_l && _l.type !== 'fill' && _l.type !== 'pencil' && _l.type !== 'watercolor') _l.groupId = gid;
+    if(_l && _l.type !== 'fill' && _l.type !== 'pencil' && _l.type !== 'watercolor'&&_l.type!=='oil') _l.groupId = gid;
   });
   // ── Garantizar que los miembros del grupo son consecutivos en edLayers ──
   // Recoger TODOS los índices a mover: miembros con groupId + sus sub-capas vinculadas
@@ -38059,7 +38447,7 @@ function edGroupSelected(){
       const _uid = edLayers[mi]?._uid || edLayers[mi]?._fillLayerId;
       if (_uid) {
         edLayers.forEach((sl, si) => {
-          if ((sl.type === 'fill' || sl.type === 'pencil' || sl.type === 'watercolor') &&
+          if ((sl.type === 'fill' || sl.type === 'pencil' || sl.type === 'watercolor'||sl.type==='oil') &&
               sl._drawLayerId === _uid) _allIdxsSet.add(si);
         });
       }
@@ -38229,14 +38617,14 @@ function _edComputeAlignUnits(layers, selIdxs, mode, pw, ph){
   const seenGroups = new Set();
   (selIdxs||[]).forEach(i => {
     const la = layers[i];
-    if(!la || la.type==='draw' || la.type==='fill' || la.type==='pencil' || la.type==='watercolor') return;
+    if(!la || la.type==='draw' || la.type==='fill' || la.type==='pencil' || la.type==='watercolor'||la.type==='oil') return;
     if(la.groupId){
       if(seenGroups.has(la.groupId)) return;
       seenGroups.add(la.groupId);
       const idxs = [];
       for(let k=0; k<layers.length; k++){
         const m = layers[k];
-        if(m && m.groupId===la.groupId && m.type!=='draw' && m.type!=='fill' && m.type!=='pencil' && m.type!=='watercolor') idxs.push(k);
+        if(m && m.groupId===la.groupId && m.type!=='draw' && m.type!=='fill' && m.type!=='pencil' && m.type!=='watercolor'&&m.type!=='oil') idxs.push(k);
       }
       if(idxs.length) units.push({idxs});
     } else {
@@ -38335,7 +38723,7 @@ function _edMergeableTypes(){
   // Stroke, draw e image solo se pueden unir con su mismo tipo.
   // Ignorar sub-capas fill/pencil/watercolor al evaluar — no son objetos independientes.
   if(t0 === 'stroke' || t0 === 'draw' || t0 === 'image'){
-    const _mainLayers = layers.filter(l => l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor');
+    const _mainLayers = layers.filter(l => l.type !== 'fill' && l.type !== 'pencil' && l.type !== 'watercolor'&&l.type!=='oil');
     if(_mainLayers.length >= 2 && _mainLayers.every(l => l.type === t0)) return t0;
     return null;
   }
@@ -38366,7 +38754,7 @@ function _edMergeableTypes(){
    Las capas ocultas (👁) no se ven, así que no forman parte de la unión (antes se fundían y pasaban a verse).
    Fórmula = composición «over» estándar (Porter & Duff, 1984) en alfa premultiplicado.
    ══════════════════════════════════════════════════════════════════════════════════════════════════════════ */
-const _ED_HAND_SLOT = { fill: 0, watercolor: 1, pencil: 2, stroke: 3, draw: 3 };
+const _ED_HAND_SLOT = { fill: 0, watercolor: 1, oil: 2, pencil: 3, stroke: 4, draw: 4 };   // v43.12: el óleo es la 3.ª ranura (entre acuarela y lápiz)
 
 /* ══════════════════════════════════════════════════════════════════════════════════════════════════════════
    v42.39 — LA UNIÓN NO PIERDE DEFINICIÓN («He detectado que al unir múltiples dibujos a mano hay una pérdida de definición […]
@@ -38397,7 +38785,7 @@ function _edHandSources(mains){
     if(!la) continue;
     const uid = la._uid || la._fillLayerId;
     const parts = [];
-    if(uid) for(const t of ['fill', 'watercolor', 'pencil']){
+    if(uid) for(const t of ['fill', 'watercolor', 'oil', 'pencil']){
       const sl = edLayers.find(l => l.type === t && l._drawLayerId === uid);
       if(sl && sl._canvas) parts.push(sl);
     }
@@ -38458,7 +38846,7 @@ function _edHandSrcDensity(l){
 // posición de ≤ ½ px de bitmap (≤ 1/(2k) px de página: imperceptible) y una deriva de tamaño de ≤ 1 px de bitmap en todo el ancho.
 // Todo lo demás (otra densidad, giro) se interpola, como siempre.
 function _edHandSmooth(s, kx, ky){
-  if(s.t !== 3 || !(kx > 1 || ky > 1)) return true;
+  if(s.t !== 4 || !(kx > 1 || ky > 1)) return true;
   const l = s.l;
   if((l.rotation || 0) + _edLayerPathRotDeg(l)) return true;
   const d = _edHandSrcDensity(l);
@@ -38494,9 +38882,9 @@ function _edHandFixGrid(src, cvs, ctxs, wts, kx, ky, X0, Y0){
   const scr = document.createElement('canvas'); scr.width = RW; scr.height = BH;
   const sx = scr.getContext('2d', { willReadFrequently: true });
   const EPS = 0.5 / 255;                                       // por debajo de esto, lo de arriba lo tapa por completo
-  const Va = new Float32Array(4), Vr = new Float32Array(4), Vg = new Float32Array(4), Vb = new Float32Array(4);
+  const Va = new Float32Array(5), Vr = new Float32Array(5), Vg = new Float32Array(5), Vb = new Float32Array(5);
   const D = new Array(M);
-  const wIdx = [-1, -1, -1, -1]; wts.forEach((t, i) => { wIdx[t] = i; });
+  const wIdx = [-1, -1, -1, -1, -1]; wts.forEach((t, i) => { wIdx[t] = i; });
   for(let by = ry0; by < ry1; by += BH){
     const bh = Math.min(BH, ry1 - by);
     let any = false;
@@ -38535,7 +38923,7 @@ function _edHandFixGrid(src, cvs, ctxs, wts, kx, ky, X0, Y0){
       }
       // Capas resultantes, de arriba abajo: contribución visible / transparencia acumulada de lo que queda encima
       let U = 1;
-      for(let t = 3; t >= 0; t--){
+      for(let t = 4; t >= 0; t--){
         const q = wIdx[t] >= 0 ? ND[wIdx[t]] : null;
         let a, r, g, b;
         if(U > EPS){ a = Va[t] / U; r = Vr[t] / U; g = Vg[t] / U; b = Vb[t] / U; }
@@ -38579,11 +38967,11 @@ function _edHandMergeSlots(mains){
   const X0 = Math.max(0, Math.floor(bx0)), Y0 = Math.max(0, Math.floor(by0));
   const X1 = Math.min(W, Math.ceil(bx1)),  Y1 = Math.min(H, Math.ceil(by1));
   if(!(X1 > X0 && Y1 > Y0)){                                  // nada que pintar (todo oculto o vacío)
-    return { fill: mk(1, 1), watercolor: mk(1, 1), pencil: mk(1, 1), stroke: mk(1, 1), X0: 0, Y0: 0, FW: 1, FH: 1, src: [], sx: 1, sy: 1, hi: false, inkBox: null };
+    return { fill: mk(1, 1), watercolor: mk(1, 1), oil: mk(1, 1), pencil: mk(1, 1), stroke: mk(1, 1), X0: 0, Y0: 0, FW: 1, FH: 1, src: [], sx: 1, sy: 1, hi: false, inkBox: null };
   }
   const FW = X1 - X0, FH = Y1 - Y0;
   // 2) cada tipo con sus capas de origen, en su orden Z real
-  const cvs = [0, 1, 2, 3].map(() => mk(FW, FH));
+  const cvs = [0, 1, 2, 3, 4].map(() => mk(FW, FH));
   const ctxs = cvs.map(c => c.getContext('2d', { willReadFrequently: true }));
   for(const s of src){
     if(!s.box) continue;
@@ -38591,12 +38979,12 @@ function _edHandMergeSlots(mains){
     cx.save(); cx.translate(-X0, -Y0); cx.globalAlpha = s.op; _edDrawSharp(s.l, cx); cx.restore();
   }
   // 3) lo que en el apilado original tapaba a otra capa que en la unión queda encima
-  try { _edHandFixGrid(src, cvs, ctxs, [0, 1, 2, 3], 1, 1, X0, Y0); }
+  try { _edHandFixGrid(src, cvs, ctxs, [0, 1, 2, 3, 4], 1, 1, X0, Y0); }
   catch(e){ console.warn('[Unir] no se pudo conservar el orden de solape entre los dibujos:', e); }
   // 4) densidad nativa más alta de las tintas de origen (por eje)
   let sx = 1, sy = 1;
   for(const s of src){
-    if(!s.box || s.t !== 3) continue;
+    if(!s.box || s.t !== 4) continue;
     const d = _edHandSrcDensity(s.l);
     if(d.x > sx) sx = d.x; if(d.y > sy) sy = d.y;
   }
@@ -38607,7 +38995,7 @@ function _edHandMergeSlots(mains){
   if(hi){
     const pw = edPageW(), ph = edPageH(), mx = edMarginX(), my = edMarginY();
     for(const s of src){
-      if(!s.box || s.t !== 3) continue;
+      if(!s.box || s.t !== 4) continue;
       const l = s.l;
       if(l.type === 'draw' || l._isWorkspaceCanvas) continue;           // lienzos de trabajo (1×): ya los recoge la composición
       const cv = l._canvas, bb = StrokeLayer._boundingBox(cv);
@@ -38623,14 +39011,14 @@ function _edHandMergeSlots(mains){
       }
     }
   }
-  return { fill: cvs[0], watercolor: cvs[1], pencil: cvs[2], stroke: cvs[3], X0, Y0, FW, FH, src, sx, sy, hi, inkBox };
+  return { fill: cvs[0], watercolor: cvs[1], oil: cvs[2], pencil: cvs[3], stroke: cvs[4], X0, Y0, FW, FH, src, sx, sy, hi, inkBox };
 }
 
 // v42.39 — Capa de TINTA de la unión a la densidad nativa de las tintas de origen. Se compone ya recortada a la caja común
 // (ux0, uy0, uw×uh en px enteros de página): mismo recuadro que los otros tres tipos, que siguen a 1 px = 1 px de página.
 // Devuelve el lienzo (de tamaño ≈ uw·sx × uh·sy) o null si no hay nada que ganar. Ver el bloque «LA UNIÓN NO PIERDE DEFINICIÓN».
 function _edHandInkHiRes(hm, ux0, uy0, uw, uh){
-  const ink = hm.src.filter(s => s.box && s.t === 3);
+  const ink = hm.src.filter(s => s.box && s.t === 4);
   if(!ink.length || !hm.hi) return null;
   let sx = Math.max(1, hm.sx), sy = Math.max(1, hm.sy), capped = false;
   // tope de memoria: ≤ ED_HAND_MAX_PX px y ≤ ED_HAND_MAX_DIM por lado
@@ -38649,7 +39037,7 @@ function _edHandInkHiRes(hm, ux0, uy0, uw, uh){
     cx.globalAlpha = s.op; _edDrawSharp(s.l, cx); cx.restore();
   }
   // la misma corrección de solapes que en la composición a 1×, ahora sobre la rejilla de la tinta (solo se escribe la tinta)
-  try { _edHandFixGrid(hm.src, [null, null, null, cv], [null, null, null, cx], [3], kx, ky, ux0, uy0); }
+  try { _edHandFixGrid(hm.src, [null, null, null, null, cv], [null, null, null, null, cx], [4], kx, ky, ux0, uy0); }
   catch(e){ console.warn('[Unir] no se pudo conservar el orden de solape en la tinta de alta resolución:', e); }
   return cv;
 }
@@ -39074,7 +39462,7 @@ function edMergeSelected(){
     // desenfoque es un atributo de las capas resultantes (todas, también las vinculadas). Si no eran iguales, se avisa.
     const _dfU = _edDf(layers[0]);
     const _dfMixed = layers.some(l => _edDf(l) !== _dfU);
-    if(_dfU){ newLayer.defocus = _dfU; for(const _k of ['_newFill','_newPencil','_newWatercolor']) if(newLayer[_k]) newLayer[_k].defocus = _dfU; }
+    if(_dfU){ newLayer.defocus = _dfU; for(const _k of ['_newFill','_newPencil','_newWatercolor','_newOil']) if(newLayer[_k]) newLayer[_k].defocus = _dfU; }
     // Insertar en la posición de la capa más alta seleccionada
     // para respetar el orden Z respecto a capas intermedias no seleccionadas.
     let insertAt = idxs[idxs.length - 1];
@@ -39091,10 +39479,12 @@ function edMergeSelected(){
     const _nf  = newLayer._newFill;       delete newLayer._newFill;
     const _np  = newLayer._newPencil;     delete newLayer._newPencil;
     const _nwc = newLayer._newWatercolor; delete newLayer._newWatercolor;
-    if (_nf || _np || _nwc) {
+    const _nol = newLayer._newOil;        delete newLayer._newOil;
+    if (_nf || _np || _nwc || _nol) {
       const _subs = [];
       if (_nf)  _subs.push(_nf);
       if (_nwc) _subs.push(_nwc);
+      if (_nol) _subs.push(_nol);
       if (_np)  _subs.push(_np);
       edLayers.splice(insertAt, 0, ..._subs, newLayer);
       edSelectedIdx = insertAt + _subs.length;
@@ -39138,9 +39528,9 @@ function edMergeSelected(){
     // v42.39 — sin pérdida de definición: los lienzos cubren solo la caja de los dibujos (a 1 px = 1 px de página) y, si alguna tinta de
     // origen es más densa, la capa de tinta se vuelve a componer a esa densidad (_edHandInkHiRes). Ver «LA UNIÓN NO PIERDE DEFINICIÓN».
     const _hm = _edHandMergeSlots(layers);
-    const fillCanvas = _hm.fill, wcCanvas = _hm.watercolor, pencilCanvas = _hm.pencil, strokeCanvas = _hm.stroke;
+    const fillCanvas = _hm.fill, wcCanvas = _hm.watercolor, oilCanvas = _hm.oil, pencilCanvas = _hm.pencil, strokeCanvas = _hm.stroke;
     const _HX0 = _hm.X0, _HY0 = _hm.Y0;                // origen (px de página) de los lienzos de trabajo
-    const _releaseHand = () => { for(const c of [fillCanvas, wcCanvas, pencilCanvas, strokeCanvas]){ c.width = 0; c.height = 0; } };
+    const _releaseHand = () => { for(const c of [fillCanvas, wcCanvas, oilCanvas, pencilCanvas, strokeCanvas]){ c.width = 0; c.height = 0; } };
 
     // Bbox unión de las 4 capas combinadas — mismo criterio que
     // _edFreezeDrawLayer: las 4 capas resultantes comparten una única
@@ -39148,9 +39538,10 @@ function edMergeSelected(){
     // (moverán/rotarán juntas como un solo objeto).
     const _bbFill   = StrokeLayer._boundingBox(fillCanvas);
     const _bbWc     = StrokeLayer._boundingBox(wcCanvas);
+    const _bbOil    = StrokeLayer._boundingBox(oilCanvas);
     const _bbPencil = StrokeLayer._boundingBox(pencilCanvas);
     const _bbStroke = StrokeLayer._boundingBox(strokeCanvas);
-    const _bbs = [_bbFill, _bbWc, _bbPencil, _bbStroke].filter(Boolean);
+    const _bbs = [_bbFill, _bbWc, _bbOil, _bbPencil, _bbStroke].filter(Boolean);
     if(_bbs.length === 0 && !_hm.inkBox){
       // Defensivo: ningún tipo tenía contenido real (no debería ocurrir si
       // _edMergeableTypes ya exigió objetos válidos; v42.16: o todo estaba oculto)
@@ -39165,7 +39556,7 @@ function edMergeSelected(){
     for(const la of layers){
       const _uid = la._uid || la._fillLayerId;
       if(!_uid) continue;
-      for(const _subType of ['fill','pencil','watercolor']){
+      for(const _subType of ['fill','pencil','watercolor','oil']){
         const _sIdx = edLayers.findIndex(l => l.type===_subType && l._drawLayerId===_uid);
         if(_sIdx >= 0){
           edLayers.splice(_sIdx, 1);
@@ -39216,6 +39607,7 @@ function edMergeSelected(){
     };
     const newFill   = _cropToUnion(fillCanvas,   _bbFill,   FillLayer,       'fl_');
     const newWc     = _cropToUnion(wcCanvas,     _bbWc,     WatercolorLayer, 'wc_');
+    const newOil    = _cropToUnion(oilCanvas,    _bbOil,    OilLayer,        'oil_');
     const newPencil = _cropToUnion(pencilCanvas, _bbPencil, PencilLayer,     'pencil_');
 
     // Capa de tinta recortada al MISMO bbox unión (no a su propio bbox
@@ -39241,12 +39633,14 @@ function edMergeSelected(){
     newSL._uid = _newUid;
     if(newFill)   newSL._fillLayerId       = _newUid;
     if(newWc)     newSL._watercolorLayerId = _newUid;
+    if(newOil)    newSL._oilLayerId        = _newUid;
     if(newPencil) newSL._pencilLayerId     = _newUid;
     // _finishMerge reconoce _newFill/_newPencil/_newWatercolor (mismo
     // contrato que usa _edApplyCrop→_finish) e inserta las sub-capas junto a
     // la capa principal en el orden correcto.
     if(newFill)   newSL._newFill       = newFill;
     if(newWc)     newSL._newWatercolor = newWc;
+    if(newOil)    newSL._newOil        = newOil;
     if(newPencil) newSL._newPencil     = newPencil;
 
     _finishMerge(newSL);
@@ -39564,8 +39958,8 @@ function _edSerLayerCore(l, skipCompress){
     return _bobj;
   }
   if(l.type==='group') return null; // obsoleto
-  // PencilLayer y WatercolorLayer: misma serialización que FillLayer
-  if(l.type==='pencil' || l.type==='watercolor'){
+  // PencilLayer, WatercolorLayer y OilLayer: misma serialización que FillLayer
+  if(l.type==='pencil' || l.type==='watercolor' || l.type==='oil'){
     const _po={type:l.type, dataUrl:l.toDataUrlFull(), _isFull:true,
       x:l.x, y:l.y, width:l.width, height:l.height, rotation:l.rotation||0};
     if(l._drawLayerId) _po._drawLayerId=l._drawLayerId;
@@ -39577,7 +39971,7 @@ function _edSerLayerCore(l, skipCompress){
   if(l.type==='draw'){const _o={type:'draw', dataUrl:l.toDataUrl()}; if(l.groupId)_o.groupId=l.groupId; if(l.locked)_o.locked=true; if(l.hidden)_o.hidden=true; if(l._uid)_o._uid=l._uid; if(l._fillLayerId)_o._fillLayerId=l._fillLayerId; if(l.name)_o.name=l.name; if(l.opacity!==undefined)_o.opacity=l.opacity; if(l._motionPath&&l._motionPath.length>=2)_o._motionPath=_edCopyMotionPathPts(l._motionPath); if(l._motionPathClosed)_o._motionPathClosed=true; if(l._motionSpeed!=null)_o._motionSpeed=l._motionSpeed; if(l._motionPathEnd)_o._motionPathEnd=l._motionPathEnd; if(l._motionPathAccel)_o._motionPathAccel=l._motionPathAccel; if(l._motionPathDelay)_o._motionPathDelay=l._motionPathDelay; if(l._motionAnimOnce)_o._motionAnimOnce=true; if(l._motionPathOrient)_o._motionPathOrient=true; if(l._motionCycles!=null)_o._motionCycles=l._motionCycles; if(l._motionCyclesDur)_o._motionCyclesDur=l._motionCyclesDur; return _o;}
   if(l.type==='stroke'){const _o={type:'stroke', dataUrl:l.toDataUrl(),
     x:l.x, y:l.y, width:l.width, height:l.height, rotation:l.rotation||0, opacity:l.opacity,
-    color:l.color||'#000000', lineWidth:l.lineWidth??3}; if(l.groupId)_o.groupId=l.groupId; if(l.locked)_o.locked=true; if(l.hidden)_o.hidden=true; if(l._uid)_o._uid=l._uid; if(l._fillLayerId)_o._fillLayerId=l._fillLayerId; if(l._pencilLayerId)_o._pencilLayerId=l._pencilLayerId; if(l._watercolorLayerId)_o._watercolorLayerId=l._watercolorLayerId; if(l.name)_o.name=l.name; if(l._motionPath&&l._motionPath.length>=2)_o._motionPath=_edCopyMotionPathPts(l._motionPath); if(l._motionPathClosed)_o._motionPathClosed=true; if(l._motionSpeed!=null)_o._motionSpeed=l._motionSpeed; if(l._motionPathEnd)_o._motionPathEnd=l._motionPathEnd; if(l._motionPathAccel)_o._motionPathAccel=l._motionPathAccel; if(l._motionPathDelay)_o._motionPathDelay=l._motionPathDelay; if(l._motionAnimOnce)_o._motionAnimOnce=true; if(l._motionPathOrient)_o._motionPathOrient=true; if(l._motionCycles!=null)_o._motionCycles=l._motionCycles; if(l._motionCyclesDur)_o._motionCyclesDur=l._motionCyclesDur; return _o;}
+    color:l.color||'#000000', lineWidth:l.lineWidth??3}; if(l.groupId)_o.groupId=l.groupId; if(l.locked)_o.locked=true; if(l.hidden)_o.hidden=true; if(l._uid)_o._uid=l._uid; if(l._fillLayerId)_o._fillLayerId=l._fillLayerId; if(l._pencilLayerId)_o._pencilLayerId=l._pencilLayerId; if(l._watercolorLayerId)_o._watercolorLayerId=l._watercolorLayerId; if(l._oilLayerId)_o._oilLayerId=l._oilLayerId; if(l.name)_o.name=l.name; if(l._motionPath&&l._motionPath.length>=2)_o._motionPath=_edCopyMotionPathPts(l._motionPath); if(l._motionPathClosed)_o._motionPathClosed=true; if(l._motionSpeed!=null)_o._motionSpeed=l._motionSpeed; if(l._motionPathEnd)_o._motionPathEnd=l._motionPathEnd; if(l._motionPathAccel)_o._motionPathAccel=l._motionPathAccel; if(l._motionPathDelay)_o._motionPathDelay=l._motionPathDelay; if(l._motionAnimOnce)_o._motionAnimOnce=true; if(l._motionPathOrient)_o._motionPathOrient=true; if(l._motionCycles!=null)_o._motionCycles=l._motionCycles; if(l._motionCyclesDur)_o._motionCyclesDur=l._motionCyclesDur; return _o;}
   if(l.type==='shape'){
     const _sobj={type:'shape', shape:l.shape, x:l.x, y:l.y,
       width:l.width, height:l.height, rotation:l.rotation||0,
@@ -39765,14 +40159,14 @@ function _edDeserLayerCore(d, pageOrientation, light){
     if(d.opacity !== undefined) fl.opacity = d.opacity;
     return fl;
   }
-  // PencilLayer y WatercolorLayer: misma deserialización que FillLayer
-  if(d.type==='pencil' || d.type==='watercolor'){
+  // PencilLayer, WatercolorLayer y OilLayer: misma deserialización que FillLayer
+  if(d.type==='pencil' || d.type==='watercolor' || d.type==='oil'){
     const _isVP=(pageOrientation||'vertical')==='vertical';
     const _dPwP = _isVP ? ED_PAGE_W : ED_PAGE_H;
     const _dPhP = _isVP ? ED_PAGE_H : ED_PAGE_W;
     const _fwP = d.width  != null ? Math.max(1, Math.round(d.width  * _dPwP)) : _dPwP;
     const _fhP = d.height != null ? Math.max(1, Math.round(d.height * _dPhP)) : _dPhP;
-    const _LayerClass = d.type==='pencil' ? PencilLayer : WatercolorLayer;
+    const _LayerClass = d.type==='pencil' ? PencilLayer : (d.type==='oil' ? OilLayer : WatercolorLayer);
     const _pl = (light && d.dataUrl) ? FillLayer.lightFromDataUrl(d.dataUrl, _fwP, _fhP, d.type)
                                      : _LayerClass.fromDataUrl(d.dataUrl||'', _fwP, _fhP);
     if(d._drawLayerId) _pl._drawLayerId=d._drawLayerId;
@@ -39833,6 +40227,7 @@ function _edDeserLayerCore(d, pageOrientation, light){
     if(d._fillLayerId) sl._fillLayerId = d._fillLayerId;
     if(d._pencilLayerId) sl._pencilLayerId = d._pencilLayerId;
     if(d._watercolorLayerId) sl._watercolorLayerId = d._watercolorLayerId;
+    if(d._oilLayerId) sl._oilLayerId = d._oilLayerId;   // v43.12
     if(d.name) sl.name = d.name;
 
     if(d._motionPath)          sl._motionPath       = d._motionPath;
@@ -41253,7 +41648,7 @@ async function edLoadProject(id){
     // Esperar a que los FillLayers terminen de cargar antes del snapshot inicial
     // (evita guardar un canvas vacío en el historial porque img.onload es async)
     edPages.forEach((p, _pIdx) => (p.layers||[]).forEach(l => {
-      if(l && (l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor') && l._loadPromise) {
+      if(l && (l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'||l.type==='oil') && l._loadPromise) {
         _fillLoadPromises.push(l._loadPromise);
         l._loadPromise.then(_ldPoke, _ldPoke); // v41.69: capa cargada = progreso para el contador de carga
       }
@@ -42814,7 +43209,7 @@ function edUpdateViewer(){
     if(l.hidden) return; // capa oculta: no renderizar en visor interno
     if(l.type==='image'){
       fctx.globalAlpha = l.opacity ?? 1; l.draw(fctx, full); fctx.globalAlpha = 1;
-    } else if(l.type==='fill' || l.type==='pencil' || l.type==='watercolor'){
+    } else if(l.type==='fill' || l.type==='pencil' || l.type==='watercolor'||l.type==='oil'){
       fctx.globalAlpha = l.opacity ?? 1; l.draw(fctx); fctx.globalAlpha = 1;
     } else if(l.type==='draw'){
       fctx.globalAlpha = l.opacity ?? 1; l.draw(fctx); fctx.globalAlpha = 1;
@@ -45831,7 +46226,7 @@ function EditorView_init(){
             const _uid = _m?._uid || _m?._fillLayerId;
             if(_uid){
               layers.forEach(l => {
-                if(['fill','pencil','watercolor'].includes(l.type) && l._drawLayerId===_uid) _gSet.add(l);
+                if(['fill','pencil','watercolor','oil'].includes(l.type) && l._drawLayerId===_uid) _gSet.add(l);
               });
             }
           });
@@ -45846,7 +46241,7 @@ function EditorView_init(){
               edPushHistory(); edRedraw(); edToast(_goUp ? I18n.t('ed_groupToFront') : I18n.t('ed_groupToBack'));
             } else if(_goUp && idxs[idxs.length-1] < layers.length-1){
               let target = idxs[idxs.length-1] + 1;
-              while(target < layers.length && ['fill','pencil','watercolor'].includes(layers[target].type)) target++;
+              while(target < layers.length && ['fill','pencil','watercolor','oil'].includes(layers[target].type)) target++;
               if(target < layers.length){
                 const blockLayers = idxs.map(i => layers[i]);
                 const targetLayer = layers[target];
@@ -45858,7 +46253,7 @@ function EditorView_init(){
               }
             } else if(_goDown && idxs[0] > 0){
               let target = idxs[0] - 1;
-              while(target >= 0 && ['fill','pencil','watercolor'].includes(layers[target].type)) target--;
+              while(target >= 0 && ['fill','pencil','watercolor','oil'].includes(layers[target].type)) target--;
               if(target >= 0){
                 const blockLayers = idxs.map(i => layers[i]);
                 const targetLayer = layers[target];
@@ -45876,12 +46271,13 @@ function EditorView_init(){
         const _ordUid = _la?._uid || _la?._fillLayerId;
         const _flOrd = _ordUid ? layers.find(l=>l.type==='fill'&&l._drawLayerId===_ordUid) : null;
         const _wcOrd = _ordUid ? layers.find(l=>l.type==='watercolor'&&l._drawLayerId===_ordUid) : null;
+        const _oilOrd = _ordUid ? layers.find(l=>l.type==='oil'&&l._drawLayerId===_ordUid) : null;
         const _pencilOrd = _ordUid ? layers.find(l=>l.type==='pencil'&&l._drawLayerId===_ordUid) : null;
         // Reinsertar todos los companions (fill/watercolor/pencil) justo debajo
         // de la capa movida — bug previo: solo se hacía con _flOrd, dejando
         // watercolor/pencil atrás al reordenar.
         const _reinsertCompanions = (moved) => {
-          [_flOrd, _wcOrd, _pencilOrd].forEach(_c => {
+          [_flOrd, _wcOrd, _oilOrd, _pencilOrd].forEach(_c => {
             if(!_c) return;
             const _ci = layers.indexOf(_c);
             if(_ci>=0){ layers.splice(_ci,1); layers.splice(layers.indexOf(moved),0,_c); }
@@ -45905,7 +46301,7 @@ function EditorView_init(){
           if(_goUp && idx < layers.length - 1){
             // Saltar el FillLayer de la capa destino si la hay
             let target = idx + 1;
-            while(layers[target] && ['fill','pencil','watercolor'].includes(layers[target].type)) target++;
+            while(layers[target] && ['fill','pencil','watercolor','oil'].includes(layers[target].type)) target++;
             if(target < layers.length){
               const [moved] = layers.splice(idx, 1);
               layers.splice(target, 0, moved);
@@ -45915,7 +46311,7 @@ function EditorView_init(){
             }
           } else if(_goDown && idx > 0){
             let target = idx - 1;
-            while(target >= 0 && layers[target] && ['fill','pencil','watercolor'].includes(layers[target].type)) target--;
+            while(target >= 0 && layers[target] && ['fill','pencil','watercolor','oil'].includes(layers[target].type)) target--;
             if(target >= 0){
               const [moved] = layers.splice(idx, 1);
               layers.splice(target, 0, moved);
@@ -45940,7 +46336,7 @@ function EditorView_init(){
             const uid = la?._uid || la?._fillLayerId;
             if(!uid) return;
             layers.forEach(l => {
-              if(['fill','pencil','watercolor'].includes(l.type) && l._drawLayerId===uid) set.add(l);
+              if(['fill','pencil','watercolor','oil'].includes(l.type) && l._drawLayerId===uid) set.add(l);
             });
           });
           return set;
@@ -45959,7 +46355,7 @@ function EditorView_init(){
             edPushHistory(); edRedraw(); edToast(_goUp ? I18n.t('ed_groupToFront') : I18n.t('ed_groupToBack'));
           } else if(_goUp && idxs[idxs.length-1] < layers.length-1){
             let target = idxs[idxs.length-1] + 1;
-            while(target < layers.length && ['fill','pencil','watercolor'].includes(layers[target].type)) target++;
+            while(target < layers.length && ['fill','pencil','watercolor','oil'].includes(layers[target].type)) target++;
             if(target < layers.length){
               const blockLayers = idxs.map(i => layers[i]);
               const targetLayer = layers[target];
@@ -45972,7 +46368,7 @@ function EditorView_init(){
             }
           } else if(_goDown && idxs[0] > 0){
             let target = idxs[0] - 1;
-            while(target >= 0 && ['fill','pencil','watercolor'].includes(layers[target].type)) target--;
+            while(target >= 0 && ['fill','pencil','watercolor','oil'].includes(layers[target].type)) target--;
             if(target >= 0){
               const blockLayers = idxs.map(i => layers[i]);
               const targetLayer = layers[target];
@@ -46082,7 +46478,7 @@ function EditorView_init(){
             // Mover inmediatamente las capas vinculadas (mismo frame que edRedraw)
             const _arUidM = _la._uid || _la._fillLayerId;
             if (_arUidM) {
-              for (const _t of ['fill','pencil','watercolor']) {
+              for (const _t of ['fill','pencil','watercolor','oil']) {
                 const _lArM = edLayers.find(l=>l.type===_t&&l._drawLayerId===_arUidM);
                 if (_lArM) { _lArM.x += _dx; _lArM.y += _dy; }
               }
@@ -46097,7 +46493,7 @@ function EditorView_init(){
             // Mover inmediatamente las capas vinculadas (mismo frame que edRedraw)
             const _arUid = _la._uid || _la._fillLayerId;
             if (_arUid) {
-              for (const _t of ['fill','pencil','watercolor']) {
+              for (const _t of ['fill','pencil','watercolor','oil']) {
                 const _lAr = edLayers.find(l=>l.type===_t&&l._drawLayerId===_arUid);
                 if (_lAr) { _lAr.x += _dx; _lAr.y += _dy; }
               }
@@ -46112,7 +46508,7 @@ function EditorView_init(){
               const _laK = edLayers[i]; if(!_laK) return;
               const _syncUid = _laK._uid || _laK._fillLayerId;
               if(_syncUid) {
-                for (const _t of ['fill','pencil','watercolor']) {
+                for (const _t of ['fill','pencil','watercolor','oil']) {
                   const _lSync=edLayers.find(l=>l.type===_t&&l._drawLayerId===_syncUid);
                   if(_lSync) _lSync.syncFrom(_laK);
                 }
@@ -46123,7 +46519,7 @@ function EditorView_init(){
             if(_laK){
               const _syncUid = _laK._uid || _laK._fillLayerId;
               if(_syncUid) {
-                for (const _t of ['fill','pencil','watercolor']) {
+                for (const _t of ['fill','pencil','watercolor','oil']) {
                   const _lSync=edLayers.find(l=>l.type===_t&&l._drawLayerId===_syncUid);
                   if(_lSync) _lSync.syncFrom(_laK);
                 }
@@ -46826,7 +47222,7 @@ async function edExportSelectionPNG(format, insertMode) {
     const _groupUid = l._fillLayerId || l._uid;
     if (_groupUid && (l.type === 'draw' || l.type === 'stroke')) {
       edLayers.forEach(f => {
-        if (f && (f.type==='fill'||f.type==='pencil'||f.type==='watercolor') && f._drawLayerId===_groupUid)
+        if (f && (f.type==='fill'||f.type==='pencil'||f.type==='watercolor'||f.type==='oil') && f._drawLayerId===_groupUid)
           selSet.add(f);
       });
     }
@@ -47168,7 +47564,7 @@ async function edExportSelectionSVG() {
     const _groupUid = l._fillLayerId || l._uid;
     if (_groupUid && (l.type === 'draw' || l.type === 'stroke')) {
       edLayers.forEach(f => {
-        if (f && (f.type==='fill'||f.type==='pencil'||f.type==='watercolor') && f._drawLayerId===_groupUid)
+        if (f && (f.type==='fill'||f.type==='pencil'||f.type==='watercolor'||f.type==='oil') && f._drawLayerId===_groupUid)
           selSet.add(f);
       });
     }
@@ -47802,6 +48198,7 @@ function _bibThumb(la) {
   const _btUid = la._uid || la._fillLayerId;
   const _flThumb      = _btUid ? edLayers.find(l => l.type==='fill'       && l._drawLayerId===_btUid) : null;
   const _wcThumb      = _btUid ? edLayers.find(l => l.type==='watercolor' && l._drawLayerId===_btUid) : null;
+  const _oilThumb     = _btUid ? edLayers.find(l => l.type==='oil'        && l._drawLayerId===_btUid) : null;
   const _pencilThumb  = _btUid ? edLayers.find(l => l.type==='pencil'     && l._drawLayerId===_btUid) : null;
   if ((la.type === 'stroke' || la.type === 'draw') && la._canvas && la._canvas.width > 0) {
     // Canvas workspace COMPLETO — captura objetos fuera del lienzo, mismo
@@ -47818,6 +48215,7 @@ function _bibThumb(la) {
     // v42.76: cada capa del dibujo por su propio ojo (una capa oculta no sale en la miniatura, igual que en la hoja)
     if (_flThumb     && !_flThumb.hidden     && typeof _flThumb.draw     === 'function') _flThumb.draw(octx, off);
     if (_wcThumb     && !_wcThumb.hidden     && typeof _wcThumb.draw     === 'function') _wcThumb.draw(octx, off);
+    if (_oilThumb    && !_oilThumb.hidden    && typeof _oilThumb.draw    === 'function') _oilThumb.draw(octx, off);
     if (_pencilThumb && !_pencilThumb.hidden && typeof _pencilThumb.draw === 'function') _pencilThumb.draw(octx, off);
     if (!la.hidden && typeof la.draw === 'function') la.draw(octx, off);
 
@@ -47932,7 +48330,7 @@ function edBibGuardar() {
     const _bibTempGid = _edNewGroupId();
     edMultiSel.forEach(i => {
       const _l = edLayers[i];
-      if (_l && _l.type !== 'fill' && _l.type !== 'pencil' && _l.type !== 'watercolor') _l.groupId = _bibTempGid;
+      if (_l && _l.type !== 'fill' && _l.type !== 'pencil' && _l.type !== 'watercolor'&&_l.type!=='oil') _l.groupId = _bibTempGid;
     });
   }
 
@@ -47948,7 +48346,7 @@ function edBibGuardar() {
       if (!_sla || _sla.type !== 'stroke' || !_sla._uid) return;
       edLayers.forEach((l, j) => {
         if (_bibSubSet.has(j)) return;
-        if ((l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor') && l._drawLayerId === _sla._uid) {
+        if ((l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'||l.type==='oil') && l._drawLayerId === _sla._uid) {
           _bibSubSet.add(j);
         }
       });
@@ -48011,6 +48409,7 @@ function edBibGuardar() {
     const _bibUid = la._uid || la._fillLayerId;
     const _flBib      = _bibUid ? edLayers.find(l => l.type==='fill'       && l._drawLayerId===_bibUid) : null;
     const _wcBib      = _bibUid ? edLayers.find(l => l.type==='watercolor' && l._drawLayerId===_bibUid) : null;
+    const _oilBib     = _bibUid ? edLayers.find(l => l.type==='oil'        && l._drawLayerId===_bibUid) : null;
     const _pencilBib  = _bibUid ? edLayers.find(l => l.type==='pencil'     && l._drawLayerId===_bibUid) : null;
 
     // Helper: serializar una sub-capa para biblioteca
@@ -48036,6 +48435,7 @@ function edBibGuardar() {
       layerData:          edSerLayer(la),
       fillLayerData:      _bibSerGroupLayer(_flBib),
       watercolorLayerData:_bibSerGroupLayer(_wcBib),
+      oilLayerData:       _bibSerGroupLayer(_oilBib),
       pencilLayerData:    _bibSerGroupLayer(_pencilBib),
       thumb:              _bibThumb(la),
     };
@@ -48128,7 +48528,7 @@ function _bibThumbGroup(idxs) {
     if (!_sla || _sla.type !== 'stroke' || !_sla._uid) return;
     edLayers.forEach((l, j) => {
       if (_thumbSet.has(j)) return;
-      if ((l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor') && l._drawLayerId === _sla._uid) {
+      if ((l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'||l.type==='oil') && l._drawLayerId === _sla._uid) {
         _thumbSet.add(j);
       }
     });
@@ -48849,13 +49249,14 @@ function _bibRenderPanel(panel) {
             if (la._fillLayerId) la._fillLayerId = newUid;
             if (la._pencilLayerId) la._pencilLayerId = newUid;
             if (la._watercolorLayerId) la._watercolorLayerId = newUid;
+            if (la._oilLayerId) la._oilLayerId = newUid;
             la._uid = newUid;
           }
         });
 
         // Paso 3: actualizar sub-capas con nuevas referencias y nuevos UIDs propios
         _grpLas.forEach(la => {
-          if (la.type === 'fill' || la.type === 'pencil' || la.type === 'watercolor') {
+          if (la.type === 'fill' || la.type === 'pencil' || la.type === 'watercolor'||la.type==='oil') {
             if (la._drawLayerId && _uidRemap.has(la._drawLayerId)) {
               la._drawLayerId = _uidRemap.get(la._drawLayerId);
             }
@@ -48877,6 +49278,7 @@ function _bibRenderPanel(panel) {
         const _layerDataClone      = entry.layerData          ? JSON.parse(JSON.stringify(entry.layerData))          : entry.layerData;
         const _fillDataClone       = entry.fillLayerData       ? JSON.parse(JSON.stringify(entry.fillLayerData))       : null;
         const _wcDataClone         = entry.watercolorLayerData ? JSON.parse(JSON.stringify(entry.watercolorLayerData)) : null;
+        const _oilDataClone        = entry.oilLayerData        ? JSON.parse(JSON.stringify(entry.oilLayerData))        : null;
         const _pencilDataClone     = entry.pencilLayerData     ? JSON.parse(JSON.stringify(entry.pencilLayerData))     : null;
         const newLayer = edDeserLayer(_layerDataClone, edOrientation);
         if (!newLayer) { edToast(I18n.t('ed_errInsertObject')); return; }
@@ -48907,20 +49309,22 @@ function _bibRenderPanel(panel) {
         }
 
         // Restaurar capas del grupo si existen en el entry
-        const _hasGroup = !!(_fillDataClone?.dataUrl || _wcDataClone?.dataUrl || _pencilDataClone?.dataUrl);
+        const _hasGroup = !!(_fillDataClone?.dataUrl || _wcDataClone?.dataUrl || _oilDataClone?.dataUrl || _pencilDataClone?.dataUrl);
         if (_hasGroup) {
           const _nid = _edGenUid();
           newLayer._uid = _nid;
           if (_fillDataClone?.dataUrl)   { newLayer._fillLayerId       = _nid; }
           if (_wcDataClone?.dataUrl)     { newLayer._watercolorLayerId = _nid; }
+          if (_oilDataClone?.dataUrl)    { newLayer._oilLayerId        = _nid; }
           if (_pencilDataClone?.dataUrl) { newLayer._pencilLayerId     = _nid; }
-          // Insertar en orden: fill → watercolor → pencil → stroke
+          // Insertar en orden: fill → watercolor → oil → pencil → stroke
           if (_fillDataClone?.dataUrl)   _bibRestoreGroupLayer(_fillDataClone,   FillLayer,       'fl_',     _nid);
           if (_wcDataClone?.dataUrl)     _bibRestoreGroupLayer(_wcDataClone,     WatercolorLayer, 'wc_',     _nid);
+          if (_oilDataClone?.dataUrl)    _bibRestoreGroupLayer(_oilDataClone,    OilLayer,        'oil_',    _nid);
           if (_pencilDataClone?.dataUrl) _bibRestoreGroupLayer(_pencilDataClone, PencilLayer,     'pencil_', _nid);
         } else {
           delete newLayer._fillLayerId; delete newLayer._pencilLayerId;
-          delete newLayer._watercolorLayerId; delete newLayer._uid;
+          delete newLayer._watercolorLayerId; delete newLayer._oilLayerId; delete newLayer._uid;
         }
         edLayers.push(newLayer);
       }
@@ -54882,9 +55286,9 @@ function gcpInsertFromBib(entry) {
     _adaptGcp(la);
     delete la._fusionId;
     // Si tiene FillLayer: fusionar ambos en un único ImageLayer antes de insertar en GCP
-    const _hasGcpGroup = !!(entry.fillLayerData || entry.watercolorLayerData || entry.pencilLayerData);
+    const _hasGcpGroup = !!(entry.fillLayerData || entry.watercolorLayerData || entry.oilLayerData || entry.pencilLayerData);
     if (_hasGcpGroup) {
-      const _doMergeGcp = (_flCanvas, _wcCanvas, _pencilCanvas) => {
+      const _doMergeGcp = (_flCanvas, _wcCanvas, _oilCanvas, _pencilCanvas) => {
         const pw=edPageW(),ph=edPageH(),mx=edMarginX(),my=edMarginY();
         const extra=Math.round(Math.max(pw,ph)*0.5);
         const wsW=pw+mx*2+extra*2, wsH=ph+my*2+extra*2;
@@ -54892,9 +55296,10 @@ function gcpInsertFromBib(entry) {
         const off=document.createElement('canvas');
         off.width=wsW; off.height=wsH;
         const octx=off.getContext('2d');
-        // 1. Capas vinculadas en orden: fill → watercolor → pencil
+        // 1. Capas vinculadas en orden: fill → watercolor → oil → pencil
         if (_flCanvas)     octx.drawImage(_flCanvas,     offX, offY);
         if (_wcCanvas)     octx.drawImage(_wcCanvas,     offX, offY);
+        if (_oilCanvas)    octx.drawImage(_oilCanvas,    offX, offY);
         if (_pencilCanvas) octx.drawImage(_pencilCanvas, offX, offY);
         // 2. StrokeLayer encima — usar el canvas ya cargado en _gcpCanvases.stroke
         // (la.draw() usaría el canvas de StrokeLayer.fromDataUrl que es asíncrono y podría estar vacío)
@@ -54949,6 +55354,7 @@ function gcpInsertFromBib(entry) {
       // Cargar cada sub-capa (fill, watercolor, pencil) y combinarlas antes de fusionar
       const _flSer      = entry.fillLayerData;
       const _wcSer      = entry.watercolorLayerData;
+      const _oilSer     = entry.oilLayerData;
       const _pencilSer  = entry.pencilLayerData;
       let _gcpCanvases = {};  // { fill, wc, pencil } → se van rellenando async
       let _gcpPending  = 0;
@@ -54963,7 +55369,7 @@ function gcpInsertFromBib(entry) {
         // Usar _pwDGcp cuando no hay conversión (ambas orientaciones iguales).
         const _fCanvW = Math.max(1, Math.round(_sfW * (_needsConvGcp ? _pwOGcp : _pwDGcp)));
         const _fCanvH = Math.max(1, Math.round(_sfH * (_needsConvGcp ? _phOGcp : _phDGcp)));
-        const _LayerClass = key==='pencil' ? PencilLayer : (key==='wc' ? WatercolorLayer : FillLayer);
+        const _LayerClass = key==='pencil' ? PencilLayer : (key==='wc' ? WatercolorLayer : (key==='oil' ? OilLayer : FillLayer));
         const _tmp = new _LayerClass();
         _tmp._canvas.width = _fCanvW; _tmp._canvas.height = _fCanvH;
         _tmp._ctx = _tmp._canvas.getContext('2d');
@@ -54991,7 +55397,7 @@ function gcpInsertFromBib(entry) {
 
       function _gcpCheckReady() {
         if (_gcpPending > 0) return;
-        _doMergeGcp(_gcpCanvases.fill || null, _gcpCanvases.wc || null, _gcpCanvases.pencil || null);
+        _doMergeGcp(_gcpCanvases.fill || null, _gcpCanvases.wc || null, _gcpCanvases.oil || null, _gcpCanvases.pencil || null);
       }
 
       // El StrokeLayer también carga su bitmap de forma asíncrona (fromDataUrl).
@@ -55027,6 +55433,7 @@ function gcpInsertFromBib(entry) {
 
       _gcpRenderGroupLayer(_flSer,     'fill');
       _gcpRenderGroupLayer(_wcSer,     'wc');
+      _gcpRenderGroupLayer(_oilSer,    'oil');
       _gcpRenderGroupLayer(_pencilSer, 'pencil');
       _gcpRenderStrokeLayer();
       if (_gcpPending === 0) _gcpCheckReady();
@@ -55175,7 +55582,7 @@ function _gcpCpCollectPageUnits(page){
     const byType = t => ms.find(l => l.type === t) || null;
     const main = ms.find(l => l.type === 'stroke' || l.type === 'draw') || null;
     e.at = e.g.at;
-    e.unit = { kind:'mergegroup', members: ms, la: main, fl: byType('fill'), wc: byType('watercolor'), pc: byType('pencil') };
+    e.unit = { kind:'mergegroup', members: ms, la: main, fl: byType('fill'), wc: byType('watercolor'), oil: byType('oil'), pc: byType('pencil') };
   });
   const units = entries.filter(e => e.unit).sort((a, b) => a.at - b.at).map(e => e.unit);
   plan.texts.forEach(la => units.push({ kind:'single', la }));
@@ -55296,7 +55703,7 @@ function _gcpCpPrepareUnit(unit, srcOrientation, destOrientation){
     items.push({ ld, la: copy });
   };
   // v42.76: solo las capas del dibujo que están a la vista, en el orden del array (relleno → acuarela → lápiz → tinta con las 4 juntas)
-  (unit.members || [unit.fl, unit.wc, unit.pc, unit.la]).forEach(_push);
+  (unit.members || [unit.fl, unit.wc, unit.oil, unit.pc, unit.la]).forEach(_push);
   if(!items.length) return Promise.resolve(null);
   if(!_gcpCpFitsWorkspace(items.map(it => it.la), destOrientation)){
     console.warn('_gcpCpPrepareUnit: grupo dibujo+relleno demasiado grande/lejano, excluido de la conversión', items);
@@ -57576,9 +57983,9 @@ function _edRepairDuplicateIds(dryRun) {
       return _gidMap.get(oldGid);
     };
     (p.layers||[]).forEach((l, li) => {
-      if (!l || !_mainTypes.includes(l.type) && l.type!=='fill' && l.type!=='pencil' && l.type!=='watercolor') return;
+      if (!l || !_mainTypes.includes(l.type) && l.type!=='fill' && l.type!=='pencil' && l.type!=='watercolor'&&l.type!=='oil') return;
       let _changed = false;
-      for (const f of ['_uid','_drawLayerId','_fillLayerId','_pencilLayerId','_watercolorLayerId']) {
+      for (const f of ['_uid','_drawLayerId','_fillLayerId','_pencilLayerId','_watercolorLayerId','_oilLayerId']) {
         const _val = l[f];
         if (!_val) continue;
         const _firstPage = _seenUid.get(_val);
@@ -57732,7 +58139,7 @@ function _edDrawingQualityReport(opts){
   edLayers.forEach((l, i) => {
     if(!l) return;
     if(l.type === 'image'){ rep.images.push(_edQualityImageInfo(l, i)); return; }
-    if(!(l.type === 'stroke' || l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor')) return;
+    if(!(l.type === 'stroke' || l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'||l.type==='oil')) return;
     const c = l._canvas;
     const o = { i: i, type: l.type, name: l.name || '', uid: String(l._uid || l._drawLayerId || '').slice(-8),
                 hidden: !!l.hidden, op: l.opacity == null ? 1 : l.opacity, rot: l.rotation || 0,
@@ -58082,9 +58489,9 @@ async function _edRunDiag() {
   L('── INTEGRIDAD DE GRUPOS (uids duplicados/huérfanos, todas las páginas) ──');
   try {
     const _mainTypes = ['stroke','line','shape','text','bubble','image','gif'];
-    const _subTypes = ['fill','pencil','watercolor'];
+    const _subTypes = ['fill','pencil','watercolor','oil'];
     const _uidCount = new Map();               // uid -> [{page, idx, type}]
-    const _subDrawIdCount = { fill: new Map(), pencil: new Map(), watercolor: new Map() }; // por tipo: drawLayerId -> [{page, idx}]
+    const _subDrawIdCount = { fill: new Map(), pencil: new Map(), watercolor: new Map(), oil: new Map() }; // por tipo: drawLayerId -> [{page, idx}]
     edPages.forEach((p, pi) => {
       (p.layers||[]).forEach((l, li) => {
         if (!l) return;
@@ -58121,10 +58528,10 @@ async function _edRunDiag() {
       const _pLayers = p.layers||[];
       _pLayers.forEach((l, li) => {
         if (!l || !_mainTypes.includes(l.type)) return;
-        for (const _flag of ['_fillLayerId','_pencilLayerId','_watercolorLayerId']) {
+        for (const _flag of ['_fillLayerId','_pencilLayerId','_watercolorLayerId','_oilLayerId']) {
           const _val = l[_flag];
           if (!_val) continue;
-          const _st = _flag==='_fillLayerId'?'fill':(_flag==='_pencilLayerId'?'pencil':'watercolor');
+          const _st = _flag==='_fillLayerId'?'fill':(_flag==='_pencilLayerId'?'pencil':(_flag==='_oilLayerId'?'oil':'watercolor'));
           const _found = _pLayers.some(l2=>l2 && l2.type===_st && l2._drawLayerId===_val);
           if (!_found) {
             _giIssues++;
@@ -58459,10 +58866,11 @@ async function _edRunDiag() {
   L('stroke._uid: '+(_diagSl?._uid||'none')+' | _fillLayerId: '+(_diagSl?._fillLayerId||'none'));
   L('stroke._pencilLayerId: '+(_diagSl?._pencilLayerId||'none'));
   L('stroke._watercolorLayerId: '+(_diagSl?._watercolorLayerId||'none'));
+  L('stroke._oilLayerId: '+(_diagSl?._oilLayerId||'none'));
   L('grupo uid: '+(_diagUid||'none'));
   const _diagPage = edPages[edCurrentPage];
   if (_diagPage && _diagUid) {
-    for (const _dt of ['fill','pencil','watercolor']) {
+    for (const _dt of ['fill','pencil','watercolor','oil']) {
       const _dl = _diagPage.layers.find(l=>l.type===_dt&&l._drawLayerId===_diagUid);
       if (_dl) {
         const _dW=_dl._canvas?.width||0, _dH=_dl._canvas?.height||0;
@@ -58562,7 +58970,7 @@ async function _edRunDiag() {
   try {
     let _totalHeavy = 0, _totalUnloaded = 0, _totalThumbCached = 0;
     edPages.forEach((p, pi) => {
-      const _heavy = (p.layers||[]).filter(l => l && ['fill','pencil','watercolor','draw','stroke'].includes(l.type));
+      const _heavy = (p.layers||[]).filter(l => l && ['fill','pencil','watercolor','oil','draw','stroke'].includes(l.type));
       const _unl = _heavy.filter(l => l._canvasUnloaded);
       _totalHeavy += _heavy.length; _totalUnloaded += _unl.length;
       if (p._cachedThumbCanvas) _totalThumbCached++;

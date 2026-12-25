@@ -1122,7 +1122,7 @@ const SupabaseClient = (() => {
     }
     // FillLayer, PencilLayer, WatercolorLayer: instancias de clase con canvas
     // Serializar mediante toDataUrl() para obtener el dataUrl correcto
-    if (l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor') {
+    if (l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'||l.type==='oil') {
       const _groupData = {
         type: l.type,
         dataUrl: (typeof l.toDataUrl === 'function') ? l.toDataUrl() : (l.dataUrl || null),

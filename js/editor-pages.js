@@ -534,7 +534,7 @@ function _pgRenderThumbLive(canvas, page, full) {
   _plan.main.forEach(l => {
     if (l.type === 'gif')               l.draw(offCtx);
     else if (l.type === 'image')        l.draw(offCtx, off);
-    else if (l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor') _drawGroupLayer(l);
+    else if (l.type === 'fill' || l.type === 'pencil' || l.type === 'watercolor'||l.type==='oil') _drawGroupLayer(l);
     else { offCtx.globalAlpha = l.opacity ?? 1; l.draw(offCtx); offCtx.globalAlpha = 1; }   // draw, stroke, shape, line
   });
   offCtx.globalAlpha = _textAlpha;
@@ -616,6 +616,7 @@ function _pgDuplicate(idx) {
     if (copy._fillLayerId)       copy._fillLayerId       = _pgRemapId(copy._fillLayerId);
     if (copy._pencilLayerId)     copy._pencilLayerId     = _pgRemapId(copy._pencilLayerId);
     if (copy._watercolorLayerId) copy._watercolorLayerId = _pgRemapId(copy._watercolorLayerId);
+    if (copy._oilLayerId)        copy._oilLayerId        = _pgRemapId(copy._oilLayerId);   // v43.12
     if (copy.groupId)            copy.groupId            = _pgRemapId(copy.groupId);
     // _fusionId no se remapea: es estado de sesión del panel de fusión de líneas ("Unir"),
     // edSerLayer no lo serializa — no sobrevive a esta ronda de clonado, igual que

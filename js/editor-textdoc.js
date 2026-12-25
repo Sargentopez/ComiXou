@@ -3302,7 +3302,7 @@ function _tdInsertFromBib(entry){
     // gcpInsertFromBib/_doMergeGcp: relleno → acuarela → lápiz → trazo
     // encima (mismo invariante de apilado que en el canvas).
     const items = [];
-    ['fillLayerData', 'watercolorLayerData', 'pencilLayerData'].forEach(key => {
+    ['fillLayerData', 'watercolorLayerData', 'oilLayerData', 'pencilLayerData'].forEach(key => {
       const cld = entry[key];
       if(!cld || !cld.dataUrl) return;
       items.push({
