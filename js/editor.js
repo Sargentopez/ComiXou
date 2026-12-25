@@ -24462,7 +24462,7 @@ function _cofShowHint(show) {
 function _cofSetOn(on) {
   _cof.on = on;
   _edCursorOffset = on;
-  if (!on) { _cofReset(); _cofHide(); _cofShowHint(false); return; }
+  if (!on) { _cofReset(); _cofHide(); _cofShowHint(false); _vcofSyncBtn(); return; }
   // Usar el centro del viewport visible (coordenadas CSS de pantalla)
   // El punto de arrastre aparece en el centro, el cursor 76px arriba
   const shell = document.getElementById('editorShell');
@@ -24482,7 +24482,7 @@ function _cofSetOn(on) {
   _cof.savedClientY = _cof.cursorY;
   _cof.state = 'idle_blue';
   // Sincronizar todos los controles visuales del cursor
-  requestAnimationFrame(() => { _cofDraw(); _edbSyncOffsetBtn(); });
+  requestAnimationFrame(() => { _cofDraw(); _edbSyncOffsetBtn(); _vcofSyncBtn(); });
   if (on) _cofShowHint(true);
 }
 function _cofReset() {
@@ -24887,12 +24887,26 @@ function _vcofDraw(touchCX, touchCY) {
 }
 
 function _vcofSyncBtn() {
-  const btn = document.getElementById('op-vcof-btn');
-  if (!btn) return;
   const on = _vcof.on || (_cof.on && _edFreeActive());   // v42.69: en modo Libre el botón gobierna el cursor de dibujo (_cof)
-  btn.style.background  = on ? 'var(--black)' : 'transparent';
-  btn.style.color       = on ? 'var(--white)' : 'var(--gray-700)';
-  btn.style.borderColor = on ? 'var(--black)' : 'var(--gray-300)';
+  const btn = document.getElementById('op-vcof-btn');
+  if (btn) {
+    btn.style.background  = on ? 'var(--black)' : 'transparent';
+    btn.style.color       = on ? 'var(--white)' : 'var(--gray-700)';
+    btn.style.borderColor = on ? 'var(--black)' : 'var(--gray-300)';
+  }
+  // v43.11: el mismo botón en la barra flotante vectorial (esb-offset; Alberto: «el cursor desplazado debe tener su icono en la barra flotante de dibujo
+  // vectorial»). Sirve donde sirve el del panel — táctil, y con la herramienta Libre (cursor de dibujo) o con NODOS encendido (cursor de nodos) — y
+  // encendido nunca se oculta (hay que poder apagarlo). Marca «activo» como los demás botones de la barra.
+  const eb = document.getElementById('esb-offset');
+  if (eb) {
+    const free = _edFreeActive();
+    const hide = !(on || (window._edIsTouch && (free || _edCurveModeActive())));   // encendido nunca se oculta (aunque pase a ratón/lápiz: hay que poder apagarlo)
+    const changed = eb.classList.contains('edb-hide') !== hide;
+    _edbHide(eb, hide);
+    eb.classList.toggle('active', !!on);
+    eb.title = I18n.t(free ? 'ed_offsetCursor' : 'op_offsetCursorNodes');
+    if (changed) _edBarRefit(document.getElementById('edShapeBar'));   // al aparecer/desaparecer cambian los separadores y el largo de la barra
+  }
 }
 function _vcofShowHint(show) {
   let h = document.getElementById('edVcofHint');
@@ -26484,13 +26498,14 @@ function _edShapeToLineLayer(s) {
   return l;
 }
 
-// v42.51 — FILA 2 del panel de FORMA en pantallas estrechas (360 px): con el botón «Desenf.» ya no queda sitio para el deslizador que se despliega
-// (Grosor / Op% / Desenf.). Mientras haya uno desplegado, si no le caben ~90 px, se pliega el grupo de la izquierda (tipo de forma + color);
+// v42.51 — FILA 2 del panel de FORMA en pantallas estrechas (360 px): si no queda sitio para el deslizador que se despliega (Grosor / Op%).
+// Mientras haya uno desplegado, si no le caben ~90 px, se pliega el grupo de la izquierda (tipo de forma + color);
 // al cerrar el deslizador, el grupo vuelve. En pantallas anchas (o si cabe) no cambia nada.
+// v43.11: el desenfoque ya no está en este panel (vive solo en el panel de propiedades), así que ya no hay un tercer deslizador.
 function _edShapeRowFit(){
   const left = document.getElementById('op-shape-left'); if (!left) return;
   left.style.display = '';
-  const open = ['op-size-slider', 'op-opacity-slider', 'op-defocus-slider'].map(id => document.getElementById(id)).find(e => e && e.style.display === 'flex');
+  const open = ['op-size-slider', 'op-opacity-slider'].map(id => document.getElementById(id)).find(e => e && e.style.display === 'flex');
   if (!open) return;
   if (open.getBoundingClientRect().width < 90) left.style.display = 'none';
 }
@@ -26521,7 +26536,6 @@ function _edActivateShapeTool(isNew, isCreating) {
   const _fillSrcS = _sel || _edVecNewStyle;
   const lw      = _sel?.lineWidth ?? edDrawSize ?? 2;
   const opacity = _sel ? Math.round((_sel.opacity??1)*100) : 100;
-  const dfv     = _sel ? Math.round(_edDf(_sel)) : 0;   // v42.51: desenfoque 0-100
   const hasFill = !!(_fillSrcS.fillColor && _fillSrcS.fillColor !== 'none');
 
   panel.innerHTML = `
@@ -26556,14 +26570,6 @@ function _edActivateShapeTool(isNew, isCreating) {
     <div id="op-opacity-slider" style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
       <div class="ed-slider-wrap" style="flex:1;min-width:40px">
         <input type="range" id="op-shape-opacity" min="0" max="100" data-suffix="%" value="${opacity}" style="width:100%;accent-color:var(--black)">
-        <span class="ed-slider-bubble"></span>
-      </div>
-    </div>
-    <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>
-    <button id="op-defocus-btn" title="${I18n.t('op_defocusTitle')}" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)">${I18n.t('op_defocusBtn')}</button>
-    <div id="op-defocus-slider" style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
-      <div class="ed-slider-wrap" style="flex:1;min-width:40px">
-        <input type="range" id="op-shape-defocus" min="0" max="100" data-suffix="" value="${dfv}" style="width:100%;accent-color:var(--black)">
         <span class="ed-slider-bubble"></span>
       </div>
     </div>
@@ -26677,11 +26683,10 @@ function _edActivateShapeTool(isNew, isCreating) {
   _edVecWireColors('shape', _curShape);
   // ── Grosor ──
   $('op-size-btn')?.addEventListener('click',()=>{
-    const sl=$('op-size-slider'),ob=$('op-opacity-slider'),od=$('op-defocus-slider');
+    const sl=$('op-size-slider'),ob=$('op-opacity-slider');
     const open=sl.style.display==='none'||sl.style.display==='';
     sl.style.display=open?'flex':'none';
     if(open&&ob){ob.style.display='none';$('op-opacity-btn').style.background='transparent';}
-    if(open&&od){od.style.display='none';$('op-defocus-btn').style.background='transparent';}
     $('op-size-btn').style.background=open?'var(--gray-200)':'transparent';
     _edShapeRowFit();
   });
@@ -26701,12 +26706,11 @@ function _edActivateShapeTool(isNew, isCreating) {
 
   // ── Opacidad ──
   $('op-opacity-btn')?.addEventListener('click',()=>{
-    const slO=$('op-opacity-slider'),sl=$('op-size-slider'),od=$('op-defocus-slider');
+    const slO=$('op-opacity-slider'),sl=$('op-size-slider');
     if(!slO) return;
     const open=slO.style.display==='none'||slO.style.display==='';
     slO.style.display=open?'flex':'none';
     if(open&&sl){sl.style.display='none';$('op-size-btn').style.background='transparent';}
-    if(open&&od){od.style.display='none';$('op-defocus-btn').style.background='transparent';}
     $('op-opacity-btn').style.background=open?'var(--gray-200)':'transparent';
     _edShapeRowFit();
   });
@@ -26722,23 +26726,6 @@ function _edActivateShapeTool(isNew, isCreating) {
     const s=_curShape(); if(s){s.opacity=v/100;edRedraw();} _updateInfo();
     _edShapePushHistory();
   });
-
-  // ── Desenfoque (v42.51) ── mismo comportamiento que Grosor y Op%: el botón despliega su deslizador (0 = nítido)
-  $('op-defocus-btn')?.addEventListener('click',()=>{
-    const od=$('op-defocus-slider'),sl=$('op-size-slider'),ob=$('op-opacity-slider');
-    if(!od) return;
-    const open=od.style.display==='none'||od.style.display==='';
-    od.style.display=open?'flex':'none';
-    if(open&&sl){sl.style.display='none';$('op-size-btn').style.background='transparent';}
-    if(open&&ob){ob.style.display='none';$('op-opacity-btn').style.background='transparent';}
-    $('op-defocus-btn').style.background=open?'var(--gray-200)':'transparent';
-    _edShapeRowFit();
-  });
-  $('op-shape-defocus')?.addEventListener('input',e=>{
-    const v=+e.target.value;
-    const s=_curShape(); if(s){_edSetDf(s,v);edRedraw();}
-  });
-  $('op-shape-defocus')?.addEventListener('change',()=>{ _edShapePushHistory(); });
 
   // ── Relleno ──
   // v41.84: con objeto lo rellena / quita el relleno; sin objeto decide si el SIGUIENTE nace con relleno
@@ -26898,7 +26885,6 @@ function _edActivateLineTool(isNew, isCreating) {
   const col     = _cur?.color    || edDrawColor  || '#000000';
   const lw      = _cur?.lineWidth ?? edDrawSize ?? 2;
   const opacity = _cur ? Math.round((_cur.opacity??1)*100) : 100;
-  const dfv     = _cur ? Math.round(_edDf(_cur)) : 0;   // v42.51: desenfoque 0-100
   const isSelectMode = _edLineType === 'select' && edActiveTool !== 'shape';
   const nPoints = _edLineLayer?.points?.length || 0;
   const isClosed = _cur?.closed || false;
@@ -26946,14 +26932,6 @@ function _edActivateLineTool(isNew, isCreating) {
     <div id="op-opacity-slider" style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
       <div class="ed-slider-wrap" style="flex:1;min-width:40px">
         <input type="range" id="op-line-opacity" min="0" max="100" data-suffix="%" value="${opacity}" style="width:100%;accent-color:var(--black)">
-        <span class="ed-slider-bubble"></span>
-      </div>
-    </div>
-    <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>
-    <button id="op-defocus-btn" title="${I18n.t('op_defocusTitle')}" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;background:transparent;cursor:pointer;color:var(--gray-700)">${I18n.t('op_defocusBtn')}</button>
-    <div id="op-defocus-slider" style="display:none;flex:1;align-items:center;gap:4px;min-width:0">
-      <div class="ed-slider-wrap" style="flex:1;min-width:40px">
-        <input type="range" id="op-line-defocus" min="0" max="100" data-suffix="" value="${dfv}" style="width:100%;accent-color:var(--black)">
         <span class="ed-slider-bubble"></span>
       </div>
     </div>
@@ -27117,11 +27095,10 @@ function _edActivateLineTool(isNew, isCreating) {
 
   // ── Grosor ──
   $('op-size-btn')?.addEventListener('click',()=>{
-    const sl=$('op-size-slider'),ob=$('op-opacity-slider'),od=$('op-defocus-slider');
+    const sl=$('op-size-slider'),ob=$('op-opacity-slider');
     const open=sl.style.display==='none'||sl.style.display==='';
     sl.style.display=open?'flex':'none';
     if(open&&ob){ob.style.display='none';$('op-opacity-btn').style.background='transparent';}
-    if(open&&od){od.style.display='none';$('op-defocus-btn').style.background='transparent';}
     $('op-size-btn').style.background=open?'var(--gray-200)':'transparent';
   });
   $('op-dsize')?.addEventListener('input',e=>{
@@ -27139,12 +27116,11 @@ function _edActivateLineTool(isNew, isCreating) {
 
   // ── Opacidad ──
   $('op-opacity-btn')?.addEventListener('click',()=>{
-    const slO=$('op-opacity-slider'),sl=$('op-size-slider'),od=$('op-defocus-slider');
+    const slO=$('op-opacity-slider'),sl=$('op-size-slider');
     if(!slO) return;
     const open=slO.style.display==='none'||slO.style.display==='';
     slO.style.display=open?'flex':'none';
     if(open&&sl){sl.style.display='none';$('op-size-btn').style.background='transparent';}
-    if(open&&od){od.style.display='none';$('op-defocus-btn').style.background='transparent';}
     $('op-opacity-btn').style.background=open?'var(--gray-200)':'transparent';
   });
   $('op-line-opacity')?.addEventListener('input',e=>{
@@ -27159,22 +27135,6 @@ function _edActivateLineTool(isNew, isCreating) {
     const l=_curLine(); if(l){l.opacity=v/100;_vsEach(l,p=>{p.opacity=v/100;});edRedraw();} _updateInfo();
     _edShapePushHistory();
   });
-
-  // ── Desenfoque (v42.51) ── mismo comportamiento que Grosor y Op%: el botón despliega su deslizador (0 = nítido)
-  $('op-defocus-btn')?.addEventListener('click',()=>{
-    const od=$('op-defocus-slider'),sl=$('op-size-slider'),ob=$('op-opacity-slider');
-    if(!od) return;
-    const open=od.style.display==='none'||od.style.display==='';
-    od.style.display=open?'flex':'none';
-    if(open&&sl){sl.style.display='none';$('op-size-btn').style.background='transparent';}
-    if(open&&ob){ob.style.display='none';$('op-opacity-btn').style.background='transparent';}
-    $('op-defocus-btn').style.background=open?'var(--gray-200)':'transparent';
-  });
-  $('op-line-defocus')?.addEventListener('input',e=>{
-    const v=+e.target.value;
-    const l=_curLine(); if(l){_edSetDf(l,v);_vsEach(l,p=>{_edSetDf(p,v);});edRedraw();}   // selección múltiple, como la opacidad
-  });
-  $('op-line-defocus')?.addEventListener('change',()=>{ _edShapePushHistory(); });
 
   // ── Cerrar objeto ──
   $('op-line-close-btn')?.addEventListener('click',()=>{
@@ -31893,6 +31853,7 @@ function _edBarClampToScreen(){
     shapeBar.style.left = _esbX + 'px';
     shapeBar.style.top  = _esbY + 'px';
   }
+  _edbRedockAll();   // v43.11: las ventanas abiertas de las barras (paleta, grosor…) siguen a su barra cuando esta se recoloca o cambia de tamaño
 }
 
 /* ══════════════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -31964,28 +31925,126 @@ function _edBarsRefitAll(){ _edBarRefit($('edDrawBar')); _edBarRefit($('edShapeB
 // Coloca un desplegable (ancho pw, alto ph) junto a la barra de rectángulo br. «order» = lados por orden de preferencia: 'right' | 'left' | 'below' | 'above'.
 // Técnica estándar «flip + shift» (Floating UI / Popper): se elige el primer lado donde cabe SIN tapar la barra (y se desplaza lo justo para no salirse de la
 // pantalla); si en ningún lado cabe, el que menos la tapa. gap = separación con la barra; margin = separación mínima con el borde de la pantalla.
-// Devuelve {left, top} en coordenadas de ventana (position:fixed). Antes los desplegables de grosor, desplazamiento, iluminar/oscurecer y formas solo probaban
+// v43.11: topLimit = borde superior de la zona útil (_edBarTopLimit: bajo la cabecera y los menús, que se pintan por encima); un lado en el que la ventana
+// se saldría de esa zona (por ser más grande que ella) cuenta como «no cabe», igual que si tapara la barra.
+// «obst» (opcional) = rectángulos de controles flotantes que se pintan POR ENCIMA de las ventanas (botón de aislar, lengüeta del panel): una ventana que quedara en parte
+// debajo de uno cuenta como «no cabe» (el toque iría al botón y no a la opción tapada).
+// Devuelve {left, top, side, bad} en coordenadas de ventana (position:fixed); bad = área (px²) que tapa la barra, queda bajo un control flotante o se sale de la zona útil (0 = cabe perfectamente).
+// Antes los desplegables de grosor, desplazamiento, iluminar/oscurecer y formas solo probaban
 // derecha/izquierda y, con una barra ancha (2 columnas) o una horizontal en un móvil, acababan encima de ella. Código propio.
-function _edbPlacePop(br, pw, ph, order, gap, margin){
+function _edbPlacePop(br, pw, ph, order, gap, margin, topLimit, obst){
   const W = window.innerWidth, H = window.innerHeight;
   const g = gap == null ? 8 : gap, m = margin == null ? 8 : margin;
+  const T = Math.max(m, topLimit || 0);
   const cx = x => Math.max(m, Math.min(W - pw - m, x));
-  const cy = y => Math.max(m, Math.min(H - ph - m, y));
+  const cy = y => Math.max(T, Math.min(H - ph - m, y));
   const at = {
     right: () => ({ l: br.right + g,                      t: br.top + br.height / 2 - ph / 2 }),
     left:  () => ({ l: br.left - pw - g,                  t: br.top + br.height / 2 - ph / 2 }),
     below: () => ({ l: br.left + br.width / 2 - pw / 2,   t: br.bottom + g }),
     above: () => ({ l: br.left + br.width / 2 - pw / 2,   t: br.top - ph - g })
   };
-  let best = null, bestOv = Infinity;
+  let best = null, bestBad = Infinity;
   for(const k of order){
     const p = at[k](); const l = cx(p.l), t = cy(p.t);
-    const ov = Math.max(0, Math.min(l + pw, br.right) - Math.max(l, br.left)) * Math.max(0, Math.min(t + ph, br.bottom) - Math.max(t, br.top));
-    if(ov === 0) return { left: l, top: t };
-    if(ov < bestOv){ bestOv = ov; best = { left: l, top: t }; }
+    const ov  = Math.max(0, Math.min(l + pw, br.right) - Math.max(l, br.left)) * Math.max(0, Math.min(t + ph, br.bottom) - Math.max(t, br.top));
+    const vis = Math.max(0, Math.min(l + pw, W - m) - Math.max(l, m)) * Math.max(0, Math.min(t + ph, H - m) - Math.max(t, T));
+    let ob = 0;
+    if(obst) for(const o of obst) ob += Math.max(0, Math.min(l + pw, o.right) - Math.max(l, o.left)) * Math.max(0, Math.min(t + ph, o.bottom) - Math.max(t, o.top));
+    const bad = ov + ob + Math.max(0, pw * ph - vis);
+    if(bad < 0.5) return { left: l, top: t, side: k, bad: 0 };   // < 0,5 px²: ruido de redondeo
+    if(bad < bestBad){ bestBad = bad; best = { left: l, top: t, side: k, bad }; }
   }
-  return best || { left: cx(br.right + g), top: cy(br.top) };
+  return best || { left: cx(br.right + g), top: cy(br.top), side: 'right', bad: Infinity };
 }
+
+/* ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   v43.11 · SEGUNDAS BARRAS DE LAS BARRAS FLOTANTES (paleta de colores, pincel/goma/lupa, grosor, cursor desplazado, iluminar/oscurecer,
+   tipo de objeto y deslizadores de opacidad/curva)
+   Alberto: «en ocasiones (por ejemplo la paleta de colores) la ventana de selección en las barras flotantes queda tapada por la cabecera o fuera
+   de la pantalla; estas segundas barras deben adaptarse para caber en la zona utilizable del canvas. Deben cambiar su orientación si no caben en
+   su orientación original sin tapar la barra primaria y deben desplazarse junto a la barra flotante primaria si esta se desplaza, en vez de
+   quedarse fijas».
+   Antes cada una se colocaba UNA vez, al abrirse, con tres cálculos distintos: ninguno contaba la cabecera, ninguno giraba la ventana y ninguno la
+   seguía. Ahora todas pasan por _edbDock:
+     1) ZONA ÚTIL — la pantalla bajo la cabecera y los menús (_edBarTopLimit, la misma que usan las barras).
+     2) LADO — «flip + shift» de Floating UI / Popper (https://floating-ui.com/docs/flip, /shift): el primer lado, por orden de preferencia de cada ventana,
+        donde cabe sin tapar la barra primaria, desplazada lo justo para no salirse de la zona útil (_edbPlacePop).
+     3) ORIENTACIÓN — la original es la de la barra a la que cuelga (barra vertical → columna; horizontal → fila) o la propia de la ventana. Solo si en
+        ningún lado cabe en ella se prueba la otra (fila ↔ columna) y se queda la que cabe o, si ninguna, la que menos tapa/recorta.
+     4) SEGUIR A LA BARRA — _edbRedockAll vuelve a colocar las ventanas abiertas cada vez que la barra se mueve, gira o cambia de tamaño (arrastre,
+        ajuste a la pantalla, cambio de botones, giro del móvil): lo que Floating UI llama «autoUpdate». Para no saltar de lado mientras se arrastra, una
+        ventana ya colocada prefiere su lado actual mientras siga cabiendo en él.
+   cfg: isOpen(pop) · order(horizBar, br, pw, ph) → lados por preferencia · natural (fila/columna fija) o, sin él, la de la barra · setOrient(pop, 'row'|'column')
+        (sin él la ventana no gira) · gap / margin · shell:true si es position:absolute dentro de #editorShell (si no, position:fixed). Código propio. */
+const _edbDocked = new Set();
+// Controles flotantes del lienzo que van por encima de las ventanas (z-index mayor): el botón de aislar (abajo a la derecha) y la lengüeta del panel (arriba, centro).
+function _edbObstacles(){
+  const out = [];
+  for(const id of ['edIsoBtn', 'edPanelTab']){
+    const e = document.getElementById(id); if(!e) continue;
+    const cs = getComputedStyle(e); if(cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const r = e.getBoundingClientRect(); if(r.width > 0 && r.height > 0) out.push(r);
+  }
+  return out;
+}
+function _edbDock(pop, barId, cfg){
+  if(!pop) return;
+  pop._edbDock = Object.assign({ barId, gap: 6, margin: 4 }, cfg);
+  pop._edbSide = null;                 // abrir otra vez = empezar por el lado preferido
+  _edbDocked.add(pop);
+  _edbDockPlace(pop);
+}
+function _edbDockPlace(pop){
+  const d = pop && pop._edbDock; if(!d) return;
+  const bar = document.getElementById(d.barId);
+  if(!bar || !bar.classList.contains('visible')) return;
+  const horizBar = bar.classList.contains('horiz');
+  const br = bar.getBoundingClientRect();
+  const topLimit = _edBarTopLimit() + 2;
+  const obst = _edbObstacles();
+  // Las ventanas que el CSS tiene ocultas hasta abrirse (.open) se miden mostrándolas sin verse solo el tiempo de medir.
+  const wasHidden = getComputedStyle(pop).display === 'none';
+  if(wasHidden){ pop.style.visibility = 'hidden'; pop.style.display = 'flex'; }
+  const nat = d.natural || (horizBar ? 'row' : 'column');
+  const orients = d.setOrient ? [nat, nat === 'row' ? 'column' : 'row'] : [nat];
+  let best = null, applied = null;
+  for(const o of orients){
+    if(d.setOrient){ d.setOrient(pop, o); applied = o; }
+    const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    const base = d.order(horizBar, br, pw, ph);
+    const order = pop._edbSide && base.includes(pop._edbSide) ? [pop._edbSide].concat(base.filter(k => k !== pop._edbSide)) : base;
+    const r = _edbPlacePop(br, pw, ph, order, d.gap, d.margin, topLimit, obst);
+    r.o = o;
+    if(!best || r.bad < best.bad) best = r;
+    if(r.bad === 0) break;
+  }
+  if(d.setOrient && applied !== best.o) d.setOrient(pop, best.o);   // la última probada no es la elegida: dejar la elegida
+  let l = best.left, t = best.top;
+  if(d.shell){                         // position:absolute dentro del shell: coordenadas relativas a él
+    const sh = document.getElementById('editorShell');
+    const sr = sh ? sh.getBoundingClientRect() : { left: 0, top: 0 };
+    l -= sr.left; t -= sr.top;
+  }
+  pop.style.left = Math.round(l) + 'px';
+  pop.style.top  = Math.round(t) + 'px';
+  pop._edbSide = best.side;
+  if(wasHidden){ pop.style.display = ''; pop.style.visibility = ''; }
+}
+// Recoloca las ventanas abiertas (la barra se movió, giró o cambió de tamaño); olvida las que ya se cerraron.
+function _edbRedockAll(){
+  _edbDocked.forEach(pop => {
+    const d = pop._edbDock;
+    if(!d || !d.isOpen(pop)){ _edbDocked.delete(pop); return; }
+    _edbDockPlace(pop);
+  });
+}
+// Configuraciones de cada ventana (orden de lados = el que ya tenía cada una antes de la v43.11)
+const _EDB_ORD_BAR   = (h) => h ? ['below', 'above', 'right', 'left'] : ['right', 'left', 'below', 'above'];                       // paleta y pincel: debajo / a la derecha de la barra
+const _EDB_ORD_SIDES = (h, br, pw) => (window.innerWidth - br.right - 8 >= pw || window.innerWidth - br.right >= br.left) ? ['right', 'left', 'below', 'above'] : ['left', 'right', 'below', 'above'];   // grosor, cursor, iluminar: el lado con más sitio
+const _EDB_ORD_TOOL  = (h) => h ? ['above', 'below', 'right', 'left'] : ['right', 'left', 'below', 'above'];                       // tipo de objeto y deslizadores
+const _EDB_SET_LIST  = (pop, o) => { pop.classList.toggle('horiz-pop', o === 'row'); pop.style.flexDirection = o; };              // paleta y pincel (el CSS de .horiz-pop reparte la fila)
+const _EDB_SET_FLEX  = (pop, o) => { pop.style.flexDirection = o; };
 function edMinimize(){
   edMinimized=true;
   _edHeaderAutoHidden=false; // v40.41: por defecto manual (botón OCULTAR); _edMaybeHideHeaderForTyping la marca automática justo después de llamar aquí
@@ -33397,6 +33456,7 @@ function edInitDrawBar() {
     _edbY = Math.max(0, Math.min(H - bh, _st + dy));
     bar.style.left = _edbX + 'px';
     bar.style.top  = _edbY + 'px';
+    _edbRedockAll();   // v43.11: las ventanas abiertas de esta barra (paleta, pincel, grosor, opacidad…) la siguen mientras se arrastra
     // Snap de orientación: solo cambia al ENTRAR en zona de borde, nunca al salir
     const SNAP = 48;
     const wasHoriz = bar.classList.contains('horiz');
@@ -33416,6 +33476,7 @@ function edInitDrawBar() {
         _edbY = Math.max(0, Math.min(H - newBh, _edbY + adjY));
         bar.style.left = _edbX + 'px';
         bar.style.top  = _edbY + 'px';
+        _edbRedockAll();   // v43.11: la barra giró y cambió de forma: sus ventanas abiertas se recolocan (y giran si hace falta)
       }
     }
     // Fuera de rango: mantener orientación sin tocarla
@@ -33503,37 +33564,10 @@ function edInitDrawBar() {
 
   function _edbPositionBrushPop() {
     const pop = $('edb-brush-pop');
-    const bar = $('edDrawBar');
-    if (!pop || !bar) return;
-    const isHoriz = bar.classList.contains('horiz');
-    const br  = bar.getBoundingClientRect();
-    const shell = document.getElementById('editorShell');
-    const sr  = shell ? shell.getBoundingClientRect() : { left: 0, top: 0 };
-
-    // Medir tamaño sin mostrarlo
-    pop.style.visibility = 'hidden';
-    pop.style.display = 'flex';
-    const pw = pop.offsetWidth  || 44;
-    const ph = pop.offsetHeight || 44;
-    pop.style.display = '';
-    pop.style.visibility = '';
-
-    let left, top;
-    if (isHoriz) {
-      // Barra horizontal → popup debajo, centrado
-      left = br.left - sr.left + (br.width / 2) - pw / 2;
-      top  = br.bottom - sr.top + 6;
-    } else {
-      // Barra vertical → popup a la derecha, centrado verticalmente
-      left = br.right - sr.left + 6;
-      top  = br.top - sr.top + (br.height / 2) - ph / 2;
-    }
-    const sw2 = shell ? shell.offsetWidth  : window.innerWidth;
-    const sh2 = shell ? shell.offsetHeight : window.innerHeight;
-    left = Math.max(4, Math.min(sw2 - pw - 4, left));
-    top  = Math.max(4, Math.min(sh2 - ph - 4, top));
-    pop.style.left = left + 'px';
-    pop.style.top  = top  + 'px';
+    if (!pop || !$('edDrawBar')) return;
+    // v43.11: colocación común de las segundas barras — dentro de la zona útil (bajo la cabecera), gira fila↔columna si no cabe en la orientación
+    // de la barra sin taparla y la sigue cuando la barra se mueve (antes: una sola vez al abrirse, sin contar la cabecera). Ver _edbDock.
+    _edbDock(pop, 'edDrawBar', { isOpen: p => p.classList.contains('open'), order: _EDB_ORD_BAR, setOrient: _EDB_SET_LIST, shell: true, gap: 6, margin: 4 });
   }
 
   function _edbCloseBrushPop() {
@@ -33877,13 +33911,19 @@ function edInitDrawBar() {
   }
   // Expuesta globalmente: la necesita _edbCloseAllPopovers (fuera de este closure).
   window._edbCloseOffsetPop = _edbCloseOffsetPop;
-  function _edbOpenOffsetPop() {
+  // v43.11: ctx === 'vec' → lo abre el botón del cursor desplazado de la barra flotante VECTORIAL (esb-offset): mismo desplegable Zurda/Diestra, mismo
+  // comportamiento que op-vcof-btn del panel vectorial (Libre → cursor de dibujo _cof; NODOS → cursor de nodos _vcof).
+  function _edbOpenOffsetPop(ctx) {
     const pop = $('edb-offset-pop');
     if(!pop) return;
+    const vec = ctx === 'vec';
     const isOpen = pop.style.display === 'flex';
     if(isOpen){ _edbCloseOffsetPop(); return; }
     // Si offset activo → desactivar directamente sin abrir el popover
-    if(_edCursorOffset){
+    if(vec){
+      if(_edFreeActive() && _cof.on){ _cofSetOn(false); _vcofSyncBtn(); return; }
+      if(_vcof.on){ _vcofSetOn(false); return; }
+    } else if(_edCursorOffset){
       _cofSetOn(false);
       _edbSyncOffsetBtn();
       _edOffsetHide();
@@ -33891,22 +33931,12 @@ function edInitDrawBar() {
     }
     // Cerrar cualquier otro popup de las barras flotantes antes de abrir este.
     _edbCloseAllPopovers();
-    // Posicionar igual que edb-size-pop: al lado de la barra con más espacio
+    pop._vec = vec;
     pop.style.display = 'flex';
-    pop.style.left = '-9999px'; pop.style.top = '-9999px';
-    const bar = $('edDrawBar');
-    const br  = bar ? bar.getBoundingClientRect() : {left:0, right:0, top:0, bottom:0, width:0, height:0};
-    const pw  = pop.offsetWidth  || 130;
-    const ph  = pop.offsetHeight || 52;
-    const W   = window.innerWidth;
-    const GAP = 8;
-    const spaceRight = W - br.right - GAP;
-    const spaceLeft  = br.left - GAP;
-    // v42.64: mismo reparto que el de grosor (ver _edbPlacePop): al lado con más espacio y, si la barra es ancha y no cabe a ningún lado, debajo o encima
-    const _pos = _edbPlacePop(br, pw, ph, (spaceRight >= pw || spaceRight >= spaceLeft) ? ['right', 'left', 'below', 'above'] : ['left', 'right', 'below', 'above'], GAP, GAP);
-    pop.style.left = _pos.left + 'px';
-    pop.style.top  = _pos.top  + 'px';
+    // Colocación común de las segundas barras (ver _edbDock): al lado de la barra con más espacio dentro de la zona útil y, si no cabe sin taparla, debajo/encima o girado.
+    _edbDock(pop, vec ? 'edShapeBar' : 'edDrawBar', { isOpen: p => p.style.display === 'flex', order: _EDB_ORD_SIDES, natural: 'row', setOrient: _EDB_SET_FLEX, gap: 8, margin: 8 });
   }
+  window._edbOpenOffsetPop = _edbOpenOffsetPop;   // la usa la barra vectorial (edInitShapeBar)
   $('edb-offset')?.addEventListener('click', e => { e.stopPropagation(); _edbOpenOffsetPop(); });
   // Los botones del popover bloquean pointerdown/touchstart igual que edb-size-pop
   ['pointerdown','touchstart'].forEach(ev =>
@@ -33916,6 +33946,12 @@ function edInitDrawBar() {
     .forEach(({id, angle}) => {
       $(id)?.addEventListener('click', e => {
         e.stopPropagation();
+        if($('edb-offset-pop')._vec){   // v43.11: abierto desde la barra vectorial → lo mismo que op-vcof-pop-l/r del panel vectorial
+          $('edb-offset-pop').style.display = 'none';
+          if(_edFreeActive()){ _edCursorOffsetAngle = angle; _cofSetOn(true); _vcofSyncBtn(); return; }   // Libre: cursor de DIBUJO con esa inclinación
+          _vcof.angle = angle; _vcofSetOn(true);                                                         // NODOS: cursor de nodos
+          return;
+        }
         if(_edCursorOffset && _edCursorOffsetAngle === angle){
           _cofSetOn(false);
         } else {
@@ -33931,7 +33967,7 @@ function edInitDrawBar() {
   document.addEventListener('pointerdown', e => {
     const pop = $('edb-offset-pop');
     if(pop && pop.style.display === 'flex' &&
-       !pop.contains(e.target) && e.target.id !== 'edb-offset'){
+       !pop.contains(e.target) && e.target.id !== 'edb-offset' && !e.target.closest?.('#esb-offset')){
       _edbCloseOffsetPop();
     }
   }, { passive: true });
@@ -33953,21 +33989,9 @@ function edInitDrawBar() {
     if(!pop) return;
     // Cerrar cualquier otro popup de las barras flotantes antes de abrir este.
     _edbCloseAllPopovers();
-    // Posicionar igual que edb-offset-pop: al lado de la barra con más espacio
     pop.style.display = 'flex';
-    pop.style.left = '-9999px'; pop.style.top = '-9999px';
-    const bar = $('edDrawBar');
-    const br  = bar ? bar.getBoundingClientRect() : {left:0, right:0, top:0, bottom:0, width:0, height:0};
-    const pw  = pop.offsetWidth  || 100;
-    const ph  = pop.offsetHeight || 60;
-    const W   = window.innerWidth;
-    const GAP = 8;
-    const spaceRight = W - br.right - GAP;
-    const spaceLeft  = br.left - GAP;
-    // v42.64: mismo reparto que el de grosor (ver _edbPlacePop): al lado con más espacio y, si la barra es ancha y no cabe a ningún lado, debajo o encima
-    const _pos = _edbPlacePop(br, pw, ph, (spaceRight >= pw || spaceRight >= spaceLeft) ? ['right', 'left', 'below', 'above'] : ['left', 'right', 'below', 'above'], GAP, GAP);
-    pop.style.left = _pos.left + 'px';
-    pop.style.top  = _pos.top  + 'px';
+    // Colocación común de las segundas barras (ver _edbDock): igual que el desplegable del cursor desplazado.
+    _edbDock(pop, 'edDrawBar', { isOpen: p => p.style.display === 'flex', order: _EDB_ORD_SIDES, natural: 'row', setOrient: _EDB_SET_FLEX, gap: 8, margin: 8 });
   }
   // Los botones del popover bloquean pointerdown/touchstart igual que edb-size-pop
   ['pointerdown','touchstart'].forEach(ev =>
@@ -34151,41 +34175,10 @@ function _edbBuildPalette() {
 
 function _edbPositionPalette() {
   const pop = $('edb-palette-pop');
-  const bar = $('edDrawBar');
-  const sw  = $('edb-color');
-  if (!pop || !bar || !sw) return;
-
-  const isHoriz = bar.classList.contains('horiz');
-  const br = bar.getBoundingClientRect();
-  const shell = document.getElementById('editorShell');
-  const sr = shell ? shell.getBoundingClientRect() : { left: 0, top: 0 };
-
-  // Mostrar sin visibilidad para medir tamaño
-  pop.style.visibility = 'hidden';
-  pop.style.display = 'flex';
-  const pw = pop.offsetWidth || 44;
-  const ph = pop.offsetHeight || 200;
-  pop.style.display = '';
-  pop.style.visibility = '';
-
-  let left, top;
-  if (isHoriz) {
-    // Barra horizontal → paleta debajo
-    left = br.left - sr.left + (br.width / 2) - pw / 2;
-    top  = br.bottom - sr.top + 6;
-  } else {
-    // Barra vertical → paleta a la derecha
-    left = br.right - sr.left + 6;
-    top  = br.top - sr.top + (br.height / 2) - ph / 2;
-  }
-  // Ajustar para no salir del shell
-  const sw2 = shell ? shell.offsetWidth  : window.innerWidth;
-  const sh2 = shell ? shell.offsetHeight : window.innerHeight;
-  left = Math.max(4, Math.min(sw2 - pw - 4, left));
-  top  = Math.max(4, Math.min(sh2 - ph - 4, top));
-
-  pop.style.left = left + 'px';
-  pop.style.top  = top  + 'px';
+  if (!pop || !$('edDrawBar') || !$('edb-color')) return;
+  // v43.11: colocación común de las segundas barras (ver _edbDock): la columna de muestras (más alta que la zona útil en un móvil apaisado) pasa a fila
+  // compacta si no cabe, nunca queda bajo la cabecera ni fuera de la pantalla, y sigue a la barra cuando esta se mueve.
+  _edbDock(pop, 'edDrawBar', { isOpen: p => p.classList.contains('open'), order: _EDB_ORD_BAR, setOrient: _EDB_SET_LIST, shell: true, gap: 6, margin: 4 });
 }
 
 
@@ -34461,23 +34454,11 @@ function _edbOpenSizePop(btn, opts) {
     _edbSyncSize();
   }
   pop.style.display = 'flex';
-  pop.style.left = '-9999px'; pop.style.top = '-9999px';
   _edbSyncSizePreview();
-  // Posicionar al lado de la barra flotante correspondiente, adaptando según bordes de pantalla
-  const bar = $(isVec ? 'edShapeBar' : 'edDrawBar');
-  const br  = bar ? bar.getBoundingClientRect() : btn.getBoundingClientRect();
-  const pw  = pop.offsetWidth  || 170;
-  const ph  = pop.offsetHeight || 120;
-  const W   = window.innerWidth;
-  const GAP = 8;
-  // Al LADO de la barra, en el lado con más espacio (izquierda o derecha) y centrado respecto a ella, ajustado para no salir de pantalla.
-  // v42.64: si la barra es ancha (2 columnas, o una horizontal en un móvil) y a ningún lado cabe sin taparla, debajo o encima de ella
-  // (antes acababa encima de la barra); donde ya cabía al lado la colocación es idéntica a la de siempre.
-  const spaceRight = W - br.right - GAP;
-  const spaceLeft  = br.left - GAP;
-  const _pos = _edbPlacePop(br, pw, ph, (spaceRight >= pw || spaceRight >= spaceLeft) ? ['right', 'left', 'below', 'above'] : ['left', 'right', 'below', 'above'], GAP, GAP);
-  pop.style.left = _pos.left + 'px';
-  pop.style.top  = _pos.top  + 'px';
+  // Colocación común de las segundas barras (ver _edbDock): al LADO de la barra, en el lado con más espacio (izquierda o derecha) y centrado respecto a ella,
+  // dentro de la zona útil (bajo la cabecera). v42.64: si la barra es ancha (2 columnas, o una horizontal en un móvil) y a ningún lado cabe sin taparla,
+  // debajo o encima de ella. v43.11: además sigue a la barra cuando esta se mueve (antes se quedaba donde se abrió).
+  _edbDock(pop, isVec ? 'edShapeBar' : 'edDrawBar', { isOpen: p => p.style.display === 'flex', order: _EDB_ORD_SIDES, natural: 'row', gap: 8, margin: 8 });
 }
 
 function _edbSyncSize() {
@@ -35340,6 +35321,7 @@ function _edNodesOff(){
   if(window._edCurveVertIdx >= 0) was = true;
   window._edCurveVertIdx = -1;
   _vsNodeSel = null;   // v42.36
+  _vcofSyncBtn();      // v43.11: sin NODOS (y sin Libre) el cursor desplazado desaparece de la barra vectorial
   if(was) edRedraw();
   return was;
 }
@@ -35509,6 +35491,7 @@ function _esbActivateCurveUI(){
     _cb.style.color = '#FFE135';
     _cb.style.outline = '1px solid rgba(255,255,0,.5)';
   }
+  _vcofSyncBtn();   // v43.11: con NODOS encendido aparece el cursor desplazado de nodos en la barra
   // v41.85: repintar AHORA, con el estado ya puesto (curveActive='1' → _edCurveModeActive() es true). Antes cada llamador hacía
   // edRedraw() ANTES de llamar aquí —con NODOS aún apagado—, así que los nodos del objeto seleccionado no aparecían hasta el
   // siguiente redibujo (activar NODOS desde la barra flotante, con el panel plegado o la interfaz oculta).
@@ -35625,7 +35608,7 @@ function _esbSync(la) {
 // v42.64 — Qué iconos de la barra VECTORIAL sirven ahora (Alberto: «si no se ha establecido relleno no tiene sentido que aparezca la muestra de
 // color de relleno, solo la casilla; solo si se elige que sí, debe aparecer. Busca otros casos»):
 //  · muestra de relleno: solo con relleno (el objeto seleccionado o, sin objeto, el estilo del próximo). La casilla ▣ se queda siempre.
-//  · opacidad y desenfoque: actúan sobre el objeto seleccionado (sus manejadores no hacen nada sin él) → solo con un objeto vectorial seleccionado.
+//  · opacidad: actúa sobre el objeto seleccionado (su manejador no hace nada sin él) → solo con un objeto vectorial seleccionado. (v43.11: el desenfoque ya no está en la barra; vive solo en el panel de propiedades.)
 //  · NODOS: solo si la sesión tiene objetos con nodos que editar; encendido, nunca se oculta (hay que poder apagarlo).
 // El resto (tipo de objeto, color de línea, casilla de relleno, cuentagotas, grosor, deshacer/rehacer, OK) sirve siempre; ⊕ Fusionar ya era condicional.
 function _esbCtxUpdate(){
@@ -35637,8 +35620,8 @@ function _esbCtxUpdate(){
   const curveOn = $('esb-curve')?.dataset.curveActive === '1';
   _edbHide($('esb-fill'), !hasFill);
   _edbHide($('esb-opacity'), !hasTarget);
-  _edbHide($('esb-defocus'), !hasTarget);
   _edbHide($('esb-curve'), !(curveOn || _vsNodeLayers().length > 0));
+  _vcofSyncBtn();   // v43.11: el cursor desplazado (esb-offset) sirve con Libre o con NODOS encendido
   _edBarRefit(bar);
 }
 
@@ -35688,18 +35671,7 @@ function edInitShapeBar() {
     _esbX=Math.max(0,Math.min(W-bw,_sl+(ex-_sx)));
     _esbY=Math.max(0,Math.min(H-bh,_st+(ey-_sy)));
     bar.style.left=_esbX+'px'; bar.style.top=_esbY+'px';
-    // Reposicionar slider adjunto si está visible
-    const _sp2=$('esb-slider-panel');
-    if(_sp2&&_sp2.style.display!=='none'){
-      const _br2=bar.getBoundingClientRect();
-      const _pr2=_sp2.getBoundingClientRect();
-      const _isH=bar.classList.contains('horiz');
-      const _vw=window.innerWidth,_vh=window.innerHeight,_G=6;
-      let _l,_t;
-      if(_isH){_t=_br2.top-_pr2.height-_G>=0?_br2.top-_pr2.height-_G:_br2.bottom+_G;_l=Math.max(_G,Math.min(_vw-_pr2.width-_G,_br2.left+_br2.width/2-_pr2.width/2));}
-      else{_l=_br2.right+_G+_pr2.width<=_vw?_br2.right+_G:_br2.left-_pr2.width-_G;_t=Math.max(_G,Math.min(_vh-_pr2.height-_G,_br2.top+_br2.height/2-_pr2.height/2));}
-      _sp2.style.left=_l+'px'; _sp2.style.top=_t+'px';
-    }
+    _edbRedockAll();   // v43.11: las ventanas abiertas de esta barra (deslizador, grosor, tipo de objeto…) la siguen mientras se arrastra
     // Snap orientación — mismo umbral que edDrawBar
     const SNAP=48;
     const wasHoriz=bar.classList.contains('horiz');
@@ -35715,6 +35687,7 @@ function edInitShapeBar() {
         _esbX=Math.max(0,Math.min(W-nBw,_esbX+adjX));
         _esbY=Math.max(0,Math.min(H-nBh,_esbY+adjY));
         bar.style.left=_esbX+'px'; bar.style.top=_esbY+'px';
+        _edbRedockAll();   // v43.11: la barra giró y cambió de forma: sus ventanas abiertas se recolocan (y giran si hace falta)
       }
     }
   }, {passive:false});
@@ -35773,32 +35746,18 @@ function edInitShapeBar() {
     _edbCloseAllPopovers();
     panel._mode=mode;
     sl.min=minVal; sl.max=maxVal; sl.value=curVal;
-    const isHoriz=bar.classList.contains('horiz');
-    // Slider con MISMA orientación que la barra
-    // Barra horizontal → slider horizontal pegado arriba o abajo
-    // Barra vertical   → slider vertical pegado a derecha o izquierda
-    sl.style.writingMode=isHoriz?'horizontal-tb':'vertical-lr';
-    sl.style.width=isHoriz?'120px':'20px';
-    sl.style.height=isHoriz?'20px':'120px';
-    panel.style.flexDirection=isHoriz?'column':'row';
     panel.style.display='flex';
-    panel.style.left='-9999px'; panel.style.top='-9999px';
-    requestAnimationFrame(()=>{
-      const br=bar.getBoundingClientRect();
-      const pr=panel.getBoundingClientRect();
-      const vw=window.innerWidth, vh=window.innerHeight, GAP=6;
-      let left, top;
-      if(isHoriz){
-        // Barra horizontal: slider horizontal arriba o abajo
-        top = br.top-pr.height-GAP>=0 ? br.top-pr.height-GAP : br.bottom+GAP;
-        left = Math.max(GAP, Math.min(vw-pr.width-GAP, br.left+br.width/2-pr.width/2));
-      } else {
-        // Barra vertical: slider vertical a derecha o izquierda
-        left = br.right+GAP+pr.width<=vw ? br.right+GAP : br.left-pr.width-GAP;
-        top  = Math.max(GAP, Math.min(vh-pr.height-GAP, br.top+br.height/2-pr.height/2));
-      }
-      panel.style.left=left+'px'; panel.style.top=top+'px';
-    });
+    // Colocación común de las segundas barras (ver _edbDock). El deslizador tiene la MISMA orientación que la barra: barra horizontal → deslizador
+    // horizontal pegado encima o debajo; barra vertical → deslizador vertical pegado a la derecha o a la izquierda. v43.11: si no cabe así en la zona útil
+    // (bajo la cabecera) sin tapar la barra, gira; y sigue a la barra cuando esta se mueve o gira.
+    _edbDock(panel, barId, { isOpen:p=>p.style.display==='flex', order:_EDB_ORD_TOOL, gap:6, margin:6,
+      setOrient:(p,o)=>{
+        const h = o==='row';
+        sl.style.writingMode = h ? 'horizontal-tb' : 'vertical-lr';
+        sl.style.width  = h ? '120px' : '20px';
+        sl.style.height = h ? '20px'  : '120px';
+        p.style.flexDirection = h ? 'column' : 'row';
+      } });
     sl._onInput=onInput; sl._onChange=onChange;
   }
   function _esbHideSlider(){ const p=$('esb-slider-panel'); if(p){p.style.display='none';p._mode=null;} }
@@ -35819,7 +35778,7 @@ function edInitShapeBar() {
   document.addEventListener('pointerdown', e => {
     const panel = $('esb-slider-panel');
     if (panel && panel.style.display === 'flex' && !panel.contains(e.target) &&
-        e.target.id !== 'esb-opacity' && e.target.id !== 'esb-defocus' && e.target.id !== 'esb-curve' && e.target.id !== 'edb-opacity') {
+        e.target.id !== 'esb-opacity' && e.target.id !== 'esb-curve' && e.target.id !== 'edb-opacity') {
       // v41.47 — EL SLIDER DE CURVATURA NO SE CIERRA AL TOCAR FUERA. Este cierre (v40.70) está pensado
       // para el slider de OPACIDAD, que es un popup puntual. El de curvatura es parte del MODO NODOS: se
       // abre al activar NODOS y debe quedarse hasta desactivarlo (ver el listener de #esb-curve:
@@ -35865,19 +35824,6 @@ function edInitShapeBar() {
     );
   });
 
-  // Desenfoque (v42.51) — slider adjunto a la barra, igual que Opacidad (0 = nítido); también en selección múltiple (_vsEach)
-  $('esb-defocus')?.addEventListener('click', e => {
-    if(_locked) return; e.stopPropagation();
-    const la=edSelectedIdx>=0?edLayers[edSelectedIdx]:null;
-    _esbShowSlider('defocus', 0, 100, Math.round(_edDf(la)),
-      v=>{ const l=edSelectedIdx>=0?edLayers[edSelectedIdx]:null; if(l){ _edSetDf(l, v); _vsEach(l, p=>{ _edSetDf(p, v); }); edRedraw();
-        // Sincronizar el deslizador del panel si está abierto
-        const _dsl=$('op-line-defocus')||$('op-shape-defocus'); if(_dsl){ _dsl.value=v; _edUpdateBubble(_dsl,''); }
-      } },
-      v=>{ _edShapePushHistory(); }
-    );
-  });
-
   // ── V⟺C curva de vértice ──
   $('esb-curve')?.addEventListener('click', e => {
     if(_locked) return; e.stopPropagation();
@@ -35889,6 +35835,8 @@ function edInitShapeBar() {
       btn.style.background=''; btn.style.color='rgba(255,255,255,1)'; btn.style.outline='';
       window._edCurveVertIdx=-1;
       _esbHideSlider();
+      if(_vcof.on) _vcofSetOn(false);   // v43.11: como al apagar NODOS en el panel, el cursor de nodos se apaga con él
+      _vcofSyncBtn();
       edRedraw();
       return;
     }
@@ -35901,6 +35849,13 @@ function edInitShapeBar() {
     // v41.85: _esbActivateCurveUI() activa el estado Y repinta (antes se repintaba ANTES de activarlo y los nodos no se veían)
     _esbActivateCurveUI();
     // El slider permanece abierto hasta que se desactive V⟺C pulsando el botón de nuevo
+  });
+
+  // v43.11 — Cursor desplazado: el mismo botón del panel vectorial (op-vcof-btn). Libre → cursor de dibujo; NODOS → cursor de nodos. Pulsarlo apagado
+  // abre el desplegable Zurda/Diestra (el mismo de la barra de dibujo a mano) y encendido lo apaga.
+  $('esb-offset')?.addEventListener('click', e => {
+    if(_locked) return; e.stopPropagation();
+    window._edbOpenOffsetPop?.('vec');
   });
 
   // Deshacer/Rehacer
@@ -45018,15 +44973,11 @@ function EditorView_init(){
     _esbMarkActivePop();
     const bar=$('edShapeBar'), btn=$('esb-shapes');
     if(!bar||!btn) return;
-    const isH=bar.classList.contains('horiz');
-    const br=bar.getBoundingClientRect();
     _esbPopEl.style.display='flex';
-    const pw=_esbPopEl.offsetWidth||160, ph=_esbPopEl.offsetHeight||52;
-    // v42.64: barra horizontal → encima (o debajo); vertical → a la derecha (o a la izquierda); y si la barra es ancha (2 columnas) y no cabe
-    // a ningún lado sin taparla, el otro eje (antes quedaba encima de la barra en móviles de ~410 px). Donde ya cabía, igual que siempre.
-    const _pos=_edbPlacePop(br,pw,ph,isH?['above','below','right','left']:['right','left','below','above'],8,4);
-    _esbPopEl.style.left=_pos.left+'px';
-    _esbPopEl.style.top=_pos.top+'px';
+    // Colocación común de las segundas barras (ver _edbDock). v42.64: barra horizontal → encima (o debajo); vertical → a la derecha (o a la izquierda); y si la
+    // barra es ancha (2 columnas) y no cabe a ningún lado sin taparla, el otro eje. v43.11: dentro de la zona útil (bajo la cabecera), gira fila↔columna si la fila
+    // no cabe y sigue a la barra cuando esta se mueve.
+    _edbDock(_esbPopEl,'edShapeBar',{ isOpen:p=>p.style.display==='flex', order:_EDB_ORD_TOOL, natural:'row', setOrient:_EDB_SET_FLEX, gap:8, margin:4 });
     setTimeout(()=>{
       window._esbPopClose=ev=>{
         if(!ev.target.closest('#esb-shapes-pop')&&!ev.target.closest('#esb-shapes'))
