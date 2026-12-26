@@ -574,7 +574,81 @@ const WorkStore = (() => {
     if (!dir) return;
     try { await dir.removeEntry(id + '.json'); } catch(e) {}
     try { await dir.removeEntry(id + _COVER_SUFFIX); } catch(e) {}
+    try { for (const b of await _bkEntries(dir, id)) { try { await dir.removeEntry(b.name); } catch(_) {} } } catch(e) {}   // v43.14: sus copias de seguridad
     _lastWrite.delete(id);
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+     v43.14 — COPIAS DE SEGURIDAD DE LA VERSIÓN DEL DISPOSITIVO (archivos propios en OPFS)
+     Alberto (2026-12-26): «la versión de la nube ha podido machacar la versión local y la opción de recuperar ni siquiera aparece».
+     Causa: al bajar la nube sobre una copia local, la copia anterior viajaba en el índice de localStorage (localEditorData), que
+     descarta lo que pasa de _LOCAL_BACKUP_MAX_CHARS (1,2 M de caracteres, ver _stripHeavy): con una obra pesada no quedaba NADA y el
+     archivo local se sobrescribía con la nube. Ahora la copia es un archivo aparte, en la misma carpeta de OPFS y sin tope de tamaño:
+         <id>.bk-<tipo><guardado>-<creado>.json      tipo «l» = versión local que sustituyó la nube · «a» = autoguardado descartado
+     «guardado» = instante (ms) del contenido de la copia; «creado» = cuándo se apartó. Se guardan las 2 más nuevas de cada tipo, y de más de
+     30 días solo la más nueva de su tipo. El barrido de huérfanos (my-works.js) y el borrado de la obra (_opfsDelete) las conocen.
+     Estándar seguido: la «copia en conflicto» de los clientes de sincronización de archivos (Dropbox: help.dropbox.com/organize/conflicted-copy): la versión que no se
+     abre no se destruye, se aparta y se puede recuperar.
+  ══════════════════════════════════════════════════════════════ */
+  const _BK_KEEP = 2, _BK_MAX_AGE = 30 * 86400000;
+  const _BK_RE = /^(.+)\.bk-([la])(\d+)-(\d+)\.json$/;
+  async function _bkEntries(dir, id) {
+    const out = [];
+    try {
+      for await (const [name] of dir.entries()) {
+        const m = _BK_RE.exec(name);
+        if (m && m[1] === id) out.push({ name, kind: m[2], saved: +m[3], created: +m[4] });
+      }
+    } catch (_) {}
+    out.sort((a, b) => b.created - a.created);   // la más nueva primero
+    return out;
+  }
+  async function _bkPrune(dir, id) {
+    const all = await _bkEntries(dir, id), now = Date.now();
+    for (const kind of ['l', 'a']) {
+      const mine = all.filter(e => e.kind === kind);
+      for (let i = 0; i < mine.length; i++) {
+        if (i >= _BK_KEEP || (i > 0 && now - mine[i].created > _BK_MAX_AGE)) { try { await dir.removeEntry(mine[i].name); } catch (_) {} }
+      }
+    }
+  }
+  // Copias de seguridad de la obra, de la más nueva a la más antigua: [{name, kind:'l'|'a', saved, created}]
+  async function backupList(id) {
+    const dir = await _opfsRoot();
+    return dir ? _bkEntries(dir, id) : [];
+  }
+  // Aparta una copia y comprueba que quedó entera. payload = lo necesario para volver a esa versión. Devuelve {name, kind, saved, created}
+  // o null si NO se pudo (sin OPFS, sin espacio…): quien llama decide si sigue o no — nunca se da por hecha.
+  async function backupPut(id, kind, savedMs, payload) {
+    const dir = await _opfsRoot();
+    if (!dir || !id || (kind !== 'l' && kind !== 'a')) return null;
+    const created = Date.now(), saved = Math.max(0, Math.round(+savedMs || 0));
+    const name = id + '.bk-' + kind + saved + '-' + created + '.json';
+    try {
+      const json = JSON.stringify(payload);
+      const fh = await dir.getFileHandle(name, { create: true });
+      const ws = await fh.createWritable();
+      await ws.write(json);
+      await ws.close();
+      const f = await (await dir.getFileHandle(name)).getFile();
+      if (f.size < json.length) throw new Error('copia incompleta');   // UTF-8 ocupa ≥ 1 byte por unidad: más corto = truncada
+    } catch (e) {
+      try { await dir.removeEntry(name); } catch (_) {}
+      console.warn('[WorkStore] copia de seguridad:', e);
+      return null;
+    }
+    try { await _bkPrune(dir, id); } catch (_) {}
+    return { name, kind, saved, created };
+  }
+  async function backupRead(name) {
+    const dir = await _opfsRoot();
+    if (!dir || !_BK_RE.test(String(name))) return null;
+    try { const f = await (await dir.getFileHandle(name)).getFile(); return JSON.parse(await f.text()); } catch (_) { return null; }
+  }
+  async function backupDelete(name) {
+    const dir = await _opfsRoot();
+    if (!dir || !_BK_RE.test(String(name))) return false;
+    try { await dir.removeEntry(name); return true; } catch (_) { return false; }
   }
 
   // Mueve a la carpeta OPFS del usuario ya autenticado el archivo pesado
@@ -804,6 +878,7 @@ const WorkStore = (() => {
     getCover,
     verifySaved,
     stashFull,
+    backupPut, backupList, backupRead, backupDelete,   // v43.14: copias de seguridad de la versión del dispositivo
     updateMeta,
     save,
     remove,

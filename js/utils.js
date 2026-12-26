@@ -438,7 +438,11 @@ const _CREDITS_TECH = [
   // v43.12 — Óleo: pincel de cerdas con carga, gasto y arrastre de pintura (js/oil.js; editor.js · _edOilStroke); v43.13: longitud del arrastre (Smudge Length de Krita) y núcleo (propio)
   { nameKey: 'credits_techOilName',        descKey: 'credits_techOilDesc',        metaKey: 'credits_techOilMeta',        url: 'https://helpx.adobe.com/photoshop/using/painting-mixer-brush.html' },
   { nameKey: 'credits_techOilBristleName', descKey: 'credits_techOilBristleDesc', metaKey: 'credits_techOilBristleMeta', url: 'https://doi.org/10.1145/1809939.1809943' },
-  { nameKey: 'credits_techOilMixName',     descKey: 'credits_techOilMixDesc',     metaKey: 'credits_techOilMixMeta',     url: 'https://github.com/rvanwijnen/spectral.js' }
+  { nameKey: 'credits_techOilMixName',     descKey: 'credits_techOilMixDesc',     metaKey: 'credits_techOilMixMeta',     url: 'https://github.com/rvanwijnen/spectral.js' },
+  // v43.14 — Óleo: el trazo nace en punta y su ancho sigue la presión del lápiz (js/oil.js; editor.js · _edOilPress, _edOilPenGate, _edOilMove); barra flotante propia (editor.js · edInitOilBar)
+  { nameKey: 'credits_techOilTipName',     descKey: 'credits_techOilTipDesc',     metaKey: 'credits_techOilTipMeta',     url: 'https://helpx.adobe.com/photoshop/desktop/apply-painting-techniques/fill-objects-selections-layers/brush-dynamics-settings.html' },
+  // v43.14 — copias de seguridad al resolver conflictos (la versión que no se abre se aparta, no se destruye): storage.js · backupPut; my-works.js · _mcOpenWorkForEdit; editor.js · _edRestoreBackup
+  { nameKey: 'credits_techBackupName',     descKey: 'credits_techBackupDesc',     metaKey: 'credits_techBackupMeta',     url: 'https://help.dropbox.com/organize/conflicted-copy' }
 ];
 
 function _creditsRowHtml(lib) {
@@ -829,6 +833,39 @@ function _appConfirmGetEl() {
     document.body.appendChild(el);
   }
   return el;
+}
+
+// v43.14 — cuadro de VARIAS opciones, apiladas, con el estilo de appConfirm. Resuelve el índice del botón pulsado (0…) o -1 si se cancela
+// (botón de cancelar, tocar fuera o Escape). choices: textos (admiten saltos de línea); opts.onMount(overlay): para cerrar el paso a lo de detrás.
+function appChoice(msg, choices, cancelLabel, opts) {
+  return new Promise(resolve => {
+    const ov = document.createElement('div');
+    ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('data-app-choice', '');
+    ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.55);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box';
+    const card = document.createElement('div');
+    card.style.cssText = 'background:#fff;border:2.5px solid #000;border-radius:16px;padding:20px 16px 12px;width:100%;max-width:380px;box-shadow:4px 4px 0 #000;max-height:100%;overflow:auto;box-sizing:border-box';
+    const p = document.createElement('p');
+    p.style.cssText = 'font-family:sans-serif;font-size:.92rem;font-weight:700;text-align:center;margin:0 0 14px;line-height:1.4;color:#000;white-space:pre-line';
+    p.textContent = msg;
+    card.appendChild(p);
+    const onKey = e => { if (e.key === 'Escape') done(-1); };
+    let finished = false;
+    const done = v => { if (finished) return; finished = true; document.removeEventListener('keydown', onKey, true); ov.remove(); resolve(v); };
+    const mk = (label, bg, v) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = label;
+      b.style.cssText = 'display:block;width:100%;margin:0 0 8px;padding:11px 12px;border:2px solid #000;border-radius:10px;font-weight:900;font-size:.88rem;line-height:1.35;cursor:pointer;background:' + bg + ';box-shadow:2px 2px 0 #000;color:#000;white-space:pre-line;font-family:sans-serif';
+      b.addEventListener('click', e => { e.stopPropagation(); done(v); });
+      card.appendChild(b);
+    };
+    (choices || []).forEach((label, i) => mk(label, i === 0 ? '#ffe566' : '#fff', i));
+    mk(cancelLabel || I18n.t('cancel'), '#fff', -1);
+    ov.addEventListener('click', e => { if (e.target === ov) done(-1); });
+    document.addEventListener('keydown', onKey, true);
+    ov.appendChild(card);
+    document.body.appendChild(ov);
+    try { if (opts && typeof opts.onMount === 'function') opts.onMount(ov); } catch (_) {}
+  });
 }
 
 function appConfirm(msg, onOk, okLabel, onCancel) {  // onCancel (opcional, v40.49): se llama al pulsar Cancelar

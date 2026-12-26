@@ -1,6 +1,6 @@
 /* Comxow/COMXOW, creada por A. Gavina Costero  2026, contacto@comxow.com */
 /* ============================================================
-   oil.js — MOTOR DE PINTURA AL ÓLEO (v43.13)
+   oil.js — MOTOR DE PINTURA AL ÓLEO (v43.14)
 
    Módulo INDEPENDIENTE del editor (no toca el DOM, no sabe nada de capas ni de historial): recibe una «superficie»
    de píxeles RGBA y pinta en ella con un pincel de cerdas que se carga de color, lo gasta y arrastra la pintura húmeda.
@@ -14,7 +14,21 @@
      su propia carga, su propio gasto y su propio color recogido: de ahí salen las vetas de un pincel de verdad.
    · CARGA (fresca): al rellenar, cada cerda recibe el color y una cantidad de pintura (con variaciones). Se gasta con la
      DISTANCIA recorrida y, al agotarse, el trazo pierde opacidad cerda a cerda (unas se secan antes que otras →
-     pincel seco con vetas). «Carga» = cuántos diámetros de pincel dura una carga.
+     pincel seco con vetas). «Carga» = cuántos diámetros de pincel dura la pintura de un trazo; con Carga 100 no se agota NUNCA durante el trazo.
+     El editor recarga el pincel solo al empezar cada trazo (equivale a recargarlo al levantarlo). PINCEL SECO (dry): el pincel sin pintura fresca;
+     solo recoge y arrastra la que ya hay en la capa.
+   · PUNTA FINA: el trazo NACE EN PUNTA, como el de un pincel redondo de punta fina. El ancho relativo f (0…1 del «Grosor») crece con la distancia recorrida desde el
+     inicio del trazo: f = sen(π/2 · distancia / (TIPL · tamaño)), o sea hasta TIPL diámetros de pincel, con una curva de seno (nace en punta, se ensancha deprisa y se
+     redondea hasta el ancho completo, sin ángulos). Para hacer ese ancho el pincel se CIERRA, como el de verdad cuando se apoya solo la punta: todas las cerdas se
+     juntan (posiciones y radios a escala f; cada punto sigue cubierto por las mismas cerdas, así que la opacidad no cambia). Cuando la escala dejaría las cerdas más
+     finas que RMIN (≈ 1 px: la línea saldría a puntos) se quedan en ese mínimo y se dejan fuera las de la periferia (tocan las N·(f/fm)² del centro: la espiral áurea las
+     ordena de dentro a fuera, y cada cerda conserva su sitio, así que la punta también lleva las vetas). Es la misma idea que el «Fade» del control de tamaño de
+     Photoshop («Dinámica de forma») y el sensor «Fade» de Krita (el tamaño depende de la distancia recorrida desde el comienzo del trazo, proporcional al tamaño del
+     pincel); el mecanismo (qué cerdas tocan y con qué radio) es propio.
+   · PRESIÓN (lápiz de tableta): el ancho también sigue la presión del lápiz: f = presión × punta fina. Cada punto del trazo puede llevar una presión 0…1 (strokePoly)
+     y el ancho es lineal con ella, con un mínimo PMIN, como el «Pen Pressure» del tamaño de Photoshop (con su diámetro mínimo) y el sensor «Pressure» de Krita.
+     «Grosor» = el ancho con la presión máxima. La presión se suaviza a lo largo de la distancia (PSM · tamaño del pincel; los lápices la dan a saltos y con ruido) y se
+     MULTIPLICA con la punta fina, que es como combina Krita varios sensores del tamaño por defecto. Sin presión (dedo, ratón) vale 1 y no cambia nada.
    · PINTURA RECOGIDA (arrastre): cada cerda recoge la pintura que ya hay bajo ella en la capa y la suelta más adelante
      (arrastra la pintura anterior). Este mecanismo NO depende de la carga: un pincel seco sigue mezclando y arrastrando
      los colores ya pintados con la misma fuerza. «Arrastre» = cuánto recoge y cuánto arrastra.
@@ -41,9 +55,11 @@
    API (window.OilPaint):
      create({size, opacity, load, drag, seed}) → pincel
      pincel.refill(r,g,b)        rellena de color (carga completa, sin pintura recogida)
+     pincel.dry()                pincel SECO: sin pintura fresca (solo arrastra y mezcla la de la capa)
      pincel.setSize(px) · setParams({opacity,load,drag}) · level() → 0…1 carga que queda · color → [r,g,b]
-     pincel.stroke(surf, x0,y0, x1,y1, first) → {x,y,w,h}|null   un trozo del trazo (first = true en el primer punto)
-     pincel.strokePoly(surf, [x0,y0,x1,y1,…], first) → {x,y,w,h}|null   varios tramos seguidos con una sola lectura/escritura
+     pincel.stroke(surf, x0,y0, x1,y1, first[, p0,p1]) → {x,y,w,h}|null   un trozo del trazo (first = true en el primer punto; p0,p1 = presión 0…1, opcional)
+     pincel.strokePoly(surf, [x0,y0,x1,y1,…], first[, [p0,p1,…]]) → {x,y,w,h}|null   varios tramos seguidos con una sola lectura/escritura
+                                 (las presiones, si se dan, son una por punto; sin ellas = presión máxima, como con el dedo o el ratón)
      pincel.endStroke(descartar) fin del trazo (suelta la pintura recogida; la carga fresca se conserva). descartar = true: el trazo se revierte
                                  (lo pintado lo deshace quien llama) y la carga vuelve a la que había al empezarlo
      makeMemSurface(w,h)         superficie en memoria (pruebas)
@@ -66,6 +82,10 @@
   var CORE = 0.97;           // NÚCLEO: el arrastre nunca deja un píxel por debajo de esta fracción de la opacidad que tenía al empezar el trazo
   var TS = 32;               // lado (px) de las baldosas con las que se recuerda la opacidad de antes del trazo
   var LC0 = 0.15, LC1 = 0.50, LCP = 0.8;   // longitud de arrastre (en diámetros de pincel) = LC0 + LC1·Arrastre^LCP (Arrastre 0…1)
+  var TIPL = 1.6;            // PUNTA FINA: diámetros de pincel que recorre el trazo hasta llegar al ancho completo
+  var RMIN = 0.95;           // radio mínimo (px) de una cerda al cerrar el pincel (punta fina / poca presión): una línea continua, nunca puntos sueltos
+  var PMIN = 0.05;           // PRESIÓN: valor mínimo que cuenta (igual que en el resto de herramientas del editor: nunca desaparece del todo)
+  var PSM = 0.10, PSL = 1.5; // suavizado de la presión a lo largo de la distancia: PSM · tamaño de pincel (mínimo PSL px)
   var S2L = new Float32Array(256);
   var L2S = new Uint8Array(4097);
   (function () {
@@ -142,6 +162,9 @@
     this.drag = clamp(o.drag == null ? 50 : +o.drag, 0, 100);
     this.color = [0, 0, 0];
     this._frac = 0;                 // carga media que queda (para conservarla si se cambia el tamaño)
+    this._td = 0;                   // distancia recorrida desde el inicio del trazo (px), para la punta fina
+    this._tn = 0; this._tsc = 1; this._tg = 1;   // toque actual: cerdas que tocan, escala de sus posiciones y de sus radios (punta fina + presión)
+    this._ps = 1;                   // presión suavizada (PMIN…1) del toque anterior
     this._rem = 0;                  // distancia recorrida desde el último toque
     this._dab = 0;
     this._build();
@@ -184,7 +207,9 @@
   // Valores que dependen de los parámetros y del tamaño.
   Brush.prototype._derive = function () {
     var rho0 = this.rho0, s = Math.max(1, 0.6 * rho0), j, neff = 0;
-    this.spacing = s;
+    this.spacing = s; this.rmin = Math.max(RMIN, 0.7 * s);   // radio mínimo de una cerda al cerrar el pincel: con toques más separados que su diámetro la línea saldría a puntos
+    this.gm = Math.min(1, this.rmin / rho0);                  // escala mínima de las cerdas (rmin respecto de su radio normal)
+    this._pk = 1 - Math.exp(-s / Math.max(PSL, PSM * this.size));   // peso de cada toque en el suavizado de la presión
     for (j = -40; j <= 40; j++) { var q = Math.abs(j) * s / rho0; if (q < 1) neff += KW[Math.min(255, (q * q * 256) | 0)]; }
     this.neff = Math.max(1, neff);
     var d01 = this.drag / 100;
@@ -194,9 +219,18 @@
     this.PD2 = 1 - Math.exp(-2 * this.spacing / (this.size * (LC0 + LC1 * Math.pow(d01, LCP))));   // pérdida de lo que lleva cuando hay menos pintura debajo: longitud de arrastre (cada dos toques)
     this.SM2 = 1 - (1 - this.SM) * (1 - this.SM);               // (cada cerda alterna) con el doble de fuerza: mitad de coste
     this.contam = 0.9 * d01;
-    this.loadLen = 1.5 * Math.pow(20, this.load / 100);        // diámetros de pincel que dura una carga
+    var ld = this.load / 100;                                    // diámetros de pincel que dura la pintura de un trazo (Infinity con Carga 100: no se agota nunca;
+    this.loadLen = ld >= 1 ? Infinity : 1.5 * Math.pow(20, ld) / (ld <= 0.9 ? 1 : 1 - (ld - 0.9) / 0.1);   // de 90 a 100 crece sin saltos hasta infinito)
     var aT = Math.min(0.99, this.opacity);
     this.aDab = 1 - Math.pow(1 - aT, 1 / this.neff);
+    // Pincel cerrado (punta fina / poca presión): cuanto menor es el radio de las cerdas, menos toques se solapan a lo largo del trazo; para que la opacidad no dependa del ancho
+    // cada toque deposita más (la misma cuenta que arriba con los toques que de verdad se solapan a ese radio). Tabla de 17 escalas, de gm a 1.
+    this._adT = new Float32Array(17);
+    for (var kk = 0; kk <= 16; kk++) {
+      var rr = Math.max((this.gm + (1 - this.gm) * kk / 16) * rho0, this.rmin), ne = 0;
+      for (j = -40; j <= 40; j++) { var q2 = Math.abs(j) * s / rr; if (q2 < 1) ne += KW[Math.min(255, (q2 * q2 * 256) | 0)]; }
+      this._adT[kk] = 1 - Math.pow(1 - aT, 1 / Math.max(1, ne));
+    }
   };
 
   Brush.prototype.setParams = function (p) {
@@ -230,6 +264,28 @@
     this._setColor(r, g, b);
     for (var i = 0; i < this.N; i++) { this.m[i] = this.cap[i]; this.ck[i] = 0; this.ct[i] = 0; this.ci[i] = 0; }
     this._tiles = null; this._frac = 1; this._rem = 0;
+  };
+
+  // Pincel SECO: sin pintura fresca. No deposita color nuevo; recoge y arrastra la pintura que ya hay en la capa (lo recogido y el arrastre no dependen de la carga).
+  Brush.prototype.dry = function () {
+    for (var i = 0; i < this.N; i++) { this.m[i] = 0; this.ck[i] = 0; this.ct[i] = 0; this.ci[i] = 0; }
+    this._tiles = null; this._frac = 0; this._rem = 0;
+  };
+
+  // ANCHO del toque (punta fina × presión). f = ancho relativo (0…1) = presión suavizada × sen(π/2 · td / (TIPL · tamaño)), con td = px desde el inicio del trazo y pr = presión.
+  // El pincel se cierra a escala g = f (posiciones y radios) con las cerdas ≥ RMIN: si f es menor que gm = RMIN/ρ0 la escala se queda en gm y solo tocan las n = N·(f/gm)² del
+  // centro (la espiral áurea las ordena de dentro a fuera), repartidas en el radio que falta para que el ancho total sea f · tamaño. La cobertura (cerdas por punto) es siempre la del
+  // pincel completo, así que la opacidad no depende del ancho. k = peso de este toque en el suavizado de la presión (1 = el primero del trazo).
+  Brush.prototype._tip = function (td, pr, k) {
+    var p = pr >= PMIN ? (pr > 1 ? 1 : pr) : PMIN;               // (un valor que no sea número cuenta como el mínimo: no puede estropear el pincel)
+    this._ps += (p - this._ps) * k;
+    var L = TIPL * this.size, f = this._ps;
+    if (td < L) f *= Math.sin((td > 0 ? td / L : 0) * 1.5707963);
+    if (f >= 1) { this._tn = this.N; this._tsc = 1; this._tg = 1; return; }
+    var gm = this.gm, g = f > gm ? f : gm, n = f >= gm ? this.N : Math.ceil(this.N * (f / gm) * (f / gm));
+    if (n < 1) n = 1; else if (n > this.N) n = this.N;
+    var rc = f * this.size * 0.5 - g * this.rho0, rf = (this.size * 0.5 - this.rho0) * Math.sqrt(n / this.N);
+    this._tn = n; this._tg = g; this._tsc = rc > 0 && rf > 0 ? rc / rf : 0;
   };
 
   // Carga media que queda, 0…1
@@ -267,17 +323,19 @@
   };
 
   // Un toque del pincel sobre la ventana W {d32,x0,y0,w,h,blk}, centrado en (x,y) (coordenadas de la superficie).
-  Brush.prototype._stamp = function (W, x, y, adv) {
+  Brush.prototype._stamp = function (W, x, y, adv, nAct, kS, kR) {
     var N = this.N, ox = this.ox, oy = this.oy, rhoA = this.rho, m = this.m, cap = this.cap, rate = this.rate;
     var ck = this.ck, ci = this.ci, ct = this.ct, cc = this.cc, ksA = this.ks, crA = this.cr;
     var d32 = W.d32, ww = W.w, wh = W.h, blk = W.blk, wx0 = W.x0, wy0 = W.y0, a0 = W.a0, CORE255 = CORE / 255;
     var px0 = x - wx0, py0 = y - wy0;
-    var P = this.P2, PD = this.PD2, SM = this.SM2, contam = this.contam, aDab = this.aDab, needPick0 = this.drag > 0;
+    var P = this.P2, PD = this.PD2, SM = this.SM2, contam = this.contam, aDab = kR >= 1 ? this.aDab : this._adT[((kR - this.gm) / (1 - this.gm) * 16 + 0.5) | 0], needPick0 = this.drag > 0;
     var par = (this._dab = (this._dab + 1) | 0) & 1;
-    var cons = adv / (this.loadLen * this.size);
+    var cons = adv / (this.loadLen * this.size), rmin = this.rmin;
     var i, xx, yy;
-    for (i = 0; i < N; i++) {
-      var cx = px0 + ox[i], cy = py0 + oy[i], r = rhoA[i], r2 = r * r;
+    for (i = 0; i < nAct; i++) {
+      var cx = px0 + ox[i] * kS, cy = py0 + oy[i] * kS, r = rhoA[i], r2;
+      if (kR < 1) { var rs = r * kR, rf = r < rmin ? r : rmin; r = rs > rf ? rs : rf; }   // pincel cerrado (punta fina / poca presión): cerdas más finas, con un mínimo para que la línea sea continua
+      r2 = r * r;
       var xa = Math.floor(cx - r), xb = Math.ceil(cx + r), ya = Math.floor(cy - r), yb = Math.ceil(cy + r);
       if (xa < 0) xa = 0; if (ya < 0) ya = 0; if (xb > ww - 1) xb = ww - 1; if (yb > wh - 1) yb = wh - 1;
       if (xb < xa || yb < ya) continue;
@@ -393,18 +451,19 @@
   // Un tramo poligonal del trazo: P = [x0,y0, x1,y1, …] (al menos un punto). first = true en el primer punto (toque inicial).
   // Todos los tramos se pintan con UNA sola lectura y UNA sola escritura de la superficie (en el editor son getImageData/putImageData:
   // lo caro es cada viaje al lienzo, no el cálculo). Los toques se reparten por la distancia recorrida, sin importar cómo se corte el trazo.
-  Brush.prototype.strokePoly = function (surf, P, first) {
+  Brush.prototype.strokePoly = function (surf, P, first, PR) {
     var n = P.length >> 1;
     if (n < 1) return null;
-    var s = this.spacing, pts = [], advs = [], j;
-    if (first) { this._tiles = null; for (var q = 0; q < this.N; q++) { this.ck[q] = 0; this.ct[q] = 0; this.ci[q] = 0; } pts.push(P[0], P[1]); advs.push(0.25 * this.size); this._rem = 0; this._m0.set(this.m); this._dab0 = this._dab; this._m0ok = true; }
+    if (!PR || PR.length < n) PR = null;                      // presiones: una por punto; sin ellas, presión máxima
+    var s = this.spacing, pts = [], advs = [], tds = [], prs = [], j;   // tds = distancia (px) desde el inicio del trazo a cada toque; prs = su presión
+    if (first) { this._tiles = null; for (var q = 0; q < this.N; q++) { this.ck[q] = 0; this.ct[q] = 0; this.ci[q] = 0; } pts.push(P[0], P[1]); advs.push(0.25 * this.size); tds.push(0); prs.push(PR ? PR[0] : 1); this._td = 0; this._rem = 0; this._m0.set(this.m); this._dab0 = this._dab; this._m0ok = true; }
     var minx = P[0], maxx = P[0], miny = P[1], maxy = P[1];
     for (j = 1; j < n; j++) {
       var ax = P[j * 2 - 2], ay = P[j * 2 - 1], bx = P[j * 2], by = P[j * 2 + 1];
       if (bx < minx) minx = bx; if (bx > maxx) maxx = bx; if (by < miny) miny = by; if (by > maxy) maxy = by;
-      var dx = bx - ax, dy = by - ay, L = Math.sqrt(dx * dx + dy * dy);
+      var dx = bx - ax, dy = by - ay, L = Math.sqrt(dx * dx + dy * dy), pa = PR ? PR[j - 1] : 1, pd = PR ? PR[j] - pa : 0;
       var pos = s - this._rem, last = -this._rem;
-      while (pos <= L + 1e-6) { var t = L > 0 ? pos / L : 0; pts.push(ax + dx * t, ay + dy * t); advs.push(s); last = pos; pos += s; }
+      while (pos <= L + 1e-6) { var t = L > 0 ? pos / L : 0; pts.push(ax + dx * t, ay + dy * t); advs.push(s); this._td += s; tds.push(this._td); prs.push(pa + pd * t); last = pos; pos += s; }
       this._rem = L - last;
     }
     if (!pts.length) return null;
@@ -421,7 +480,7 @@
     if (dat.byteOffset & 3) { var cpy = new Uint8ClampedArray(dat.length); cpy.set(dat); dat = cpy; }
     var W = { data: dat, d32: new Uint32Array(dat.buffer, dat.byteOffset, dat.length >> 2), x0: bx0, y0: by0, w: bw, h: bh, blk: surf.block ? surf.block(bx0, by0, bw, bh) : null, img: img, a0: null };
     if (snap) W.a0 = this._alphaStart(bx0, by0, bw, bh, W.d32);
-    for (var i = 0; i < advs.length; i++) this._stamp(W, pts[i * 2], pts[i * 2 + 1], advs[i]);
+    for (var i = 0; i < advs.length; i++) { this._tip(tds[i], prs[i], first && i === 0 ? 1 : this._pk); this._stamp(W, pts[i * 2], pts[i * 2 + 1], advs[i], this._tn, this._tsc, this._tg); }
     if (dat !== img.data) img.data.set(dat);
     surf.write(W);
     this._frac = this.level();
@@ -429,8 +488,8 @@
   };
 
   // Un trozo recto del trazo: de (x0,y0) a (x1,y1). first = true en el primer punto (toque inicial).
-  Brush.prototype.stroke = function (surf, x0, y0, x1, y1, first) {
-    return this.strokePoly(surf, [x0, y0, x1, y1], first);
+  Brush.prototype.stroke = function (surf, x0, y0, x1, y1, first, p0, p1) {
+    return this.strokePoly(surf, [x0, y0, x1, y1], first, p0 == null ? null : [p0, p1 == null ? p0 : p1]);
   };
 
   // Superficie en memoria (pruebas): RGBA sin premultiplicar.
@@ -459,6 +518,6 @@
     create: function (o) { return new Brush(o); },
     makeMemSurface: makeMemSurface,
     mixRGB: function (r1, g1, b1, r2, g2, b2, t) { var m = mixRGB(r1, g1, b1, r2, g2, b2, t); return [m[0], m[1], m[2]]; },
-    version: '43.13'
+    version: '43.14'
   };
 })(typeof window !== 'undefined' ? window : globalThis);

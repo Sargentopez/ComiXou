@@ -522,7 +522,7 @@ async function _mcCheckOrphanData() {
         if (_userDir) {
           for await (const [name] of _userDir.entries()) {
             if (!name.endsWith('.json')) continue;
-            const _id = name.slice(0, -5);
+            const _id = name.slice(0, -5).replace(/\.bk-[la]\d+-\d+$/, '');   // v43.14: «<id>.bk-…» es una copia de seguridad de la obra <id>, no una obra suelta
             if (!_validIds.has(_id)) _orphans.opfs.push({ dir: _userDir, name });
           }
         }
@@ -1670,6 +1670,18 @@ function _mcCloudNewerDecision(p) {
     : { newer: false, reason: 'sin revisión guardada: lo local es igual o posterior a la nube (fechas)' };
 }
 
+// v43.14 — ¿hay en la copia de ESTE dispositivo cambios que la nube todavía no tiene? Misma contabilidad que usa edLoadProject: tras una subida a
+// la nube, el estado de cada hoja se anota en el índice (cloudSync) o en el propio archivo (_structureDirtyCloud / _dirtyCloud por hoja).
+// Sin anotación fiable (obra guardada por una versión antigua, o nunca subida) se asume que SÍ las hay: es el lado que no destruye nada.
+function _mcLocalHasUnsyncedWork(c) {
+  const ed = c && c.editorData;
+  if (!ed || !Array.isArray(ed.pages) || !ed.pages.length) return false;
+  const cs = (c.cloudSync && Array.isArray(c.cloudSync.d) && c.cloudSync.n === ed.pages.length) ? c.cloudSync : null;
+  if (cs) return !!cs.s || cs.d.some(x => !!x);
+  if (ed._structureDirtyCloud !== false) return true;
+  return ed.pages.some(pg => !pg || pg._dirtyCloud !== false);
+}
+
 async function _mcOpenWorkForEdit(id) {
   // Protección anti-doble-tap: en Android touch el evento puede dispararse dos veces
   if (window._mcEditLock) return;
@@ -1790,7 +1802,7 @@ async function _mcOpenWorkForEdit(id) {
   // Si localSavedAt es reciente y la nube no es más nueva, confiar en OPFS local
   // aunque editorData no esté en el índice ligero (puede estar en OPFS)
   const _hasLocalSaved = !!(comicToEdit.localSavedAt);
-  const _needsDownload = comicToEdit.supabaseId && typeof SupabaseClient !== 'undefined' && !_cloudCheckFailed && (
+  let _needsDownload = comicToEdit.supabaseId && typeof SupabaseClient !== 'undefined' && !_cloudCheckFailed && (
     comicToEdit.cloudOnly ||
     (!comicToEdit.editorData?.pages?.length && !_hasLocalSaved) ||
     _hasLegacyStrokes ||
@@ -1875,6 +1887,21 @@ async function _mcOpenWorkForEdit(id) {
     }
   }
 
+  // v43.14 — CONFLICTO. Alberto (2026-12-26): al abrir la obra se descargó la versión de la nube sobre la de este dispositivo sin preguntar y lo
+  // trabajado solo aquí se perdió. Si la nube tiene otra revisión Y lo local tiene cambios que la nube aún no tiene, ahora se pregunta cuál abrir;
+  // la que no se abre no se pierde (la local se aparta en una copia de seguridad, ver más abajo; la de la nube sigue en la nube).
+  if (comicToEdit && _needsDownload && _hasLocalVersion && (_cloudNewer || comicToEdit.cloudOnly) && _mcLocalHasUnsyncedWork(comicToEdit)) {
+    if (typeof _cxLoadOverlayHide === 'function') _cxLoadOverlayHide();   // el contador (z-index mayor) taparía el cuadro
+    const _fmtD = v => { try { return v ? new Date(v).toLocaleString() : '—'; } catch (_) { return '—'; } };
+    const _pick = await appChoice(
+      I18n.t('bk_conflictMsg', { cloud: _fmtD(_cloudRow && _cloudRow.updated_at), local: _fmtD(comicToEdit.localSavedAt || comicToEdit.updatedAt) }),
+      [I18n.t('bk_openCloud'), I18n.t('bk_openDevice')], I18n.t('cancel'));
+    window._mcLastEditDecision.conflictChoice = _pick === 0 ? 'nube' : (_pick === 1 ? 'dispositivo' : 'cancelado');
+    if (_pick < 0) { window._mcEditLock = false; return; }
+    if (typeof _cxLoadOverlayShow === 'function') _cxLoadOverlayShow(I18n.t('mc_openingWork'));
+    if (_pick === 1) { _needsDownload = false; window._mcLastEditDecision.needsDownload = false; }
+  }
+
   if (comicToEdit && _needsDownload) {
     if (typeof _cxLoadOverlayUpdate === 'function') _cxLoadOverlayUpdate(I18n.t('mc_downloadingCloud'));
     try {
@@ -1955,15 +1982,34 @@ async function _mcOpenWorkForEdit(id) {
       const _keepPalette = comicToEdit.editorData?._palette || comicToEdit.localEditorData?._palette;
       if (_keepPalette && !_edataClean._palette) _edataClean._palette = _keepPalette;
       const _cloudCoverData = await _coverP;   // data URL de la portada de la nube ('' si no hay o no se pudo bajar)
+      // v43.14 — ANTES de pisar la copia de este dispositivo con la de la nube, se aparta en un archivo propio (sin el tope de 1,2 M caracteres del
+      // índice de localStorage, que descartaba las obras pesadas: Alberto, 2026-12-26). Si no se puede apartar, no se pisa sin preguntar.
+      let _bkMade = null;
+      if (_hasLocalVersion) {
+        try {
+          _bkMade = await WorkStore.backupPut(comicToEdit.id, 'l', new Date(comicToEdit.localSavedAt || comicToEdit.updatedAt || 0).getTime() || 0,
+            { editorData: comicToEdit.editorData, panels: comicToEdit.panels || [], coverDataUrl: comicToEdit.coverDataUrl || null,
+              why: _cloudNewer ? 'nube-mas-nueva' : (comicToEdit.cloudOnly ? 'solo-nube' : (_hasLegacyStrokes ? 'trazos-antiguos' : 'otro')) });
+        } catch (_e) { _bkMade = null; }
+        window._mcLastEditDecision.backup = _bkMade ? { name: _bkMade.name, saved: _bkMade.saved } : 'NO';
+        _pk();
+        if (!_bkMade) {
+          if (typeof _cxLoadOverlayHide === 'function') _cxLoadOverlayHide();
+          const _goOn = await new Promise(res => appConfirm(I18n.t('bk_failAsk'), () => res(true), I18n.t('bk_failAskYes'), () => res(false)));
+          if (!_goOn) { window._mcEditLock = false; return; }
+          if (typeof _cxLoadOverlayShow === 'function') _cxLoadOverlayShow(I18n.t('mc_downloadingCloud'));
+        }
+      }
       await WorkStore.save({
         ...comicToEdit,
         ...(_cloudCoverData ? { coverDataUrl: _cloudCoverData } : {}),
         cloudOnly: false,
         cloudNewer: false,
-        // Preservar editorData local existente en localEditorData ANTES de sobreescribir
-        localEditorData: (comicToEdit.editorData?.pages?.length)
-          ? comicToEdit.editorData
-          : (comicToEdit.localEditorData || null),
+        // v43.14: con la copia ya apartada en su archivo (backupPut) el índice no lleva copia nueva (una antigua se respeta); solo si no se pudo apartar
+        // y la persona aceptó seguir se intenta como antes (el índice la descarta si es pesada)
+        localEditorData: _bkMade
+          ? (comicToEdit.localEditorData || null)
+          : ((comicToEdit.editorData?.pages?.length) ? comicToEdit.editorData : (comicToEdit.localEditorData || null)),
         editorData: _edataClean,
         title:   work.title    || comicToEdit.title,
         genre:   work.genre    || comicToEdit.genre,
@@ -2003,6 +2049,7 @@ async function _mcOpenWorkForEdit(id) {
       // forzar siempre una subida completa en el primer guardado en nube
       // de la sesión. Se consume (se borra) la primera vez que se lee.
       sessionStorage.setItem('cx_just_synced_cloud', '1');
+      if (_bkMade) { try { sessionStorage.setItem('cx_bk_notice', comicToEdit.id); } catch (_) {} }   // v43.14: el editor avisa de dónde está la copia
       // Decidir la biblioteca: gana quien sea más reciente (ver _mcResolveBiblioteca),
       // no una heurística ligada a por qué la obra necesitó redescargarse.
       try {
@@ -2054,7 +2101,9 @@ async function _mcOpenWorkForEdit(id) {
   // trabajo sin guardar.
   if (_needsDownload && _cloudNewer && _asPending) {
     try {
-      if (typeof _edAutosaveClear === 'function') await _edAutosaveClear(id);
+      // v43.14: se aparta como copia de seguridad (solo se borra del IndexedDB si la copia quedó bien escrita)
+      if (typeof _edAutosaveToBackup === 'function') await _edAutosaveToBackup(id, 'nube-mas-nueva');
+      else if (typeof _edAutosaveClear === 'function') await _edAutosaveClear(id);
       const _still = (typeof _edAutosaveRead === 'function') ? await _edAutosaveRead(id) : null;
       window._mcLastEditDecision.tempDiscarded = !_still;
     } catch(_) { /* no crítico: edLoadProject lo descartará por fecha */ }

@@ -107,7 +107,8 @@
  * - Barras flotantes contextuales (v42.64; _edbCtxUpdate, _esbCtxUpdate, _edbPlacePop) y siempre en una sola fila/columna que se encoge entera si no cabe (v42.70; _edBarFit)
  *     Patrón estándar de las barras de herramientas contextuales (la «Contextual Task Bar» de Photoshop, la barra de control de Illustrator e Inkscape y el
  *     panel de propiedades de Figma: solo se muestran los controles que valen para la herramienta y el estado actuales)
- *     y colocación de los desplegables «flip + shift» (Floating UI / Popper).
+ *     y colocación de los desplegables «flip + shift» (Floating UI / Popper). v43.14: la barra flotante del óleo (Húmedo/Seco y Carga·Arrastre) sigue el mismo patrón
+ *     (la «Options bar» de Photoshop y las «Tool Options» de GIMP y Krita: los ajustes de la herramienta activa, en una barra propia que se mueve).
  *     Implementación propia, sin código copiado.
  *     https://floating-ui.com/docs/flip  ·  https://docs.krita.org/  ·  https://www.gimp.org/
  *
@@ -120,6 +121,21 @@
  *     que NO forma parte de la aplicación. Implementación propia, sin código copiado.
  *     https://helpx.adobe.com/photoshop/using/painting-mixer-brush.html  ·  https://docs.krita.org/en/reference_manual/brushes/brush_engines/color_smudge_engine.html  ·  https://github.com/mypaint/libmypaint
  *     https://doi.org/10.1145/1809939.1809943  ·  https://github.com/rvanwijnen/spectral.js
+ *
+ * - Óleo, punta fina y presión del lápiz de la tableta (v43.14; motor en js/oil.js, lectura del lápiz en editor.js · _edOilPress / _edOilPenGate / _edOilMove)
+ *     El trazo nace en punta y su ancho sigue la presión del lápiz (con un mínimo). La idea es la del control de tamaño del pincel de Photoshop («Dinámica de forma» →
+ *     «Fluctuación del tamaño» con control «Fundido» —cambia con la distancia recorrida— o «Presión del lápiz», y «Diámetro mínimo») y la de los sensores «Fade» (proporcional
+ *     al tamaño del pincel) y «Pressure» de Krita. El lápiz se lee con Pointer Events (W3C: pointerType «pen», pressure, getCoalescedEvents). El mecanismo con el que el
+ *     pincel de cerdas hace ese ancho (qué cerdas tocan y con qué radio, la suavización de la presión) es propio. Implementación propia, sin código copiado.
+ *     https://helpx.adobe.com/photoshop/desktop/apply-painting-techniques/fill-objects-selections-layers/brush-dynamics-settings.html  ·  https://docs.krita.org/Sensors
+ *     https://www.w3.org/TR/pointerevents3/
+ *
+ * - Copias de seguridad al resolver conflictos entre la nube y el dispositivo, y al salir sin guardar (v43.14; storage.js · backupPut; my-works.js · _mcOpenWorkForEdit;
+ *     aquí: _edAutosaveToBackup, _edRecoverChooser, _edRestoreBackup, _edRecoverFromFile)
+ *     Patrón de la «copia en conflicto» de los clientes de sincronización de archivos (Dropbox: «conflicted copy»): ante dos versiones distintas no se descarta ninguna; la que no
+ *     se abre se aparta como copia y se puede recuperar. Solo el patrón: los archivos de copia (OPFS), el aviso de conflicto, el selector de recuperación y la carga de una copia
+ *     desde un archivo son propios. Implementación propia, sin código copiado.
+ *     https://help.dropbox.com/organize/conflicted-copy
  */
 /* ── gifuct-js embebido (MIT, Matt Way github.com/matt-way/gifuct-js) ── */
 var _gm = {};
@@ -1716,11 +1732,12 @@ let _edToolParams = {}; // {clave de herramienta: {size, opacity}} — v43.04: s
 let _edToolMemWorkId = null;   // obra a la que pertenecen los ajustes guardados
 function _edToolMemReset(){
   _edToolColor = {}; _edToolParams = {};
-  _edOilBrush = null; _edOilSt = null; _edOilFillHex = null; _edOilSig = ''; _edOilGaugeLast = -1; _edOilParams = { load: 55, drag: 50 };   // v43.12: pincel de óleo nuevo (vacío, sin color)
+  _edOilBrush = null; _edOilSt = null; _edOilSig = ''; _edOilParams = { load: 55, drag: 50, dry: false };   // v43.12: pincel de óleo nuevo · v43.14: húmedo (no seco)
   edDrawSize = 2; edDrawColor = '#000000'; edDrawOpacity = 100;
   edEraserSize = ED_TOOL_PARAM_DEFAULTS.eraser.size;
   _edVecMem = { size: 2, color: '#000000', fillOn: false, fillHex: '#ffffff' };
   _edVecNewFillOn = false; _edVecNewFillHex = '#ffffff'; _edVecColorTarget = 'line'; _edVecEditLoad = null;
+  if(typeof _edOilBarSync === 'function') _edOilBarSync();   // v43.14: rótulo Húmedo/Seco al día
 }
 // Instantánea del canal alfa de la tinta al ENTRAR a una sesión de dibujo —
 // ver _edDrawInitHistory/_edFreezeDrawLayer/_edAutoSmoothExposedFillEdges.
@@ -2238,6 +2255,16 @@ function _cxgToast(key, vars, ms) {
   if (now - _cxgToastAt < 4000) return;   // sin avalanchas de avisos
   _cxgToastAt = now;
   try { edToast(I18n.t(key, vars), ms || 5000); } catch (_) {}
+}
+
+// v43.14 — Si la pasada del autoguardado se abandona (dibujo ilegible, fallo al armar la copia) la copia anterior se conserva pero va quedando VIEJA: antes
+// no se avisaba de nada, solo quedaba en el registro. Ahora se avisa (como mucho una vez cada 2 minutos).
+let _edAsStaleAt = 0;
+function _edAutosaveStaleWarn() {
+  const n = Date.now();
+  if (n - _edAsStaleAt < 120000) return;
+  _edAsStaleAt = n;
+  _cxgToast('ed_autosaveStale', null, 9000);
 }
 
 // ── Sesión de dibujo huérfana ─────────────────────────────────────────────
@@ -6958,8 +6985,12 @@ function _edExitRequest(viaBack) {
     _edEnsureProjectData(async (info) => {
       _edExitBusySince = Date.now(); // v42.07: guardando para salir → un segundo «atrás» no debe abrir otro aviso
       try {
-        _edAutosaveClear(); // salida controlada → borrar autosave
-        if (!info.saved) await edSaveProject();
+        // v43.14: el autoguardado ya NO se borra antes de guardar (si el guardado fallaba o se rechazaba, la copia desaparecía y el editor se cerraba igualmente:
+        // se perdía lo no guardado). Lo borra edSaveProject cuando el guardado queda verificado. Y si el guardado no se completa, NO se sale: todo sigue como estaba.
+        if (!info.saved) {
+          const _snap = await edSaveProject();
+          if (!_snap) { try { edToast(I18n.t('ed_exitSaveFailed'), 8000); } catch (_) {} return; }
+        }
         // Esperar a que biblioteca IDB complete
         if (typeof _bibFlush === 'function') await _bibFlush();
         // La versión local es ahora la canónica — limpiar backup de versión de nube
@@ -6985,7 +7016,12 @@ function _edExitRequest(viaBack) {
       // Cancelar timer de huérfanos si está pendiente — la limpieza la hacemos nosotros
       if (window._mcOrphanTimer) { clearTimeout(window._mcOrphanTimer); window._mcOrphanTimer = null; }
       // Limpiar todos los datos temporales ANTES de navegar
-      await _edAutosaveClear(); // borrar autosave (async IDB)
+      // v43.14: «No guardar» ya no DESTRUYE el trabajo sin guardar (Alberto, 2026-12-26: tras «Sí, recuperar» salió con «No guardar» y el autoguardado, la única
+      // copia de lo último que había hecho, se borró): pasa a copia de seguridad (Proyecto → Recuperar versión del dispositivo). Una obra nueva se elimina más
+      // abajo: nada que conservar. En obras pesadas la copia tarda: se espera hasta 4 s y, si no ha terminado, sigue en segundo plano (el autoguardado no se
+      // borra hasta que la copia está escrita).
+      if (isNew && edProjectId) await _edAutosaveClear();
+      else await Promise.race([_edAutosaveToBackup(edProjectId, 'no-guardar'), new Promise(r => setTimeout(r, 4000))]);
       if (edProjectId) {
         try { localStorage.removeItem(`cs_biblioteca_local_${edProjectId}`); } catch(_) {}
         // localEditorData NO se borra aquí: el usuario eligió no guardar los cambios
@@ -17664,6 +17700,8 @@ function edOnStart(e){
                tgt.closest('#edBrushCursor')  ||
                tgt.closest('.ed-float-btn')   ||
                tgt.closest('#edDrawBar')      ||
+               tgt.closest('#edOilBar')       ||   // v43.14
+               tgt.closest('#eob-pop')        ||   // v43.14
                tgt.closest('#edShapeBar')     ||
                tgt.closest('#edb-size-pop')   ||
                tgt.closest('#esb-slider-panel') ||
@@ -17932,6 +17970,7 @@ function edOnStart(e){
   const _tgt = e.target;
   if(e.pointerType === 'touch' &&
      !_tgt.closest('#edDrawBar') && !_tgt.closest('#edShapeBar') &&
+     !_tgt.closest('#edOilBar') && !_tgt.closest('#eob-pop') &&
      !_tgt.closest('#edb-size-pop') && !_tgt.closest('#esb-slider-panel') &&
      !_tgt.closest('#edb-palette-pop') && !_tgt.closest('#ed-hsl-picker') &&
      !_tgt.closest('#edConfirmModal')){
@@ -18441,6 +18480,7 @@ function edOnStart(e){
     }
     if(window._edEyedropActive) return; // cuentagotas activo: no pintar ni rellenar
     if(_edIsLiveFillBrush()){
+      if(edFillBrushType === 'oil' && e.pointerType === 'pen' && e.buttons === 0) return;   // v43.14: pointerdown espurio del lápiz sin contacto (igual que en el dibujo a mano)
       _edGetOrCreateDrawLayer(); // asegurar que existen las capas reales
       const _lvT = _edLiveTmp();   // v43.12: acuarela u óleo
       const _flWC = (_lvT?._canvas ? { _canvas: _lvT._canvas, _ctx: _lvT._ctx, _isWorkspaceCanvas: true } : null);
@@ -18448,7 +18488,9 @@ function edOnStart(e){
         edPainting = true;
         if(e.pointerId !== undefined){ try{ edCanvas.setPointerCapture(e.pointerId); }catch(_){} }
         window._edWcFl = _flWC;
-        window._edWcLast = _edLiveStroke(_flWC, c.nx, c.ny, edDrawColor, edDrawSize, edDrawOpacity, null, null);
+        // v43.14: un lápiz que toca SIN presión suficiente todavía no deja punto; el trazo empieza en el primer punto con presión (_edOilMove)
+        window._edWcLast = (edFillBrushType === 'oil' && e.pointerType === 'pen' && (e.pressure ?? 0) < _ED_PEN_MIN_PRESSURE) ? null
+          : _edLiveStroke(_flWC, c.nx, c.ny, edDrawColor, edDrawSize, edDrawOpacity, null, null, _edOilPress(e));
         if(_lvT?._canvas) window._edWcFl = { _canvas: _lvT._canvas, _ctx: _lvT._ctx, _isWorkspaceCanvas: true };
         edRedraw(); return;
       }
@@ -20062,12 +20104,16 @@ function edOnMove(e){
       edRedraw();
     } else if(edPainting && _edIsLiveFillBrush() && window._edWcFl){
       // Acuarela (y óleo): trazo continuo en pointermove mientras edPainting
-      const _cWC = edCoords(e);
-      const _prev = window._edWcLast;
-      window._edWcLast = _edLiveStroke(
-        window._edWcFl, _cWC.nx, _cWC.ny, edDrawColor, edDrawSize, edDrawOpacity,
-        _prev ? _prev.wx : null, _prev ? _prev.wy : null
-      );
+      if(edFillBrushType === 'oil'){
+        _edOilMove(e);   // v43.14: el óleo recibe todas las muestras del frame y la presión de cada una
+      } else {
+        const _cWC = edCoords(e);
+        const _prev = window._edWcLast;
+        window._edWcLast = _edLiveStroke(
+          window._edWcFl, _cWC.nx, _cWC.ny, edDrawColor, edDrawSize, edDrawOpacity,
+          _prev ? _prev.wx : null, _prev ? _prev.wy : null
+        );
+      }
       edRedraw();
     } else if (_edFillGradActive && edPainting && _edGradPtStart) {
       // Degradado: redibujar la línea de extensión en cada pointermove
@@ -25536,11 +25582,9 @@ function edDodgeBurnStroke(nx, ny, lastWx, lastWy) {
      baldosas y el «volver atrás» del gesto táctil), y deshacer/rehacer no tocan la carga del pincel.
    ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
 let _edOilBrush = null;                          // pincel del motor (OilPaint); uno por obra abierta (se descarta en _edToolMemReset)
-let _edOilParams = { load: 55, drag: 50 };       // «Carga» y «Arrastre» (0–100); se reinician al abrir otra obra
+let _edOilParams = { load: 55, drag: 50, dry: false };   // «Carga» y «Arrastre» (0–100) y pincel húmedo (false) o seco (true); se reinician al abrir otra obra
 let _edOilSt = null;                             // trazo en curso: {px,py: último punto recibido · mx,my: punto medio hasta el que ya se pintó · fl}
-let _edOilFillHex = null;                        // color con el que se rellenó el pincel por última vez (null = nunca)
 let _edOilBlk = null;                            // memoria reutilizada para la máscara de tinta
-let _edOilGaugeLast = -1;                        // último nivel (0–100) pintado en los medidores
 let _edOilSig = '';                              // firma de los ajustes ya llevados al pincel (evita recalcular en cada tramo)
 function _edOilAvailable(){ return typeof OilPaint !== 'undefined' && !!OilPaint && typeof OilPaint.create === 'function'; }
 function _edOilGet(){
@@ -25569,33 +25613,6 @@ function _edOilHexRgb(hex){
   const v = /^[0-9a-f]{6}$/i.test(h) ? parseInt(h, 16) : 0;
   return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
 }
-// Rellena el pincel de color (carga completa, sin pintura recogida).
-function _edOilRefill(){
-  const b = _edOilSync(); if(!b) return false;
-  const c = _edOilHexRgb(edDrawColor);
-  b.refill(c[0], c[1], c[2]);
-  _edOilFillHex = edDrawColor;
-  _edOilGaugeUpdate(true);
-  return true;
-}
-// Con el óleo activo, un color distinto del que lleva el pincel es «mojar en otro color»: se rellena. (Se llama al elegir color y al cargar la
-// ficha de la herramienta; con el mismo color no hace nada, así que no se pierde la carga que quede.)
-function _edOilOnColor(){
-  if(_edTmp.active !== 'oil' || edActiveTool !== 'fill' || _edDodgeBurnActive || !_edOilAvailable()) return;
-  if(_edOilFillHex !== edDrawColor) _edOilRefill();
-}
-// Medidores de los botones de recarga (panel y barra flotante): altura = carga que queda, color = el del pincel (variables CSS: ver .cx-oil-gauge).
-function _edOilGaugeUpdate(force){
-  const b = _edOilBrush;
-  const lv = b ? Math.round(b.level() * 100) : 0;
-  if(!force && lv === _edOilGaugeLast) return;
-  _edOilGaugeLast = lv;
-  const col = _edOilFillHex || edDrawColor;
-  document.querySelectorAll('.cx-oil-gauge').forEach(g => {
-    g.style.setProperty('--oil-lv', lv + '%'); g.style.setProperty('--oil-col', col);
-    const btn = g.parentElement; if(btn) btn.title = I18n.t('op_oilRefillTitle', { n: lv });
-  });
-}
 // Máscara de tinta de la ventana pedida: 1 = tinta ≥ 90 % (no se puede pintar). null si no hay ninguna.
 function _edOilInkBlock(bx, by, bw, bh){
   const pen = _edTmp.pen;
@@ -25616,33 +25633,42 @@ function _edOilSurface(fl){
     block: (x, y, w, h) => _edOilInkBlock(x, y, w, h)
   };
 }
-// Curva cuadrática A → B con control C, como poligonal (un punto cada ~3 px).
-function _edOilCurve(ax, ay, cx, cy, bx, by){
+// Curva cuadrática A → B con control C, como poligonal (un punto cada ~3 px). v43.14: con la presión en A, C y B (pa, pc, pb) devuelve también la
+// presión de cada punto, por la MISMA curva que la posición → {pts: [x0,y0,x1,y1,…], pr: [p0,p1,…]} (un valor por punto, como pide strokePoly).
+function _edOilCurve(ax, ay, cx, cy, bx, by, pa, pc, pb){
   const len = Math.hypot(cx - ax, cy - ay) + Math.hypot(bx - cx, by - cy);
   const n = Math.max(1, Math.min(40, Math.ceil(len / 3)));
-  const out = [ax, ay];
-  for(let i = 1; i <= n; i++){ const t = i / n, u = 1 - t; out.push(u * u * ax + 2 * u * t * cx + t * t * bx, u * u * ay + 2 * u * t * cy + t * t * by); }
-  return out;
+  const out = [ax, ay], pr = [pa];
+  for(let i = 1; i <= n; i++){
+    const t = i / n, u = 1 - t;
+    out.push(u * u * ax + 2 * u * t * cx + t * t * bx, u * u * ay + 2 * u * t * cy + t * t * by);
+    pr.push(u * u * pa + 2 * u * t * pc + t * t * pb);
+  }
+  return { pts: out, pr };
 }
 // Un punto del trazo (mismo contrato que _edWatercolorStroke: devuelve {wx,wy}, que el llamador devuelve como lastWx/lastWy; el primero lleva null).
-function _edOilStroke(fl, nx, ny, color, size, opacity, lastWx, lastWy){
+// v43.14: pr = presión del lápiz en este punto (0,05–1; ver _edOilPress). Sin ella (o con algo que no sea un número) cuenta como 1: el trazo de siempre.
+function _edOilStroke(fl, nx, ny, color, size, opacity, lastWx, lastWy, pr){
   if(!fl || !fl._canvas) return null;
   const b = _edOilSync(); if(!b) return null;
   const wx = edMarginX() + nx * edPageW(), wy = edMarginY() + ny * edPageH();
   const surf = _edOilSurface(fl);
+  const pp = (typeof pr === 'number' && pr === pr) ? Math.min(1, Math.max(0, pr)) : 1;
   if(lastWx === null || lastWx === undefined || !_edOilSt){
-    if(_edOilFillHex === null) _edOilRefill();   // red de seguridad: nunca se ha rellenado
     if(_edOilSt) b.endStroke(false);             // red de seguridad: un trazo anterior quedó abierto (se abandonó sin cerrar) → que su pintura recogida no ensucie este
-    _edOilSt = { px: wx, py: wy, mx: wx, my: wy, fl };
-    b.strokePoly(surf, [wx, wy], true);
+    // v43.14: el pincel se RECARGA SOLO al empezar cada trazo (= cada vez que se levanta). Húmedo: carga completa del color activo (así un cambio de color también
+    // se recoge solo). Seco (botón de la barra del óleo): sin pintura fresca; solo arrastra y mezcla la que hay en la capa.
+    if(_edOilParams.dry) b.dry(); else { const rgb = _edOilHexRgb(edDrawColor); b.refill(rgb[0], rgb[1], rgb[2]); }
+    _edOilSt = { px: wx, py: wy, mx: wx, my: wy, pp, pm: pp, fl };   // pp = presión del último punto recibido (el de control) · pm = la del punto medio hasta el que se pintó
+    b.strokePoly(surf, [wx, wy], true, [pp]);
   } else {
     const st = _edOilSt, ddx = wx - st.px, ddy = wy - st.py;
     if(ddx * ddx + ddy * ddy < 0.25) return { wx: st.px, wy: st.py };   // menos de ½ px: nada que pintar
-    const m1x = (st.px + wx) / 2, m1y = (st.py + wy) / 2;
-    b.strokePoly(surf, _edOilCurve(st.mx, st.my, st.px, st.py, m1x, m1y), false);
-    st.px = wx; st.py = wy; st.mx = m1x; st.my = m1y;
+    const m1x = (st.px + wx) / 2, m1y = (st.py + wy) / 2, m1p = (st.pp + pp) / 2;
+    const cv = _edOilCurve(st.mx, st.my, st.px, st.py, m1x, m1y, st.pm, st.pp, m1p);
+    b.strokePoly(surf, cv.pts, false, cv.pr);
+    st.px = wx; st.py = wy; st.mx = m1x; st.my = m1y; st.pp = pp; st.pm = m1p;
   }
-  _edOilGaugeUpdate();
   return { wx, wy };
 }
 // Fin del trazo: se pinta el último medio tramo (de la punta pintada al último punto) y el pincel suelta la pintura que llevaba recogida.
@@ -25652,16 +25678,244 @@ function _edOilEnd(discard){
   const b = _edOilBrush;
   if(st && b && !discard && st.fl && st.fl._canvas){
     const dx = st.px - st.mx, dy = st.py - st.my;
-    if(dx * dx + dy * dy > 0.25) b.strokePoly(_edOilSurface(st.fl), [st.mx, st.my, st.px, st.py], false);
+    if(dx * dx + dy * dy > 0.25) b.strokePoly(_edOilSurface(st.fl), [st.mx, st.my, st.px, st.py], false, [st.pm, st.pp]);
   }
   if(b) b.endStroke(!!discard);
-  _edOilGaugeUpdate();
+}
+// ── Lápiz de tableta (v43.14) ───────────────────────────────────────────────────────────────────────────────────────────────────
+// «Debe funcionar correctamente con el lápiz de una tableta gráfica: el grosor del trazo debe responder a la presión» (Alberto, 26-dic-2026).
+// Estándar seguido: PointerEvent.pressure (0–1) y getCoalescedEvents() del W3C Pointer Events; el ancho lineal con la presión y con un mínimo es el
+// «Pen Pressure» del tamaño de Photoshop (Shape Dynamics) y el sensor «Pressure» de Krita. El ancho lo calcula el motor (js/oil.js); aquí solo se lee.
+let _edPenSeenReal = false;   // ¿algún evento de lápiz ha traído una presión que no sea 0, 0,5 ni 1? Entonces su 0,5 es una lectura de verdad (si no, es «sin sensor»)
+// Presión (_ED_PEN_MIN_PRESSURE–1) con la que se pinta un punto. Dedo → 1 (sin modulación: en Android el táctil informa de una «presión» que no es la del lápiz).
+// Ratón de verdad → 1 (su presión es siempre 0 o 0,5). Lápiz → la real; un lápiz sin sensor (0,5 fijo) → 1. Tableta que se presenta como ratón
+// (Wacom sin Windows Ink) → la real cuando varía (distinta de 0 y de 0,5).
+function _edOilPress(e){
+  if(!e) return 1;
+  const t = e.pointerType, p = e.pressure;
+  if(t === 'touch' || typeof p !== 'number' || p !== p) return 1;
+  if(t === 'pen'){
+    if(p > 0 && p !== 0.5 && p !== 1) _edPenSeenReal = true;
+    if(p === 0.5 && !_edPenSeenReal) return 1;
+    return Math.min(1, Math.max(_ED_PEN_MIN_PRESSURE, p));
+  }
+  if(p === 0 || p === 0.5) return 1;
+  return Math.min(1, Math.max(_ED_PEN_MIN_PRESSURE, p));
+}
+// ¿Se pinta este punto? Dedo y ratón: siempre. Lápiz: sin contacto (buttons 0) el trazo ya terminó (se cierra); con presión por debajo del mínimo no se pinta
+// y, si sigue así 250 ms, el trazo termina — el mismo criterio que el dibujo a mano (edContinuePaint).
+function _edOilPenGate(e){
+  if(!e || e.pointerType !== 'pen') return true;
+  if(e.buttons === 0){ edSaveDrawData(); return false; }
+  if((e.pressure ?? 0) >= _ED_PEN_MIN_PRESSURE){
+    if(_edPenLowPressureTimer){ clearTimeout(_edPenLowPressureTimer); _edPenLowPressureTimer = null; }
+    _edPenCanDraw = true;
+    return true;
+  }
+  if(_edPenCanDraw && !_edPenLowPressureTimer){
+    _edPenLowPressureTimer = setTimeout(() => { _edPenLowPressureTimer = null; _edPenCanDraw = false; edSaveDrawData(); }, 250);
+  }
+  return false;
+}
+// Lápiz que se queda SIN presión suficiente a mitad de trazo (o que aún no la tenía al tocar): el trazo se INTERRUMPE, como si se levantara. Cuando vuelve la presión
+// empieza otro trazo en ese punto (con su punta fina), en vez de unir con una línea el sitio donde se dejó de pintar con el sitio donde se vuelve a pintar.
+function _edOilPenInterrupt(){
+  if(!window._edWcLast) return;
+  _edOilEnd(false);              // remata el último medio tramo y suelta la pintura recogida
+  window._edWcLast = null;
+}
+// Un pointermove del óleo con TODAS sus muestras (lápiz y ratón; el dedo sigue entrando de una en una, como hasta ahora): el navegador entrega un solo evento por
+// frame aunque el lápiz haya pasado por varios puntos, y sin ellos el trazo y la presión saldrían a saltos (ver _edPaintMoveCoalesced).
+function _edOilMove(e){
+  let list = [e];
+  if(e.pointerType !== 'touch'){
+    let ces = null;
+    try{ ces = (typeof e.getCoalescedEvents === 'function') ? e.getCoalescedEvents() : null; }catch(_){ ces = null; }
+    if(ces && ces.length > 1){
+      list = Array.prototype.slice.call(ces);
+      const l = list[list.length - 1];
+      if(l.clientX !== e.clientX || l.clientY !== e.clientY) list.push(e);   // por contrato la lista acaba en el propio evento; por si algún navegador no lo incluyera
+    }
+  }
+  for(let i = 0; i < list.length; i++){
+    if(!edPainting || !window._edWcFl) break;      // p. ej. el lápiz levantó (sin contacto) a mitad del frame
+    const ev = list[i];
+    if(!_edOilPenGate(ev)){ _edOilPenInterrupt(); continue; }
+    const c = edCoords(ev), prev = window._edWcLast;
+    window._edWcLast = _edLiveStroke(window._edWcFl, c.nx, c.ny, edDrawColor, edDrawSize, edDrawOpacity, prev ? prev.wx : null, prev ? prev.wy : null, _edOilPress(ev));
+  }
+}
+/* ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   v43.14 · BARRA FLOTANTE DEL ÓLEO
+   Petición de Alberto (26-dic-2026): «quiero que cuando se seleccione la herramienta óleo, se cree una nueva barra flotante que pueda desplazarse (tanto con el panel
+   abierto como colapsado) con solo 2 botones: 1.- pincel seco / pincel húmedo (cada vez que se toque sobre él cambiará el modo) 2.- carga / arrastre […]. Ya no será
+   necesario incluir estas opciones ni en el panel de herramientas ni en la barra flotante principal y así ganaremos espacio».
+   · Aparece SOLO con el óleo activo y una sesión de dibujo a mano abierta (panel desplegado, plegado o con la cabecera oculta); desaparece al cambiar de herramienta o
+     al terminar la sesión (_edOilBarSync, que además vigila el panel y la barra principal con un MutationObserver: así no depende de que cada camino se acuerde de llamarla).
+   · «Húmedo / Seco»: cada toque cambia el modo (_edOilParams.dry). Húmedo: cada trazo empieza con el pincel recargado del color activo. Seco: sin pintura fresca,
+     solo arrastra y mezcla la que hay en la capa. Quien recarga es _edOilStroke al empezar cada trazo; la barra solo guarda el modo.
+   · «Carga · Arrastre»: una ventana con los dos deslizadores (0–100). Con la Carga al 100 % la pintura no se agota en todo el trazo. En seco la Carga no se usa y se atenúa.
+   · Se mueve con el asa ⠿ o, con ratón/lápiz, arrastrando su fondo (con el dedo, manteniendo pulsado 300 ms): el mismo gesto y los mismos límites que la barra principal
+     (nunca bajo la cabecera ni fuera de la pantalla). La ventana de Carga/Arrastre es una «segunda barra» más: _edbDock la coloca donde cabe y la hace seguir a la barra.
+   · Es DOM fuera del canvas y recoge sus propios toques (edStopCanvasLeak); además está en las listas de «zonas de interfaz» (edOnStart, _edDocDownFn…) para que tocarla
+     no pinte ni cierre la sesión de dibujo.
+   Técnica estándar: barra de opciones contextual de la herramienta («Options bar» de Photoshop e Illustrator, «Tool Options» de GIMP y Krita) y ventana anclada con
+   flip + shift (Floating UI / Popper), como el resto de barras de la app. Código propio, sin copiar.
+   ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+let _eobX = null, _eobY = null;     // posición de la barra (px dentro de #editorShell); null = aún sin colocar
+const _EOB_ICO_WET = '<svg viewBox="0 0 24 24"><path d="M12 2.2C12 2.2 5 10.2 5 15.2a7 7 0 0 0 14 0C19 10.2 12 2.2 12 2.2Z" fill="currentColor"/><path d="M8.6 15.4a3.4 3.4 0 0 0 2.6 3.3" fill="none" stroke="#505050" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const _EOB_ICO_DRY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.2C12 2.2 5 10.2 5 15.2a7 7 0 0 0 14 0C19 10.2 12 2.2 12 2.2Z" stroke-width="1.8"/><path d="M4 20L20 4" stroke-width="2"/></svg>';
+// ¿Debe verse la barra? Óleo activo (no iluminar/oscurecer) y sesión de dibujo a mano abierta: panel desplegado en modo dibujo, o barra principal visible (panel plegado u oculto).
+function _edOilBarWanted(){
+  if(edActiveTool !== 'fill' || _edDodgeBurnActive || _edTmp.active !== 'oil' || edFillBrushType !== 'oil') return false;
+  const db = $('edDrawBar'), p = $('edOptionsPanel');
+  return !!((db && db.classList.contains('visible')) || (p && p.classList.contains('open') && p.dataset.mode === 'draw'));
+}
+// Esquina superior derecha de lo que se ve del lienzo (con el panel desplegado, justo bajo él), a un lado del botón ✓ del panel y lejos de la barra principal.
+function _eobDefaultPos(bar){
+  const shell = $('editorShell'), canv = $('editorCanvas');
+  const sr = shell ? shell.getBoundingClientRect() : { left: 0, top: 0 };
+  const cr = canv ? canv.getBoundingClientRect() : { top: 0, right: window.innerWidth };
+  const bw = bar.offsetWidth || 240, bh = bar.offsetHeight || 36;
+  let x = Math.round(Math.min(cr.right, window.innerWidth) - sr.left - bw - 12);
+  const y = Math.max(4, Math.round(Math.max(cr.top, _edBarTopLimit()) - sr.top + 8));
+  // sin taparse con los controles flotantes del lienzo (botón de aislar abajo a la derecha, lengüeta del panel): si choca con alguno, se queda a su izquierda
+  for(const o of _edbObstacles()){
+    const l = x + sr.left, t = y + sr.top;
+    if(l < o.right + 6 && l + bw > o.left - 6 && t < o.bottom + 6 && t + bh > o.top - 6) x = Math.round(o.left - sr.left - bw - 8);
+  }
+  return { x: Math.max(4, x), y };
+}
+// Rótulo, icono y ayuda del botón Húmedo/Seco según el modo (idempotente: se llama en cada sincronía).
+function _eobLabels(){
+  const w = $('eob-wet'); if(!w) return;
+  const dry = !!_edOilParams.dry, mode = dry ? 'dry' : 'wet';
+  w.dataset.mode = mode;
+  const tit = I18n.t(dry ? 'eob_dryTitle' : 'eob_wetTitle'); if(w.title !== tit) w.title = tit;
+  const lbl = $('eob-wet-lbl'), txt = I18n.t(dry ? 'eob_dry' : 'eob_wet'); if(lbl && lbl.textContent !== txt) lbl.textContent = txt;
+  const ico = w.querySelector('.eob-ico'); if(ico && ico.dataset.m !== mode){ ico.dataset.m = mode; ico.innerHTML = dry ? _EOB_ICO_DRY : _EOB_ICO_WET; }
+}
+// Valores de la ventana de Carga/Arrastre; en seco la Carga se atenúa y no se puede mover.
+function _eobPopSync(){
+  const ld = $('eob-load'), dr = $('eob-drag'); if(!ld || !dr) return;
+  const dry = !!_edOilParams.dry;
+  ld.value = _edOilParams.load; dr.value = _edOilParams.drag;
+  const lv = $('eob-load-val'), dv = $('eob-drag-val');
+  if(lv) lv.textContent = _edOilParams.load + ' %';
+  if(dv) dv.textContent = _edOilParams.drag + ' %';
+  ld.disabled = dry;
+  $('eob-row-load')?.classList.toggle('off', dry);
+  const note = $('eob-note'); if(note) note.hidden = !dry;
+}
+let _eobOutside = null;
+function _eobClosePop(){
+  const pop = $('eob-pop'), btn = $('eob-set');
+  if(pop) pop.classList.remove('open');
+  if(btn){ btn.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
+  if(_eobOutside){ document.removeEventListener('pointerdown', _eobOutside, true); _eobOutside = null; }
+}
+window._eobClosePop = _eobClosePop;   // la cierra también _edbCloseAllPopovers (nunca dos ventanas de barras abiertas a la vez)
+function _eobTogglePop(){
+  const pop = $('eob-pop'), btn = $('eob-set'); if(!pop || !btn) return;
+  if(pop.classList.contains('open')){ _eobClosePop(); return; }
+  _edbCloseAllPopovers();
+  _eobPopSync();
+  pop.classList.add('open'); btn.classList.add('open'); btn.setAttribute('aria-expanded', 'true');
+  // como las demás ventanas de las barras: junto a la barra, donde cabe sin taparla y sin salirse de la zona útil, y siguiéndola cuando se mueve (ver _edbDock)
+  _edbDock(pop, 'edOilBar', { isOpen: p => p.classList.contains('open'), order: _EDB_ORD_BAR, natural: 'column', gap: 6, margin: 6 });
+  // tocar fuera de la barra y de la ventana la cierra (en captura: ni el lienzo ni otros controles que se traguen el toque lo evitan)
+  _eobOutside = ev => { const t = ev.target; if(t && t.closest && (t.closest('#eob-pop') || t.closest('#edOilBar'))) return; _eobClosePop(); };
+  document.addEventListener('pointerdown', _eobOutside, true);
+}
+// Muestra u oculta la barra según _edOilBarWanted y deja al día su rótulo. Idempotente y barata: se llama desde los sitios que cambian de herramienta o de sesión y,
+// por si algún camino se olvidara, desde un MutationObserver del panel y de la barra principal (ver edInitOilBar).
+function _edOilBarSync(){
+  const bar = $('edOilBar'); if(!bar) return;
+  const want = _edOilBarWanted(), vis = bar.classList.contains('visible');
+  if(want){
+    _eobLabels();
+    if(!vis){
+      bar.classList.add('visible');                                   // visible primero: hay que medirla para colocarla
+      if(_eobX === null){ const p = _eobDefaultPos(bar); _eobX = p.x; _eobY = p.y; }
+      bar.style.left = _eobX + 'px'; bar.style.top = _eobY + 'px';
+      _edBarRefit(bar);
+    }
+  } else if(vis){
+    _eobClosePop();
+    bar.classList.remove('visible');
+  }
+}
+function edInitOilBar(){
+  const bar = $('edOilBar'), pop = $('eob-pop'); if(!bar || !pop || bar.dataset.eobInit === '1') return;
+  bar.dataset.eobInit = '1';
+  if(typeof edStopCanvasLeak === 'function'){ edStopCanvasLeak(bar); edStopCanvasLeak(pop); }
+  // ── arrastre (misma mecánica que la barra principal: asa = inmediato; fondo = inmediato con ratón/lápiz, 300 ms con el dedo) ──
+  let drag = false, sx = 0, sy = 0, sl = 0, st = 0, longTimer = null, locked = false, pid = null;
+  const shellRect = () => { const s = $('editorShell'); return s ? s.getBoundingClientRect() : { left: 0, top: 0 }; };
+  function startDrag(e){
+    drag = true; locked = true;
+    const r = shellRect(); sx = e.clientX - r.left; sy = e.clientY - r.top;
+    sl = parseInt(bar.style.left) || _eobX || 0; st = parseInt(bar.style.top) || _eobY || 0;
+    bar.style.willChange = 'transform';
+    if(pid !== null){ try{ bar.setPointerCapture(pid); }catch(_){} }
+    if(e.pointerType === 'touch' && navigator.vibrate) navigator.vibrate(30);
+  }
+  bar.addEventListener('click', e => { if(locked){ e.stopImmediatePropagation(); e.preventDefault(); } }, true);   // el clic que cierra un arrastre no pulsa ningún botón
+  const handle = bar.querySelector('.edb-handle');
+  if(handle) handle.addEventListener('pointerdown', e => { pid = e.pointerId; locked = false; e.preventDefault(); e.stopPropagation(); startDrag(e); }, { passive: false });
+  bar.addEventListener('pointerdown', e => {
+    if(e.target.closest('.edb-handle')) return;               // ya lo ha recogido el asa
+    pid = e.pointerId; locked = false; e.preventDefault();
+    if(e.pointerType === 'touch'){
+      const r = shellRect(); sx = e.clientX - r.left; sy = e.clientY - r.top;
+      longTimer = setTimeout(() => { longTimer = null; startDrag(e); }, 300);
+    } else if(!e.target.closest('button')){ startDrag(e); }    // ratón/lápiz: arrastre inmediato desde el fondo (no desde un botón)
+  }, { passive: false });
+  bar.addEventListener('pointermove', e => {
+    const r = shellRect(), ex = e.clientX - r.left, ey = e.clientY - r.top;
+    if(longTimer && (Math.abs(ex - sx) > 6 || Math.abs(ey - sy) > 6)){ clearTimeout(longTimer); longTimer = null; }
+    if(!drag) return;
+    e.preventDefault();
+    const sh = $('editorShell'), W = sh ? sh.offsetWidth : window.innerWidth, H = sh ? sh.offsetHeight : window.innerHeight;
+    _eobX = Math.max(0, Math.min(W - bar.offsetWidth, sl + ex - sx));
+    _eobY = Math.max(_edBarTopLimit(), Math.min(H - bar.offsetHeight, st + ey - sy));
+    bar.style.left = _eobX + 'px'; bar.style.top = _eobY + 'px';
+    _edbRedockAll();                                           // la ventana de Carga/Arrastre, si está abierta, la sigue
+  }, { passive: false });
+  const endDrag = () => {
+    if(longTimer){ clearTimeout(longTimer); longTimer = null; }
+    drag = false; bar.style.willChange = '';
+    setTimeout(() => { locked = false; }, 50);
+  };
+  bar.addEventListener('pointerup', endDrag);
+  bar.addEventListener('pointercancel', endDrag);
+  // ── botones ──
+  $('eob-wet')?.addEventListener('click', e => {
+    e.stopPropagation();
+    _edOilParams.dry = !_edOilParams.dry;                      // húmedo ⇄ seco: lo recoge el siguiente trazo (_edOilStroke)
+    _eobLabels(); _eobPopSync();
+  });
+  $('eob-set')?.addEventListener('click', e => { e.stopPropagation(); _eobTogglePop(); });
+  // ── deslizadores de la ventana: cada uno cambia SOLO su ajuste ──
+  $('eob-load')?.addEventListener('input', e => { _edOilParams.load = +e.target.value; _edOilSync(); const v = $('eob-load-val'); if(v) v.textContent = _edOilParams.load + ' %'; });
+  $('eob-drag')?.addEventListener('input', e => { _edOilParams.drag = +e.target.value; _edOilSync(); const v = $('eob-drag-val'); if(v) v.textContent = _edOilParams.drag + ' %'; });
+  // ── vigilancia: el panel (abrir/plegar/cambiar de herramienta) y la barra principal (mostrar/ocultar) deciden si la barra del óleo debe verse ──
+  if(typeof MutationObserver !== 'undefined'){
+    if(window._edOilBarObs){ window._edOilBarObs.disconnect(); window._edOilBarObs = null; }
+    const mo = new MutationObserver(() => _edOilBarSync());
+    const panel = $('edOptionsPanel'), db = $('edDrawBar');
+    if(panel) mo.observe(panel, { attributes: true, attributeFilter: ['class', 'data-mode'], childList: true });
+    if(db) mo.observe(db, { attributes: true, attributeFilter: ['class'] });
+    window._edOilBarObs = mo;
+  }
+  _eobLabels(); _eobPopSync();
+  _edOilBarSync();
 }
 // ¿El «pincel de relleno» activo pinta en directo (acuarela u óleo)? Y a qué temporal. Mismo flujo de trazo: solo cambia quién pinta.
 function _edIsLiveFillBrush(){ return typeof edFillBrushType !== 'undefined' && (edFillBrushType === 'watercolor' || edFillBrushType === 'oil'); }
 function _edLiveTmp(){ return edFillBrushType === 'oil' ? _edTmp.oil : _edTmp.watercolor; }
-function _edLiveStroke(fl, nx, ny, color, size, opacity, lx, ly){
-  return edFillBrushType === 'oil' ? _edOilStroke(fl, nx, ny, color, size, opacity, lx, ly) : _edWatercolorStroke(fl, nx, ny, color, size, opacity, lx, ly);
+function _edLiveStroke(fl, nx, ny, color, size, opacity, lx, ly, pr){
+  return edFillBrushType === 'oil' ? _edOilStroke(fl, nx, ny, color, size, opacity, lx, ly, pr) : _edWatercolorStroke(fl, nx, ny, color, size, opacity, lx, ly);
 }
 function _edLiveCommit(fl, size, opacity, discard){
   if(_edOilSt || edFillBrushType === 'oil') _edOilEnd(!!discard);
@@ -25674,6 +25928,7 @@ function _edOilActivate(){
   _edDodgeBurnActive = false;
   _edTmp.active = 'oil'; edFillBrushType = 'oil';
   edActiveTool = 'fill'; edCanvas.className = 'tool-fill'; _edSyncFillCursor();
+  _edOilBarSync();   // v43.14
   return true;
 }
 
@@ -25901,7 +26156,7 @@ function edStartPaint(e){
       const _eWCS = (_cof.on && _cof._strokeStarted)
         ? { clientX: _cof.cursorX, clientY: _cof.cursorY } : e;
       const _cWCS = edCoords(_eWCS);
-      window._edWcLast = _edLiveStroke(_flProxy, _cWCS.nx, _cWCS.ny, edDrawColor, edDrawSize, edDrawOpacity, null, null);
+      window._edWcLast = _edLiveStroke(_flProxy, _cWCS.nx, _cWCS.ny, edDrawColor, edDrawSize, edDrawOpacity, null, null, _edOilPress(e));
       edRedraw();
       return;
     }
@@ -26030,7 +26285,7 @@ function edContinuePaint(e, _noRender){
     const _prev = window._edWcLast;
     window._edWcLast = _edLiveStroke(
       window._edWcFl, _cWC.nx, _cWC.ny, edDrawColor, edDrawSize, edDrawOpacity,
-      _prev ? _prev.wx : null, _prev ? _prev.wy : null
+      _prev ? _prev.wx : null, _prev ? _prev.wy : null, _edOilPress(e)
     );
     edRedraw(); return;
   }
@@ -26167,7 +26422,7 @@ function edMoveBrush(e){
 
   if(!cur) return;
   // Cuando el puntero está sobre la barra flotante u el panel, ocultar cursor de brocha
-  if (e.target && e.target.closest && (e.target.closest('#edDrawBar') || e.target.closest('#edOptionsPanel'))) {
+  if (e.target && e.target.closest && (e.target.closest('#edDrawBar') || e.target.closest('#edOptionsPanel') || e.target.closest('#edOilBar') || e.target.closest('#eob-pop'))) {   // v43.14: + barra del óleo y su ventana
     cur.style.display = 'none';
     return;
   }
@@ -26669,6 +26924,7 @@ function edDeactivateDrawTool(){
   _edOffsetHide();
   _edFreezeDrawLayer();
   requestAnimationFrame(edFitCanvas);
+  _edOilBarSync();   // v43.14: fin de la sesión de dibujo → fuera la barra del óleo
 }
 
 
@@ -29129,7 +29385,6 @@ function _edDrawSessionIsLive(){
 function _edSetDrawColor(hex){
   edDrawColor = hex;
   if (_edDrawModeActive()) _edToolColor[_edTmp.active] = hex;
-  if (_edTmp.active === 'oil') _edOilOnColor();   // v43.12: otro color = el pincel se moja en él
   _edbPaintSwatch(); // v42.35: la muestra de la barra flotante sigue SIEMPRE al color vivo (ver _edbPaintSwatch)
 }
 // v42.35 — Muestra de color de la barra flotante de dibujo a mano (#edb-color): enseña SIEMPRE el color con el que se va a pintar
@@ -29158,7 +29413,6 @@ function _edSyncToolColor(){
     _edToolColor[t] = (ED_TOOL_COLOR_DEFAULTS[t] !== undefined) ? ED_TOOL_COLOR_DEFAULTS[t] : edDrawColor;
   }
   edDrawColor = _edToolColor[t];
-  if (t === 'oil') _edOilOnColor();   // v43.12 (primera vez que se usa, o color distinto del que lleva el pincel)
   _edbPaintSwatch(); // v42.35: la muestra de la barra flotante enseña el color de la herramienta que se acaba de cargar
   // edSelectedPaletteIdx ya NO decide qué muestra se marca como "seleccionada"
   // (v41.05 — ver _edUpdatePaletteDots y el punto equivalente del template del
@@ -30513,7 +30767,6 @@ function edRenderOptionsPanel(mode){
     ${_actIsWc ? `<button id="op-fill-watercolor" title="${I18n.t('op_watercolorTool')}" style="flex-shrink:0;border:none;border-radius:6px;padding:3px 6px;font-size:1.1rem;cursor:pointer;background:${!_edDodgeBurnActive?'rgba(0,0,0,.12)':'transparent'};opacity:${!_edDodgeBurnActive?1:0.4}"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNyIgaGVpZ2h0PSIyOSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="29" height="31" style="image-rendering:pixelated;vertical-align:middle"/></button>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>` : ''}
     ${_actIsOil ? `<button id="op-fill-oil" title="${I18n.t('op_oilTool')}" style="flex-shrink:0;border:none;border-radius:6px;padding:3px 6px;cursor:pointer;background:${!_edDodgeBurnActive?'rgba(0,0,0,.12)':'transparent'};opacity:${!_edDodgeBurnActive?1:0.4}"><img src="${ED_OIL_ICON}" width="26" height="28" alt="" style="vertical-align:middle"/></button>
-    <button id="op-oil-refill" class="op-oil-refill" style="flex-shrink:0;border:1.5px solid var(--gray-300);border-radius:6px;padding:2px 8px 2px 6px;display:inline-flex;align-items:center;gap:5px;font-family:inherit;font-size:clamp(.65rem,1.9vw,.75rem);font-weight:900;cursor:pointer;background:transparent;color:var(--gray-700);white-space:nowrap"><span class="cx-oil-gauge"></span>${I18n.t('op_oilRefill')}</button>
     <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0"></div>` : ''}
     <button id="op-tool-eraser"
       style="flex-shrink:0;border:none;border-radius:6px;padding:3px 6px;font-size:1.2rem;cursor:pointer;background:${isEr?'rgba(0,0,0,.12)':'transparent'};opacity:${isEr?1:0.5}"><img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSIyMSIgaGVpZ2h0PSIyMCIgdmlld0JveD0iMCAwIDIxIDIwIj4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFCVUFBQUFVQ0FZQUFBQmlTM1l6QUFBRUZVbEVRVlI0QWJTU2YweVVkUnpIUDkvbkYyZUFRQndKaG9hRnpybXhydkZqSWJVd0NZMVowOHdMYTVXTmlVNjNhblBKeWorNldFd2JZTG1BbEJoSktjZWdXb1dMTUptaXN3NEZzZFdKRUwrRy9EZzhQZTdoemp1T2U1N24yK2Q1NEc0bVRQL1I3ejd2NzgvUDkvVjlQOS92dzhBREtQY0xxbkxDQXY3VVFhQi8xN2ErSGxpckZRUktZYjQ5Q202V1VGck1sNkF0ekZiazlEZmJkTC9YRjBTOGtMb3gzT3ZOangwZmYxUC9WM04ycU1rMEJ6NDF1MmZPUW1BZU1nMlJrWjJkMnlJKy85NlNVMXgxcWlObDdZWFJyS3phZjFOVG12czM1RjA4VmwwZHR0dHFYU1VFTjl6V21jOHBhVy9QNSt0KzJ5ZHMzblNpNGcvTDJBOFpxdzJQSC8vdUU2R3o0eWd4bXd2NXJWdGZYQ2ZMUWtGYVd1L1BPZzR5NFk1eUo1UlFDdXoyN1QrK3VtTEZ4NTBaejZUa1hteXJwZ1VmdkVVTWhrUW1SaC9KR1o1Y3poY1Y3aEI2dWhvV3ZQM0crZ1NmVEtxUTJZcGFpTkxpZGlpVG1RbHNlQ2o3NVVDL3A3S2liRTljVmVWSHNIaXhucWlaRklCZ0FZWVF3SU1aUVFpTEtDa3RXbXF4RkI0QmdDZFFjU2d0Z3REdzhKQU41ODZScnVUVXBKeXVLM1U2NDVZc29LQVFoQUVnbGlVTTVUZ09XSTRIeW9TRFFxTVl4MFRQQXAxQTlnTkFMNjQ5aXEwV0twVG5lYWJNNTVNT0YzMjZ3LzlyWTBsb2RGUUVTeFdLbHJTY21Rb2RFcUpENkRKMEdnWDJHMVlReFI1MEx1T1JNQ3BKVXV4TUlvQUtyWStMMVNkZEd6eXRmLy9kM0NVY3h6K003b2pxTHBDazlVa0lBaDhEV2RhQi9mb2xFSjFYaWFKTWc5MCtPWUo1eWFpbEtDMVVxS0htNkh0SlFFUUVSZkU0UzdCUXdoQVU2eUhNd2dGQzlFRFlKZUNibG1IYzFncWkySTJmTDlIMjltRzZOcnZVaVh0T29BNmd0RkNoTGxHOEh1RndkTE1UNGhDbmdCNFlMZ0ZZUGhFNElaSGgrV1VQRWVZUmNMdWN4R1pySmE3SmJnQkZocnE2RHVtZHZLK244ZEhLa2JRSEZRd1Y2bTVwK2VlTUludXA0K2Jmek9CQU16aWRJMERJSWxSTWlDUXhNUTY4dnh2MlA0SHQ3c09OTWhRZlBLa2MrT3lYY1J6a3hNZkhmNHV0eXNGbUp0VEI1YktLbHFpZVhwdGRsdjNFTDdueG5pNFF1OTFDRkVVaEhxK05jVGc2WWNvM1JtWEpUL04zMWpqckd5em5FeEpDVmlQaS9QRHdzQmRiQlJVTUZib2JQK0hZcGxmSzlXWnptNkkrdVNTSklEcXQ0UEdNd0sxYi9mZzRMdHJkUFVvem55L3U2N295L0ZOTnpjYjFmWDNlYTBpWlJzMEpGWXFQRFFkNUh0S0tTNXJhc3RlVjJxOTJqZUhKVTVUUVVhcElOK254MmpZd3Z2YVZIMys5eXNPVkwrMDBHaHRVZDNOZ2dRa1Zxdlg5ZnJoVVcwdWZGU2M5aDNKZlB6THhkUG8rMTFQSlJ2dktWWG4waTBNbnorcjF3c3ZwNlN2TEVUaXZPdzB5V3dXaDZ0aG9CSG52WG1tLzJieDVrY3ZsZm01d2NHUkxkSFRJOHFhbWpLeGR1ejQ4MWRqWTRWSHo3cVgvUWRWa2t3a1VkQ09qODh1U0JHZUhoc1QrTld2T1NDYVRDYTlFemJpMy9nTUFBUC8vREM3b1R3QUFBQVpKUkVGVUF3QlRnYWc0d2ZFMDZnQUFBQUJKUlU1RXJrSmdnZz09IiB4PSIwIiB5PSIwIiB3aWR0aD0iMjEiIGhlaWdodD0iMjAiLz4KPC9zdmc+" width="21" height="20" style="image-rendering:pixelated;vertical-align:middle"/></button>
@@ -30554,24 +30807,6 @@ function edRenderOptionsPanel(mode){
     </div>
 
   </div>
-  ${_actIsOil && !_edDodgeBurnActive ? `<!-- SEP H --><div style="height:1px;background:var(--gray-300);width:100%"></div>
-  <!-- FILA ÓLEO (v43.13): Carga y Arrastre, cada uno con su propio deslizador (en la misma fila si caben; si no, uno bajo el otro) -->
-  <div id="op-oil-row" class="op-oil-row">
-    <div class="op-oil-ctl">
-      <label id="op-load-lbl" for="op-dload" title="${I18n.t('op_oilLoadTitle')}">${I18n.t('op_oilLoad')}</label>
-      <div class="ed-slider-wrap">
-        <input type="range" id="op-dload" min="0" max="100" data-suffix="%" value="${escHtml(_edOilParams.load)}" style="width:100%;accent-color:var(--black)">
-        <span class="ed-slider-bubble"></span>
-      </div>
-    </div>
-    <div class="op-oil-ctl">
-      <label id="op-drag-lbl" for="op-ddrag" title="${I18n.t('op_oilDragTitle')}">${I18n.t('op_oilDrag')}</label>
-      <div class="ed-slider-wrap">
-        <input type="range" id="op-ddrag" min="0" max="100" data-suffix="%" value="${escHtml(_edOilParams.drag)}" style="width:100%;accent-color:var(--black)">
-        <span class="ed-slider-bubble"></span>
-      </div>
-    </div>
-  </div>` : ''}
   <!-- SEP H -->\n  <div style="height:1px;background:var(--gray-300);width:100%"></div>\n  <!-- FILA PALETA -->\n  ${!isEr ? `<div id="op-color-palette" style="display:flex;flex-direction:row;align-items:center;gap:4px;padding:4px 0;flex-wrap:wrap">\n    <div style="position:relative;display:flex;align-items:center;flex-shrink:0"><button id="op-custom-color-btn" style="width:26px;height:26px;border-radius:50%;background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;position:relative" title="${I18n.t('ed_customColorTitle')}">🎨<input type="color" id="op-dcolor" value="${escHtml(edDrawColor)}" style="width:0;height:0;opacity:0;position:absolute;pointer-events:none"></button></div>\n    <button id="op-eyedrop-btn" style="width:26px;height:26px;border-radius:50%;background:var(--gray-100);border:2px solid var(--gray-300);cursor:pointer;flex-shrink:0;padding:0;font-size:0.85rem" title="${I18n.t('ed_eyedropTool')}">💧</button>\n    <div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div>\n    ${edColorPalette.map((c,i) => '<button class="op-pal-dot" data-colidx="'+i+'" style="width:22px;height:22px;border-radius:50%;background:'+c+';border:'+(c===edDrawColor?'3px solid var(--black)':'2px solid var(--gray-300)')+';cursor:pointer;flex-shrink:0;padding:0" title="'+c+'"></button>'+(i===0&&_edTmp.active==='pencil'?'<button id="op-pencil-sanguina" style="width:22px;height:22px;border-radius:50%;background:#7A2E20;border:'+(edDrawColor==='#7A2E20'?'3px solid var(--black)':'2px solid var(--gray-300)')+';cursor:pointer;flex-shrink:0;padding:0" title="'+I18n.t('op_darkSanguineTitle')+'"></button>':'')).join('')}\n    ${window._edIsTouch && (!_actIsBucket || _edDodgeBurnActive) ? `<div style="width:1px;height:18px;background:var(--gray-300);flex-shrink:0;margin:0 2px"></div><button id="op-offset-btn" style="flex-shrink:0;border:1px solid var(--gray-300);border-radius:6px;padding:3px 8px;font-family:inherit;font-size:clamp(.68rem,2vw,.8rem);font-weight:900;cursor:pointer;white-space:nowrap;background:${_edCursorOffset?'var(--black)':'transparent'};color:${_edCursorOffset?'var(--white)':'var(--gray-700)'}"><img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIgdmlld0JveD0iMCAwIDkwIDM0Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFGb0FBQUFpQ0FZQUFBRGYyYzZ1QUFBUDBVbEVRVlI0QWV5YUNYaE8xN3JIMzcyL1JDWkR6U2ROcFpXMjVxS1VLcHFXVzl4YlhPWDB0Tm9ldDZhVGxCcVBLY1FVQkEyQ2tsSVVOVk96b0VKRmhncmF0SlRUUXgyVUkyaU1TU1F5ZmQrK3YvY3ozRVM1RWlYNm5PZmtlZi9mR3ZZYS8rdGQ2MzMzMmpIbDMzK0ZZc0FTc1lIUzRDWFFCdnducUFMY2dlMXVqVDFNb2wzbzFBT1VBbVZCT1ZDMlZLbFNwZm5UdkJLa3ZZQ1djU04wQlRyUWh6a211cmcvZ1VSWFVJWGFFZUJINHJ2dElwdkFWdUtIeWRzUFJoS3ZCblF1SlA5UEh1U2tsTmpIeXBZdDYxT3NXTEZxSGg0ZWJSOS8vUEdSMWF0WGovVHo4enZtNit1YlZMVnExWjhxVmFyMHpSTlBQTEc5WnMyYXl5dFhyaHp1NCtNVFhMRml4UjdVNjFpeVpNbFdycTZ1RFJpZW43dTdlMlhnUzc1UDhlTEZ5NU5YRXJpREJ6bG1tcnUzUUZ3eFNuVUFVYmtpZ1JkRi92QVBFcnRCTFBoUnhQaEZwR3FXeUVnUldRcmVvSTZPbCtoMSthMkRWbkxMbFNoUm9wck5abXNKZ1NHUSttWHQyclcvZitXVlY1WjM3ZHExLy9qeDQ1c3VYNzY4MUpvMWE0b3RXYktrelB6NTg1K2VQbjE2Z3pGanhyUU9EZzRPNk4yNzkrQk9uVHFGdG0zYk5vSTZLeHMxYXJTcmJ0MjYvNmhWcTlhaE9uWHE3SG4yMldlM1ZLbFNaVGFMTklqRmVxdDgrZkpOMlJIUGVYdDdWK2VaWDQwYU5mN0Fnbm95SFFNOExHbEl3ek96Ulo3OGxzaGZEVVA4YmFhOENsNERUVUVYOGpid0xGbWtIbG8raGVnZklWdDNMRkdSK3lGYXlhM2c1ZVZWQjNKYlAvbmtrME1oWkV2ejVzMDNCQVlHZHA4MGFWS3R6WnMzdTIvZHV0VnQ3Tml4Ym0rODhZWTBiTmhRWG5qaEJTY2FOR2dnelpvMWt3NGRPa2kzYnQxa3lKQWhydFR4WExCZ1FZbU5HemNXajQyTmRVOU1URFMyYmR2bXljSjRUNTA2dGZidzRjUGI5K3paTStqTk45Lzg1TFhYWHR2aTcrLy9kZVBHamJmVnIxOS9FWXM2Z1lWNEJ6UjQ1cGxuOUFoeVR1eEIvVUNXYW5NSW1sd3VrVVo3bUlZc0FSQks2cnFrRW13anJ5ZUVUekJFVG9oVWNvZ01KcnN1OWZVNExCVFJwYW40UEdpSE52V3ZWNi9lNHRkZmYzMWw5KzdkZTB5Y09QR3BxS2dvRndqeFJDdWxRb1VLRkx0L01VMVR5cFFwSXhBbmFMaTBiOS9lNk5Pbmo4dVVLVk84bGkxYjVyVjY5ZW9TczJmUHJqUnMyTEFtN0pyTzdkcTErNWlGWE13eDAwWkVsQmlDL01LRURlQUMzSUFIS0E1S0FUVnM1UWdyQUcvd0JQQUZsY0hUdFBJS2FINlZuekRJL0FITkpYcEh1VXp1SE1hK0VyS3ZpRlFqK1JkUUN0eVRhTlg0aWhSc2hoRUxSQnNubzZFTG1Gd2Z0bjBOTk02TjBLTkpreVkwVGFraUVoY1hGeWxYcnB3ODk5eHowcUpGQytuWHI1OG5xT0ppbXBQMnVycDJoYUIzYjBDMzc5c2FaMmlkUUdmUURRU0FIcUFYNkF2K0NnYUJJQkFNOUt3TklSd0hRcWd2U3ZUTy80ZGt5amtsazkrbGxOTXpISzMrTDVMbHdGMkp0cm03dS90aTFOcFhxRkJoQU50MUd1UUdCd1VGdmZqcHA1OTZjcjU2dG1yVnlvYnhFc01vVW81MXpIY0VTaUM1MmRtVnkrVG16b0lZTlVpS3p5bXNXSHdqbkV1b1hzTTB3akNnUkk0aUhBb0dnajdnQTZDTG9RdlRrZmhMUUpSQUpWdmo5OElST0RsT29Sd1IzZHFWaVA2S2FGZklyWVZ4Nnd6Qkl6QlFFM3YxNnRWNzFLaFIxVUpDUW9wenJucVJiOU90clpWL1R6aDY5S2k0V0ZaYW1zZ1d4clVHZkFFaXdWcXdITndrZXo3eGVXQU9tQTArQVRQQngwQVhJSnh3TXRDRm1FZzRBNGdYUHo0V1MwaFlFRWxGL3pDS1dyUzQvcGo2QTlUQU5lVjRHTXgySE5tbFM1ZXhHS25PUTRjT3JUeGd3QUQzcGsyYkZvTjhpajFZc1JqNGdmMzdKUzR1VHZidDJ5Y0hEaHlRdzRjUHkrWExsMFdmWldkbnk3VnIxK1RxMWF1U2twSWlGeTllbE9Ua1pEbDc5cXljUG4xYVRwNDhLVXB3VEV5TXpKdzVNKzFhV3RxbktaWVZ6QnhWUTM4cmdtNjJRM2hRMldwWFFKNjFyQTlsTVJiWVVEbXJyQ25SM2hpUlVMUVZXelo4eU9qUm8vKzdmLy8rM25nUUxsaDFtNmVuZWs1YTlNRWpKeWRIRXIvN1RyWnMyaVNyVjYyU0pZc1d5Ynk1YzYySW1UUHRJMGVNc0JpSGZlREFnVGtzZWhhTGZtM0VpQkZYMlYwcElTRWhsL0Jvem84Yk4rNWNXRmpZaVlpSWlLOGlJeU5ERHljbGhUY1RPUUF4UjhFeGNBS2NCUDhFU2VBc1NBWVh3Q1Z3QmFqeVhTWE1BSmtnRytRQ3FCSWhUQmVSQ0Zod2RFSXgvQjNPYkxMdUx2NlVxOHBqdEhjL3dUK0JtQmlXR3MvWHJkc2RvL1pxUUVCQWlUWnQycmc5OWRSVGd1dW16eDhxOUFqQ2tBcDlpditMTDByamV2V2tVWjA2OHJTUGo1RjE5V3JLd3Zueko4eWJONjh6cmwrWGhRc1hkbG04ZUhHM0pVdVdkRis1Y3VWZlZxMWFGWUQzRVloLy9tRjBkUFNRNDhlUHo4ckl5RkR0dVRjVGhaL1ZPcHZJaWpyVUd3bUpmd1FsaWQ4dUVDdk5lUFloaStFandpa21uMUhtQ2hEbWFwYXZXYU9HQys2YW14bzN6U3dxc01oU3RXcFZlYWxKRTJtRXIvMWkvZnJTdUdGRHc3OXhZK1B0OXUzZFB1amE5WEdPajJVY0g4dkJTbzZRVldEMWxTdFgxb0wxWUNQSHpOWUxGeTZvaTZ2dTdNTWErbmthSG9lVC9sa1RrWXh4RUJuaGNFZ0FZUXVJVlhJN0V2K0l2SThJL1VWU3VWZFlRSjNOSUJNNGlmYXFXTDY4cVlsSEJkTm1jNTdKTi90bnV4cGxIbnZNdlU3dDJpK1M1N1RhaEk5TUdJL3VraU1NWUN6bmJtOHVQR0xmdENSbk9DUlBnOWdaSUpTNCtwWFBpM3pQTWFQdTRWVEtuN2xSVjB5TWptZVowcVZOaC8yR2plUnBVUXR1bWRnNXIvUDI2MkRnYUN3N1Z2UitJKytqUnhLSE1BYzRTZWZMUVRjSWI4ZnhNSXkza2xrUXUyNjdJYWVHRzNKb3ZBZ2k2dG1vYmJoRnFoTHQ1ZUhwYVRwUWV4b29jbEdDMHk5ZGt0djd6OHJNZEVUdDJzWDlqZndzdjZNL3lMNEc5SDFrTzhPYUNZWWZGT2tkWXBpUjh3ekRaN1RJWXp6UEFib0w1T2FmbnRGZW5oNGVwaU5YUFpHYjJVVVRabVZreU9Velp5UWpKVVU0TzI1MW1wdWJhKzNldCs5OGZFSkNDSm40L2Z6K3pnUWkxVE5KSTd6VVZpUXB5WEJFY1JpZnRreFRYOW05YngrdWFyUW5iNEdtVmNRYXJVZlZ3czgra3hadDIwcmJqaDJsNTRBQk1qNDhYRWFNSDIvdk8zVG8yYUNSSTkvRGQvN3E5Z0gvYnROMitSNWY4S2dsMXN1TThWZDJSWTJndTd1Ym0wMG5Ub0VpRTlObWsvYmM3SDArZTdhTURRNlcxcTFhU2RuU3BXWDNuajNHK3NqSUpoZFRVbll5R0s0TCtDMjhvR2pPdDk0cWJObkJoczNZbFJmazZSbUt5KzA4LzQzQ04zL0hHcWNzdTZWamRxWDk1cFFvQTI2SjZXS3plZUl6RzQ1SFlBeExsQ29sRmJucHExT3JsclJ1MlZJQ3UzU1JoWFBtR0x4QVRibzF3c0pIUEtqU3hUQ01OWVpwN0VmRHhvZ2w5Y0h6TjFDUHZMZDVGZ241VVdLVExwVDNBYXAwQkw5SmpsRTcyVEtzaG9SbHdTMHhiUzR1N3E3Y2hqMEtvZzIwV296OEN1WHI0eVBwNmVtNi9aU3dXd010UUVTSktvY2VoMEZpaEJpaWJaeUExSTh0aC9WbjBQSUcrTTVuQlVINlBsRERzSXpKYU9CWTJxOEYxTXNodUcvNUcvM3k5bW5Vb3dXOVZpYTRMdlJodXJ1NHVzb2pJZm8ya25WSXVkZHRoUnJBYTVvdUJHb3l5Ym1HR084UkhvVFVYcUNaT0VRdjREZlF6dDRiaUNWdkJtN3RuOUM4dnM2eVlyMXJHSVlhM2hjbzg2dnZmZVFWVk02eGNGaDIwUmZIZk8yWWhtRzRjWHlJbzRpOURpWXEyWGdkZVJkWWZlZk5PM1k0T0RwMkZYUm1OOHFWUlpNSE14Y3V4bzBObHQxNm4vd1ZJTytIRUpKNVJPU0MyR1VwWlVNaE94NjBwTDVxZGcxSzZlNGdLTFNVWWw0ZTdCUjkvYzdueHBrMDdpUTZKeXRMN0VWSXRpNXNOamR6MW5VTmxvek1USW5iczhjeExqUTBNU2twYVZRaHB1aEcyWGZSNVA5Z2dydnh4d2VRL2pzb3FFUkI5bWlJamdVdnMyQjZGMTJtb0pWdksxZVcrbnFqcWtUcnJyejFXRmZPRFdQb0pEbWQ2OG1pSUR1ZGE4KzlDUWtTdld1WDRDdEx3amZmV0R0aVlwTDdEeG15TmVuczJmNk1UdS9OQ1Fva05URnFmNkprRHRxazl3czZTWktGa25qSURvZm9BNmFZUFNDckE3WGRRV0dsT292OU9PUFFOMGk5OWJ0Vlh6WGFYWWxXelZLaUZicWxIeVRoZEN3T3ZKb2N0RGFUcS9tTDU4N0oxOXhCNzlpNVUzYkd4a3JjN3QyTzhJaUluYitjUC84aEk5T3YrQVFGRWh1a3ZNN2txcUhSbTZueE5jaW5TYVFMS3RzdHV6WE5FaXNKc2tkUTZXMVFHTExMWS9CYU1JN1NuUDM2d1VGdkVtbml1cGlRNEdiYWJNNlVrMnhlaDFQUG41ZXJoRnlrU3pia09DREpXYUNBUDdUcHZMdlFvMEhiU0w5eVJkSXVYSkJVa01MRnZZMGpxb1cvdjd6L3pqdE92UGZXVzZhZnI2OEhIMlBQRmJDTG04V2U0T2hyeE9RWXV1TkxNdFVRRWR5M3JJRG95Y0JobU1ab1d0SFBXUlVKN3lVVldmQk9sbGl0bVBzUmNZajYwL2x1RTAxRHBOZzFqSkxkc29SQjh5WnNpUktVempHU0NpbHBrSzdFSzFHYXA2L0xtV3o5elBSMHlRc2xORU1KNVN2SXpUck9ldFRYdE5ibGp0bTVBUFFwRmNxWGx5ZDlmWjN3OGZZMm52SHplL1VsUHorWGU4M290dWROME9hcVRPNTc4ZytCKzlWbXF0NFFoM3dDWWFHa3NpQTcyTFNaWTRpM0FPcEpFT1FUZFVGclFuSlhRd3pkalZtTVpSRWxUb0I4WW1McGR5NVl0T2hZMkxScDZST21UblZzMmJFajY2Zmp4KzJwYlBGc0RHUVdoTjRpRUkxVXd2TVNxQ1RlaEdyc1ZjbzRkME5xcXVnUnBEZHpxRnUrVHUrVXdNWE05SERUL3dTNDA5TTc1cFZrcXpabGd0NXMxUmhLNkFVVXdXOFdoemprYzh0aGZVUkxGeUN1R3paZ1BHU09GSnY4bVR3bHZUNWhhL0tHOGl5TU1lZ1g5VFRxVENGL1BjaW56YVRGdE52dDRTdldyT205WU9uU0FOQnZ5YXBWMCtjdFhyeGgycXhaUDNMdmtCWTZaWXA5MDdadE9VZVBIWE9rUUw1Nko3a3NnSjYzZWFHRXFpZkJ3TFRkUW1IUHQ5L2FqLy84ODRMRU0yY0tvNUZWSWJnbTJwY0VNUWwwV05DUDFCUzlwMlJSNGd1SUd3Q0pIN05yWEFrL3dFY2VoWlpQZ054d3dsRHlBbmpteDBrUVIxbTlIdFdQd3ZydkhWVFBMMlpxYXVyUjgrZlBiK1Z0YkJsZkwrYkV4TVdGZjdGMjdmQlY2OVlGcmxpOSt0MjFrWkhkVnF4ZEcvckovUGtyeDRhRi9lM0RRWU15cDgyZW5aMlFtR2puUHNLeURDTi9pL2RJNVhBK1grSzI3dGlKRTQ3NHZYdnRpMWFzeUdDaDF4ODRkR2h1WW1KaVlZaE90dXpXRGlhb1g3Ri9wRnM3ZUpDaUN4ZmpjRGpDNktPWElVWTRpQlpEenRDSkNjSDYxam1lWjRFT3UyTWtlWkhncmpiQzVHRmUwWlg4SlRzNysrOThJb3JQeXNxS1BIZnUzTEpkc2JFek4yN2VIQno1NVpmdmI0bUthcmQreTVhK00rZk1tVHMwSk9UQS93UUdadllOQ2tyZkdCV1ZkZlRrU2JuQ1VaT09BYjNHRit3TU5QOEM1L2FSNDhjZEc5a1Y3SkNzQWNPSG53NmRQSG43akxselo2emR0S2tmMnR6aHU0TUhnMDZkT25VeTcwQUtFRDlObVRsZ0NiZ0lIcGFvZ1k2SDhPbGdESXM3RVBSazV3NFNoK2psVkN3ZDZ4MUhCdUZkNVhhaTcxUlF0ZXhpWm1ibUNhNHRFM056YzdmemlYOHg1SWZFeHNlL0U3ZDc5OHRSMGRFQnN5QnVXRWhJWk05Ky9mWUg5dXQzR0J3SjZOUG5oNzZEQis4SW1UQmgzdWZMbGdYRnhjZTNqVXRJYUwxMSsvWVB2bGkzYnZ6S05Xc1diTmk4T2VyWXNXTjZrVjVZamRUeXZ6QmdKVm5qUkIrcWFEKzZ1RC9SQzNmOW9tTldyU2Q1YnlrSTBiZTNZcEdoenZpNXRMUzB3ems1T2Q5eS9Dejc0ZENoUWJzVEV0ckd4TWMvSHgwVFUvMnI2T2hxMGJHeGRYYkZ4YlVnTDNEUHZuM2hSMCtjMko2Y25Qd0RDNll2Sk1rMzJ0SDJpUDVyeS84Q0FBRC8vL0Y4NUo4QUFBQUdTVVJCVkFNQWkwVVBya3lkaDE4QUFBQUFTVVZPUks1Q1lJST0iIHg9IjAiIHk9IjAiIHdpZHRoPSI5MCIgaGVpZ2h0PSIzNCIvPgo8L3N2Zz4=" width="38" height="14" style="image-rendering:pixelated;vertical-align:middle"/></button><div id="op-offset-pop" style="display:none;position:fixed;z-index:1200;background:var(--white);border:1px solid var(--gray-300);border-radius:10px;padding:6px;box-shadow:0 6px 24px rgba(0,0,0,.3),0 0 0 1px rgba(0,0,0,.07);flex-direction:row;align-items:flex-start;gap:6px;"><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_leftHanded')}</span><button id="op-offset-pop-l" style="border:1px solid var(--gray-300);border-radius:6px;padding:4px 6px;background:transparent;cursor:pointer;" title="${I18n.t('ed_tiltLeft')}"><svg width="22" height="28" viewBox="0 0 22 28"><line x1="15" y1="4" x2="7" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div><div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:0.55rem;font-weight:700;color:#888;letter-spacing:.03em">${I18n.t('ed_rightHanded')}</span><button id="op-offset-pop-r" style="border:1px solid var(--gray-300);border-radius:6px;padding:4px 6px;background:transparent;cursor:pointer;" title="${I18n.t('ed_tiltRight')}"><svg width="22" height="28" viewBox="0 0 22 28"><line x1="7" y1="4" x2="15" y2="24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div></div>` : ''}\n  </div>` : ''}\n  ${isEr && window._edIsTouch ? `
   <!-- SEP H --><div style="height:1px;background:var(--gray-300);width:100%"></div>
   <!-- FILA CURSOR BORRADOR -->
@@ -30605,7 +30840,6 @@ function edRenderOptionsPanel(mode){
     panel.dataset.mode = 'draw';
     edFitCanvas();
     _edInitSliderBubbles(panel);
-    _edOilGaugeUpdate(true);   // v43.12: los medidores de carga del óleo se repintan con el panel
     // Centrar cámara en el contenido del DrawLayer al abrir el panel,
     // pero NO si ya estaba abierto en modo draw (cambio lápiz↔goma no mueve la cámara)
     _edFocusDone = _drawPanelAlreadyOpen;
@@ -30819,10 +31053,6 @@ function edRenderOptionsPanel(mode){
       if(!_edOilActivate()) return;
       edRenderOptionsPanel('draw');
     });
-    $('op-oil-refill')?.addEventListener('click', e => { e.stopPropagation(); _edOilRefill(); });
-    // Carga / Arrastre (v43.13): cada uno tiene su deslizador siempre visible en la fila del óleo (no se despliega con un botón)
-    $('op-dload')?.addEventListener('input', e => { _edOilParams.load = +e.target.value; _edOilSync(); });
-    $('op-ddrag')?.addEventListener('input', e => { _edOilParams.drag = +e.target.value; _edOilSync(); });
     $('op-fill-watercolor')?.addEventListener('click', e => {
       e.stopPropagation();
       _edDodgeBurnActive = false;
@@ -32193,6 +32423,14 @@ function _edBarClampToScreen(){
     shapeBar.style.left = _esbX + 'px';
     shapeBar.style.top  = _esbY + 'px';
   }
+  const oilBar = $('edOilBar');   // v43.14
+  if(oilBar && oilBar.classList.contains('visible')){
+    const bw = oilBar.offsetWidth || 240, bh = oilBar.offsetHeight || 36;
+    _eobX = Math.max(0, Math.min(W - bw, _eobX === null ? 0 : _eobX));
+    _eobY = Math.max(T, Math.min(H - bh, _eobY === null ? T : _eobY));
+    oilBar.style.left = _eobX + 'px';
+    oilBar.style.top  = _eobY + 'px';
+  }
   _edbRedockAll();   // v43.11: las ventanas abiertas de las barras (paleta, grosor…) siguen a su barra cuando esta se recoloca o cambia de tamaño
 }
 
@@ -32261,7 +32499,7 @@ function _edBarRefit(bar){
   _edBarFit(bar);
   _edBarClampToScreen();
 }
-function _edBarsRefitAll(){ _edBarRefit($('edDrawBar')); _edBarRefit($('edShapeBar')); }
+function _edBarsRefitAll(){ _edBarRefit($('edDrawBar')); _edBarRefit($('edShapeBar')); _edBarRefit($('edOilBar')); }
 // Coloca un desplegable (ancho pw, alto ph) junto a la barra de rectángulo br. «order» = lados por orden de preferencia: 'right' | 'left' | 'below' | 'above'.
 // Técnica estándar «flip + shift» (Floating UI / Popper): se elige el primer lado donde cabe SIN tapar la barra (y se desplaza lo justo para no salirse de la
 // pantalla); si en ningún lado cabe, el que menos la tapa. gap = separación con la barra; margin = separación mínima con el borde de la pantalla.
@@ -34146,8 +34384,6 @@ function edInitDrawBar() {
     _edbCloseBrushPop();
     _edbTogglePalette();
   });
-  // v43.12 — recargar el pincel de óleo (gota con el nivel de carga)
-  $('edb-oil-refill')?.addEventListener('click', e => { e.stopPropagation(); _edbCloseBrushPop(); _edOilRefill(); });
 
   // ── Opacidad de dibujo — slider adjunto a la barra (mismo panel y mecánica
   // que esb-opacity de la barra vectorial, ver _esbShowSlider; a cambio del
@@ -34608,9 +34844,6 @@ function _edbCtxUpdate(){
   const bucket = isFill && !dodgeLike && edFillBrushType === 'bucket';
   _edbHide($('edb-color'), edActiveTool === 'eraser' || dodgeLike);
   _edbHide($('edb-pen-size'), bucket);
-  const _oilOn = isFill && !dodgeLike && edFillBrushType === 'oil';   // v43.12: recargar el pincel solo con el óleo
-  _edbHide($('edb-oil-refill'), !_oilOn);
-  if(_oilOn) _edOilGaugeUpdate(true);
   const zoomBtn = $('edb-zoom');
   if(zoomBtn){
     const noZoom = edGetDeviceClass() !== 'desktop';
@@ -34791,6 +35024,7 @@ function _edbCloseAllPopovers() {
   window._edbCloseDodgePop?.();
   window._esbClosePop?.();
   window._esbHideSlider?.();
+  window._eobClosePop?.();   // v43.14: ventana de Carga/Arrastre de la barra del óleo
 }
 
 function _edbOpenSizePop(btn, opts) {
@@ -36611,7 +36845,6 @@ const _edHelpContent = {
     const icoInk = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="17" style="display:inline-block;vertical-align:middle;flex-shrink:0" viewBox="0 0 64 70"><g transform="translate(27.143 54.666)"><path d="M 5.726 5.124 L 7.133 0.079 L 6.731 -5.386 L 1.507 -6.542 L -5.124 -2.496 L -7.133 0.867 L -7.133 6.542 L 5.726 5.124 Z" fill="#aa6e6e" stroke="none" stroke-width="0"/></g><g transform="translate(25.853 55.352)"><path d="M -2.039 5.295 L -1.768 -0.655 L -4.747 7.279 L -6.102 3.312 L -5.435 -1.244 L -2.190 -4.450 L 3.217 -7.279 L 6.102 -6.336 L 2.496 -0.490 L 1.054 6.110 L -2.039 5.295 Z" fill="#f9cdcd" stroke="none" stroke-width="0"/></g><g transform="translate(26.201 62.884)"><path d="M -6.530 -4.099 L -5.274 -4.388 Q -4.018 -4.677 -2.779 -4.323 L -0.006 -3.532 Q 2.612 -2.785 5.124 -3.836 L 7.635 -4.887 L 6.077 -1.166 L -0.402 3.100 L -7.937 4.835 L -6.329 2.312 L -6.329 -0.841 L -6.530 -4.099 Z" fill="#321a1a" stroke="none" stroke-width="0"/></g><g transform="translate(45.560 24.586)"><path d="M -15.267 20.131 L -10.178 21.130 L -2.863 10.648 L 3.181 1.830 L 10.496 -8.652 L 14.631 -15.140 L 15.267 -19.133 L 14.313 -21.130 L 10.178 -19.965 L 3.817 -15.307 L -1.272 -7.154 L -6.997 3.327 L -11.132 12.312 L -15.267 20.131 Z" fill="#f2deba" stroke="none" stroke-width="0"/></g><g transform="translate(44.755 24.239)"><path d="M -14.421 19.989 L -10.816 20.744 L -0.000 -3.583 L 5.768 -11.503 L 14.060 -20.744 L 1.803 -11.315 L -3.245 -1.697 L -8.292 9.429 L -14.421 19.989 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(48.009 24.598)"><path d="M -11.710 21.312 L -5.900 10.714 L 0.655 2.766 L 6.912 -6.274 L 13.795 -16.437 L 12.601 -21.312 L 10.450 -16.749 Q 8.299 -12.187 5.412 -8.051 L 5.148 -7.672 Q 1.996 -3.157 -1.295 1.258 L -2.145 2.399 Q -4.857 6.039 -7.539 9.701 L -7.895 10.188 Q -10.220 13.364 -12.008 16.870 L -13.795 20.377 L -11.710 21.312 Z" fill="#9f8484" stroke="none" stroke-width="0"/></g><g transform="translate(32.546 46.929)"><path d="M -1.812 -2.397 L 3.730 -1.059 L 1.428 2.700 L -3.844 1.666 L -1.812 -2.397 Z" fill="#ffe135" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(39.607 34.949)"><path d="M -20.214 30.952 L -19.812 29.954 Q -19.410 28.955 -19.534 27.886 L -19.611 27.221 Q -19.812 25.487 -19.677 23.746 L -19.587 22.604 Q -19.410 20.337 -18.004 18.550 L -18.004 18.550 Q -16.598 16.764 -14.643 15.601 L -10.526 13.152 L -7.010 6.168 Q -3.495 -0.815 -0.357 -7.976 L 0.819 -10.659 Q 3.495 -16.766 7.466 -22.121 L 8.164 -23.063 Q 11.437 -27.477 16.203 -30.213 L 17.987 -31.237 Q 20.969 -32.949 21.127 -29.515 L 21.127 -29.515 Q 21.286 -26.080 19.518 -23.131 L 18.109 -20.782 Q 14.932 -15.485 11.152 -10.600 L 7.727 -6.174 Q 2.859 0.116 -1.067 7.034 L -5.401 14.670 L -5.195 19.963 Q -5.083 22.820 -6.354 25.381 L -6.354 25.381 Q -7.625 27.943 -10.096 29.381 L -10.325 29.515 Q -13.026 31.086 -16.074 31.774 L -20.181 32.700 Q -21.286 32.949 -20.750 31.951 L -20.214 30.952 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(15.616 16.910) rotate(0.9187586633190588)"><path d="M -11.511 6.000 L -11.413 3.361 Q -11.315 0.740 -8.780 0.069 L -6.909 -0.427 Q -4.375 -1.098 -3.977 -3.690 L -3.544 -6.511 L 3.641 -6.358 L 4.396 -2.943 Q 4.961 -0.383 7.532 0.131 L 9.037 0.431 Q 11.608 0.945 11.448 3.562 L 11.266 6.511 L -11.511 6.000 Z" fill="#d4d4d4" stroke="none" stroke-width="0"/></g><g transform="translate(15.522 12.241) rotate(0.9187586633190588)"><path d="M -4.950 -1.528 L 5.193 -1.528 L 5.922 1.645 L -5.436 0.947 L -4.950 -1.528 Z" fill="#9d9595" stroke="none" stroke-width="0"/></g><g transform="translate(15.472 33.578) rotate(0.9187586633190588)"><path d="M -11.467 -12.687 L 11.467 -12.687 L 11.467 11.420 Q 11.467 12.687 10.199 12.687 L -10.199 12.687 Q -11.467 12.687 -11.467 11.420 L -11.467 -12.687 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(15.663 32.395) rotate(0.9187586633190588)"><path d="M -12.327 -4.912 L 12.327 -4.912 L 12.327 4.912 L -12.327 4.912 L -12.327 -4.912 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(8.883 32.059) rotate(0.9187586633190588)"><path d="M -1.030 -3.400 L 0.910 -3.431 L 1.030 3.431 L -1.000 3.400 L -1.030 -3.400 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(13.737 32.126) rotate(0.9187586633190588)"><path d="M -2.791 3.446 L -3.000 -3.509 L -1.119 -3.509 L 0.821 0.109 L 0.761 -3.540 L 2.798 -3.534 L 3.000 3.480 L 0.940 3.478 L -1.060 0.140 L -0.911 3.540 L -2.791 3.446 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(26.554 32.567) rotate(0.9187586633190588)"><path d="M -1.977 -4.989 L 1.977 -4.897 L 1.932 4.989 L -1.932 4.850 L -1.977 -4.989 Z" fill="#bdb7b7" stroke="none" stroke-width="0"/></g><g transform="translate(15.633 6.439) rotate(0.9187586633190588)"><path d="M -10.419 -4.144 L 10.606 -4.133 L 10.742 4.079 L -10.606 4.133 L -10.419 -4.144 Z" fill="#d4d4d4" stroke="none" stroke-width="0"/></g><g transform="translate(15.639 6.416) rotate(0.9187586633190588)"><path d="M -10.484 4.327 L -10.446 -4.019 L 10.560 -4.137 L 10.684 -4.058 L -7.331 -2.781 Q -8.515 -2.697 -8.551 -1.510 L -8.721 4.073 L -10.484 4.327 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g><g transform="translate(20.844 6.483) rotate(0.9187586633190588)"><path d="M -5.636 4.196 L 2.582 3.096 Q 3.628 2.956 3.692 1.903 L 4.038 -3.814 L 5.499 -4.196 L 5.636 4.053 L -5.636 4.196 Z" fill="#9d9595" stroke="none" stroke-width="0"/></g><g transform="translate(15.666 25.233) rotate(0.9187586633190588)"><path d="M -13.089 -6.323 Q -13.072 -8.723 -10.753 -9.342 L -8.009 -10.074 Q -6.052 -10.596 -5.609 -12.572 L -5.166 -14.548 L -10.782 -14.548 L -10.707 -22.786 L 10.342 -22.864 L 10.416 -14.743 L 5.024 -14.743 L 5.340 -12.532 Q 5.657 -10.321 7.843 -9.864 L 11.422 -9.116 Q 13.301 -8.723 13.298 -6.803 L 13.248 20.578 Q 13.244 22.786 11.036 22.786 L -11.225 22.786 Q -13.301 22.786 -13.286 20.710 L -13.089 -6.323 Z" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(20.776 32.253) rotate(0.9187586633190588)"><path d="M -3.023 -3.438 L -2.909 3.535 L -0.887 3.451 L -0.917 1.549 L 0.725 3.483 L 2.844 3.451 L 0.157 -0.167 L 3.023 -3.379 L 0.814 -3.410 L -1.007 -1.570 L -0.917 -3.535 L -3.023 -3.438 Z" fill="#000000" stroke="none" stroke-width="0"/></g><g transform="translate(15.530 10.656) rotate(0.9187586633190588)"><path d="M -5.031 0.039 L 5.332 -0.169" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/></g><g transform="translate(6.643 31.419) rotate(0.9187586633190588)"><path d="M -1.072 -14.966 L 1.030 -15.213 L 1.072 15.213 L -1.072 14.985 L -1.072 -14.966 Z" fill="#ffffff" stroke="none" stroke-width="0"/></g></svg>`;
     const icoPencil = '<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxOSIgaGVpZ2h0PSIzMSIgdmlld0JveD0iMCAwIDE5IDMxIj4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC42NjIgMTUuMzM5KSI+PHBhdGggZD0iTSAtNy4yNjMgMy4wMjAgTCAwLjc5NSAtMTQuMTA1IEwgMy44NzAgLTE1LjA1OSBMIDYuOTQ1IC0xMy4yNTcgTCA4LjE2NSAtOS44MTEgTCAwLjE1OSA3LjIwOCBMIC01Ljk3MiAxMy4wNjYgUSAtOC4xNjUgMTUuMTYxIC03Ljk0MCAxMi4xMzYgTCAtNy4yNjMgMy4wMjAgWiIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMDAwMDAwIiBzdHJva2Utd2lkdGg9IjEiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg2Ljg2MCAyMS41MjApIj48cGF0aCBkPSJNIC0zLjgyNCAzLjc1MSBMIC0xLjE3NyA1LjczNiBMIDMuODk4IDAuODA5IEwgNC4yNjYgLTIuMzUzIEwgMC4wNzQgLTUuNzM2IEwgLTMuMzA5IC0zLjA4OSBMIC0zLjgyNCAzLjc1MSBaIiBmaWxsPSIjZmZlZGM3IiBzdHJva2U9Im5vbmUiLz48L2c+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNC4xOTAgMjcuMTQxKSByb3RhdGUoLTguOTQyMDQ0NTA2MjY4NzQyKSI+PHBhdGggZD0iTSAwLjI0MyAxLjIyMCBMIC0wLjY2MyAxLjY5NSBRIC0xLjU3MCAyLjE2OSAtMS40MzcgMS4xNTUgTCAtMS4zMDEgMC4xMTkgTCAtMC44MzMgLTIuMTY5IEwgMC4xMDIgLTEuOTQxIFEgMS4wMjcgLTEuNzE2IDEuMjk5IC0wLjgwMiBMIDEuNTcwIDAuMTExIEwgMC4yNDMgMS4yMjAgWiIgZmlsbD0iIzRlMzIzMiIgc3Ryb2tlPSJub25lIi8+PC9nPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDcuODY4IDIyLjQ4MCkiPjxwYXRoIGQ9Ik0gLTIuNjM3IDMuNDIzIEwgMi45MzEgLTQuODAxIEwgMi44OTggLTAuMTgyIEwgLTIuMTA3IDQuNjk1IEwgLTIuNjM3IDMuNDIzIFoiIGZpbGw9IiNjNGI2OTciIHN0cm9rZT0ibm9uZSIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg5LjExNSA5LjUwOSkiPjxwYXRoIGQ9Ik0gLTUuNDk2IDguODM5IEwgLTQuNjgzIDguODMzIFEgLTMuODcwIDguODI4IC0zLjI1OSA4LjI5MyBMIC0yLjU5OCA3LjcxNCBMIDUuNDQ3IC05LjA3OSBMIDIuNjgyIC04LjExNiBMIC01LjQ5NiA4LjgzOSBaIiBmaWxsPSIjZjdmNWJiIiBzdHJva2U9Im5vbmUiLz48L2c+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTIuMTI5IDEwLjIzMykgcm90YXRlKDIuODYyODU5NzgyNjk0MDgzNikiPjxwYXRoIGQ9Ik0gLTUuMjM3IDcuMjg5IEwgMS44MDggLTkuOTk3IEwgNS4wMjcgLTguMjQ3IEwgLTEuNjk3IDkuMDc2IEwgLTIuMzAwIDkuNTYyIFEgLTIuODIwIDkuOTgxIC0zLjQ4NiA5LjkzNSBMIC0zLjQ4NiA5LjkzNSBRIC00LjE1MiA5Ljg4OSAtNC41NzUgOS4zNzIgTCAtNC42NTkgOS4yNzAgUSAtNS4xMTMgOC43MTYgLTUuMTc1IDguMDAyIEwgLTUuMjM3IDcuMjg5IFoiIGZpbGw9IiM1MjM4MzgiIHN0cm9rZT0ibm9uZSIvPjwvZz4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxNC4zMjggMTIuMzcyKSI+PHBhdGggZD0iTSAtNC4zNjcgNi45NDQgTCAtNC4yOTUgOC4zMTkgUSAtNC4yNjEgOC45NTkgLTMuOTQzIDkuNTE2IEwgLTMuNjI1IDEwLjA3MiBMIDQuMjc0IC02Ljc4NyBMIDMuMTYxIC0xMC4wNzUgTCAtNC4zNjcgNi45NDQgWiIgZmlsbD0iI2FmYWIzYyIgc3Ryb2tlPSJub25lIi8+PC9nPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDguNjg2IDE1LjAyMikiPjxwYXRoIGQ9Ik0gLTUuNjY4IDE0LjUzMiBMIC0zLjg4OSAyLjYyOCBMIDQuMTg0IC0xNC4wMDIgTCA1LjY2OCAtMTQuNTMyIEwgLTIuMzQ5IDMuMTAyIEwgLTUuNjY4IDE0LjUzMiBaIiBmaWxsPSIjZmZmZmZmIiBzdHJva2U9Im5vbmUiLz48L2c+Cjwvc3ZnPg==" width="11" height="18" style="display:inline-block;vertical-align:middle;flex-shrink:0">';
     const icoOil = '<img src="' + ED_OIL_ICON + '" width="17" height="18" style="display:inline-block;vertical-align:middle;flex-shrink:0">';   // v43.12
-    const icoRefill = '<span class="op-oil-refill" style="display:inline-block;vertical-align:middle"><span class="cx-oil-gauge" style="--oil-lv:65%;--oil-col:#c0392b;width:11px;height:15px"></span></span>';   // v43.12
     const icoWatercolor = '<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNyIgaGVpZ2h0PSIyOSIgdmlld0JveD0iMCAwIDY2IDcwIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyNy43MzggNTcuOTUzKSI+PHBhdGggZD0iTSAtNy44ODkgOS44MjkgTCAtMS4yMjMgOC43ODggTCAzLjQ2NSA2LjE4MyBMIDYuOTAyIDIuMjI1IEwgNy44ODkgLTMuMjA4IEwgNy40ODcgLTguNjczIEwgMi4yNjMgLTkuODI5IEwgLTQuMzY3IC01Ljc4MyBMIC02LjM3NiAtMi40MjAgTCAtNi4zNzYgMy4yNTYgTCAtNy44ODkgOS44MjkgWiIgZmlsbD0iI2FhNmU2ZSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcuMjA1IDU3LjQ2NykiPjxwYXRoIGQ9Ik0gLTYuNDcwIDkuNDk4IEwgLTQuMjgyIDcuNjIzIFEgLTIuMDk1IDUuNzQ4IC0xLjk4NCAyLjg2OSBMIC0xLjc2OCAtMi43NzAgTCAtNS42MzcgNC4zOTQgTCAtNi4xMDIgMS4xOTcgTCAtNS40MzUgLTMuMzYwIEwgLTIuMTkwIC02LjU2NiBMIDMuMjE3IC05LjM5NCBMIDYuMTAyIC04LjQ1MSBMIDIuNDk2IC0yLjYwNSBMIDEuMDMwIDguMTQ0IEwgLTYuNDcwIDkuNDk4IFoiIGZpbGw9IiNmOWNkY2QiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ2LjkxMiAyNC41ODYpIj48cGF0aCBkPSJNIC0xNS4yNjcgMjAuMTMxIEwgLTEwLjE3OCAyMS4xMzAgTCAtMi44NjMgMTAuNjQ4IEwgMy4xODEgMS44MzAgTCAxMC40OTYgLTguNjUyIEwgMTQuNjMxIC0xNS4xNDAgTCAxNS4yNjcgLTE5LjEzMyBMIDE0LjMxMyAtMjEuMTMwIEwgMTAuMTc4IC0xOS45NjUgTCAzLjgxNyAtMTUuMzA3IEwgLTEuMjcyIC03LjE1NCBMIC02Ljk5NyAzLjMyNyBMIC0xMS4xMzIgMTIuMzEyIEwgLTE1LjI2NyAyMC4xMzEgWiIgZmlsbD0iI2YyZGViYSIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDYuMTA3IDI0LjIzOSkiPjxwYXRoIGQ9Ik0gLTE0LjQyMSAxOS45ODkgTCAtMTAuODE2IDIwLjc0NCBMIC0wLjAwMCAtMy41ODMgTCA1Ljc2OCAtMTEuNTAzIEwgMTQuMDYwIC0yMC43NDQgTCAxLjgwMyAtMTEuMzE1IEwgLTMuMjQ1IC0xLjY5NyBMIC04LjI5MiA5LjQyOSBMIC0xNC40MjEgMTkuOTg5IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQ5LjM2MSAyNC41OTgpIj48cGF0aCBkPSJNIC0xMS43MTAgMjEuMzEyIEwgLTUuOTAwIDEwLjcxNCBMIDAuNjU1IDIuNzY2IEwgNi45MTIgLTYuMjc0IEwgMTMuNzk1IC0xNi40MzcgTCAxMi42MDEgLTIxLjMxMiBMIDEwLjQ1MCAtMTYuNzQ5IFEgOC4yOTkgLTEyLjE4NyA1LjQxMiAtOC4wNTEgTCA1LjE0OCAtNy42NzIgUSAxLjk5NiAtMy4xNTcgLTEuMjk1IDEuMjU4IEwgLTIuMTQ1IDIuMzk5IFEgLTQuODU3IDYuMDM5IC03LjUzOSA5LjcwMSBMIC03Ljg5NSAxMC4xODggUSAtMTAuMjIwIDEzLjM2NCAtMTIuMDA4IDE2Ljg3MCBMIC0xMy43OTUgMjAuMzc3IEwgLTExLjcxMCAyMS4zMTIgWiIgZmlsbD0iIzlmODQ4NCIgc3Ryb2tlPSJub25lIiBzdHJva2Utd2lkdGg9IjAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzMuODk4IDQ2LjkyOSkiPjxwYXRoIGQ9Ik0gLTEuODEyIC0yLjM5NyBMIDMuNzMwIC0xLjA1OSBMIDEuNDI4IDIuNzAwIEwgLTMuODQ0IDEuNjY2IEwgLTEuODEyIC0yLjM5NyBaIiBmaWxsPSIjZmZlMTM1IiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwLjk1OSAzNC45NDkpIj48cGF0aCBkPSJNIC0yMC4yMTQgMzAuOTUyIEwgLTE5LjgxMiAyOS45NTQgUSAtMTkuNDEwIDI4Ljk1NSAtMTkuNTM0IDI3Ljg4NiBMIC0xOS42MTEgMjcuMjIxIFEgLTE5LjgxMiAyNS40ODcgLTE5LjY3NyAyMy43NDYgTCAtMTkuNTg3IDIyLjYwNCBRIC0xOS40MTAgMjAuMzM3IC0xOC4wMDQgMTguNTUwIEwgLTE4LjAwNCAxOC41NTAgUSAtMTYuNTk4IDE2Ljc2NCAtMTQuNjQzIDE1LjYwMSBMIC0xMC41MjYgMTMuMTUyIEwgLTcuMDEwIDYuMTY4IFEgLTMuNDk1IC0wLjgxNSAtMC4zNTcgLTcuOTc2IEwgMC44MTkgLTEwLjY1OSBRIDMuNDk1IC0xNi43NjYgNy40NjYgLTIyLjEyMSBMIDguMTY0IC0yMy4wNjMgUSAxMS40MzcgLTI3LjQ3NyAxNi4yMDMgLTMwLjIxMyBMIDE3Ljk4NyAtMzEuMjM3IFEgMjAuOTY5IC0zMi45NDkgMjEuMTI3IC0yOS41MTUgTCAyMS4xMjcgLTI5LjUxNSBRIDIxLjI4NiAtMjYuMDgwIDE5LjUxOCAtMjMuMTMxIEwgMTguMTA5IC0yMC43ODIgUSAxNC45MzIgLTE1LjQ4NSAxMS4xNTIgLTEwLjYwMCBMIDcuNzI3IC02LjE3NCBRIDIuODU5IDAuMTE2IC0xLjA2NyA3LjAzNCBMIC01LjQwMSAxNC42NzAgTCAtNS4xOTUgMTkuOTYzIFEgLTUuMDgzIDIyLjgyMCAtNi4zNTQgMjUuMzgxIEwgLTYuMzU0IDI1LjM4MSBRIC03LjYyNSAyNy45NDMgLTEwLjA5NiAyOS4zODEgTCAtMTAuMzI1IDI5LjUxNSBRIC0xMy4wMjYgMzEuMDg2IC0xNi4wNzQgMzEuNzc0IEwgLTIwLjE4MSAzMi43MDAgUSAtMjEuMjg2IDMyLjk0OSAtMjAuNzUwIDMxLjk1MSBMIC0yMC4yMTQgMzAuOTUyIFoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSIxIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTkuOTk2IDE4LjMxMykiPjxwYXRoIGQ9Ik0gLTE1LjMxMyAtMS41NzEgTCAtMTUuMDAwIDEuNDQ5IEwgMTMuNTA1IDEuNjc2IEwgMTQuMDYyIC0xLjg4NCBMIC0xNS4zMTMgLTEuNTcxIFoiIGZpbGw9IiNkNGQ0ZDQiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5LjI4MyAyOS43MzYpIj48cGF0aCBkPSJNIC0xNC41ODMgLTExLjY3NiBMIC05LjkwMyAtMTAuNjA2IFEgLTUuMjIyIC05LjUzNiAtMC41NDcgLTEwLjYzMCBMIDQuMDc5IC0xMS43MTMgUSA3LjU4MyAtMTIuNTMzIDExLjEyNSAtMTEuODkyIEwgMTQuNjY3IC0xMS4yNTEgTCAxMS41NzIgOS44ODUgUSAxMS4yMzIgMTIuMjA0IDguODg5IDEyLjI2OCBMIC04LjU5NSAxMi43NDAgUSAtMTAuOTM4IDEyLjgwNCAtMTEuMjgzIDEwLjQ4NSBMIC0xNC41ODMgLTExLjY3NiBaIiBmaWxsPSIjNWY5YmQzIiBzdHJva2U9Im5vbmUiIHN0cm9rZS13aWR0aD0iMCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMC4wNTMgMjcuODcwKSI+PHBhdGggZD0iTSAwLjk3MyAxNC40MjQgTCAtMy4wNDAgLTE1LjQ3OCBMIDIuNTM3IC0xNS40NzggTCA0LjMzMCAxMy41NzUgUSA0LjQ0MSAxNS4zNjggMi43MDcgMTQuODk2IEwgMC45NzMgMTQuNDI0IFoiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5Ljk5MyAyOS4wODgpIj48cGF0aCBkPSJNIC0xNi40MzggLTE0LjkyOSBRIC0xOC40MzggLTE0LjkwNSAtMTguMTEwIC0xMi45MzIgTCAtMTMuOTI2IDEyLjMwMSBRIC0xMy40MjAgMTUuMzUyIC0xMC4zMjcgMTUuMzUyIEwgOC4yODEgMTUuMzUyIFEgMTIuNTM0IDE1LjM1MiAxMy4yMjAgMTEuMTU1IEwgMTcuMjI2IC0xMy4zNjggUSAxNy41NDkgLTE1LjM0MiAxNS41NDkgLTE1LjMxNyBMIC0xNi40MzggLTE0LjkyOSBaIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI5LjM1MCAyOS43NzIpIj48cGF0aCBkPSJNIC00LjI3MSAxMi4yODMgTCAtMS4zMDIgMTIuMjMxIFEgMS42NjcgMTIuMTc5IDIuMDE1IDkuMjMwIEwgNC40NzkgLTExLjYxNSBMIDIuMDQ3IC0xMi4xMzYgUSAwLjEwNCAtMTIuNTUyIC0xLjg3NSAtMTIuMzc0IEwgLTMuODU0IC0xMi4xOTYgTCAtNC4yNzEgMTIuMjgzIFoiIGZpbGw9IiMzNzYwODYiIHN0cm9rZT0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIwIi8+PC9nPjwvc3ZnPg==" width="16" height="17" style="display:inline-block;vertical-align:middle;flex-shrink:0">';
     const icoBucket = '<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSI1MCIgaGVpZ2h0PSI0NyIgdmlld0JveD0iMCAwIDUwIDQ3Ij4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFESUFBQUF2Q0FZQUFBQ2hkNW4wQUFBTS9FbEVRVlI0QWN4WkIxaFVWeFkrYjNxakRDQlZGRUhCUlVWRkpWald0V3hpaVlpb0cxd05saVRZZFkwcmlXV3RFWldJV1d6QmFHU2pKaG9WRUZFcGxxaG9SRVFFQlVWNkhjb012Y3dNVS9mY1FSQU1xeURNOSsxODUzL3YzWHZQUGVmODcvWTNOUGovK3ZYRmNHWWpkdmNSR0NZYnNkbHlTd05EMVNRYlc5a29zMTdGRmx4ZW5vbUJ3WDRzLzRQb2s4aGs5TFo0Y08vZVYwWVpHSi9BWjJkRVc3SEJ4RXpFVG5NTzU3NGhrMWx2eHVGa1RIVVljRzY3cDllV3cwdVhEMHNMREdLWEJKK2czd3dJNUNRRUhiRzV1bm1yM2JnQlRodUdBdjBZMW1zbnRIYXBua3RzWTlCb3NYTmRSNTZZNGpKc3h1alI3bDl3bWN6N1FwN2dtTDJ4U2FJSmg5Tmd3dVhtZitRNE1HeUxoK2UyNE9XcnhqNExEQktJZnp6Rmp0cTVtN1Y5OGhUdzRBckFwa3dDa0o0Qm9GTHBJaHZSeng3T3J2NEhOQm53LzRZWjR4R3RvZzhpZ3l6Wm5KM0ZSNDdSTDZ6M1kreWY3d05CdmUxQktCQUlQVnhITE51M2NOSElSM3UrNVZlYytJa1JzM1U3NHh2M2NlQWxWME9mMk5zQSs3NERhc1U2b05iNkFlVy8velY4MXdEMXcwbUFyQnpnc1ZndzFXV29BUU5nV2lzTGZOQUhFYnZlWEY2dFJVWTJWQWQ4QjFzLzlkRk12eGxWTWdyb01Kek9nTG5GNWVCd05neW85WnVBOGxrSzFKWmRRQjA3Q1ZSVUxGQnBMd0RxR3pDc04wU3BCTGdYRHhRU0pTMjBaTVpNSnAvQlhOVldTeDlFS3FxYTVIbktnOEd3UERNdC84NUlGOG4wRGV1dEg4aGw5VkYzN3dBVmZnWGc4Uk1BTVhhYnRwRjA1cm1wU2RkS1E3UVV1RmhhWWFPQWQwczFmUkJKeUpOSks2NkJDaFRHUm5ZVHAwNjFXTE5tRGF6ZjlpK0RGQmFqVVF6YUZ0L3ZmYWMyN3dSZmo1bGNHNzVnUzRzUmZSQWhvVjQ5RGNyaUNlV1ZjRFR3Z0NZckt3czJidHdJUHF0WFNXY3lWWlV0enJ0ejk3bHhENlFhdFRQYUdJZ0F2UkJCdzlkaVFXV3dEbGl3V2E2aHpaLytzUlR6NE1DQkE3M00vanBSdVFoa05TVGRMV1RuZ29mVG43UTRPeTRoZHZSRkpGc0RVQlFIYXRpQVpGeXk4M2tMUEdkVkU0ZFhvNklza3h3ZDFBR2dVSk4wZCtCSTBSZzhKbXN0c2FFdklpQUhDRDhMeW5MaTVDUndJQzg2VmhqZzcxOUwwcEhSVWFZQkFxWWlGTWNSU2I4ditHWW1ZRUtuaytxSDlFWUVyVis5RENxZEYzeUdFQ1VkL0hmc01MaCsvVHJZMjl2RHhZZ0k3bnk2UXAyRXJVYkt1NHFVUGxZZ1p6TEF3ZHFLWTh6bEQ5WW5rY1E2WEpOVEFUc1pSamtRaCtNcEZaTzJ3TXRMVVZSVUJKTW5UNGFqd2NIME9RSjZmVFdaSGxDbks1SmlhNmxUTitKeWdhWlVtT3VUQ0NoQkczNEpsUFU2ajNqeEFnYXNrNnBaN3NOZFpaZ0VYMTlmbUx2VWwrYkpwNnBJdXJNZ3JWRm1KTkNwQ3hwazZpcVZzbERQUkNEeVBLaDBRZXU4NG1VZE1LRzhzb0xyTVdWS0dTWWg4TUFCdnRHZng5SjlhUXJkK0NGNWI4Tk5ad2VJR2R5L1ZlV2x1QXdiSHBSNkpZTGVZck5Bd3hlMTZUcDhvT0J6SkpOeTQ1YjU5bTNiU2xFSHdpTWpqUjcyNzBzUEFzWC9YQzFmV3ByQno2T0h3bU03YTFKRmgyVGNlK1UwTmlvd2NWamZSQ2dOblU2dGVlTnRMMElpVEsyV2RuanZQclB3OFBBbUpwTUpvWkdSZ2gxOGhnb25DSXlyV1dwNUhJaDNzSVdRY2NNaHd2VlBVQ3cwMUJWb3RGcTRGdjlRL1h0T2RtRWxhSTlpNWsyOUVuRndjRWljTVdNRzc1bVJnSW5PV21VTTBNRUNXMmE5aW1KKzZ1MU5UMDFOQlNjbkovZzFOSlE1bjZWV3h4ano0WnFMSXdSUEdBVjNuZXhBYk5nOEhsUWFEYVNscENyM3hNUks3MWRYWFJkcDFMUFI2RGNJbkVySVZROFlQMzU4RG1KRVJFUUVNTTE2c1c2Q3VsMjNJYTFDWnJSQUZZTXhjOHFVS3FsVUNsT25Ub1hObXpaUkszZzBTTEl5ZXgxVmt3S2VKejFWN28yOUx2K2xwT2pYUnExbUhCWk9SeVFoZEtLWEZuRnpjMHUxdHJhMkR3a0pnWXpjRXBnMDNZc1J4R2ZxVm5hZFY3d1FJbGR3UVhRVm1zQWdvSVR6NTgyRFp5a3A0RDU2Tk0xdHpCaTRoUHN6YzBrVlpNY255bmYrZHF2cGZMbm9WNmxXOHdGV1hZaElSclNUbmlTaU0yeHVibjZheStVT1BuZnVIS1JtRkVGUmFSVk1tZTRKc2JKNllYbWJRYzlGN2NVNFZyYjNFc0M0NGNPb25PUmsyTHQzTCtZQ0xQM2lDNkFiR3FxV1BrN1FYS2lXaE1xMTJoRjRJaUVFbnVrVU9yajBOSkdObHBaVzgyN2Z2cTBqVVY3UlBLUHkrQUw0Y1Bvc0twaWhiYmRabk1VMWdLZTRPSks0aG5PNGNDazhYSk9YbjArUzRPM3R6ZUR5K1ptNENQbGd4blBFVzZVbmlTeGlzVmk3dzhKQ21YbkZFbWdoMGVMZGJjeGY0QkFMREJxd1ZjaFVldmFESWZCa29qdXdLQnBzaVk3VzNsTXFGTjd6NXRINjJkbUJTQ1NDMjNmdTFQQjRQQkYwOHRkalJJeU5qVGZnU2syenNPb05oU1dWN2R4WFYxZEN3b000a0NzVjB0VU9WcnFwdE5EVVdLZno0ZUJCd05CcWF3dUxpa0l2aG9WbHpmZnh5VnIvMVZkSjBiR3haOFJpOFNxZFVpY3VQVVVrMk5IUnFmK1JJMGVvM0NJeGZ2UjR2VU5YNFBIMDZ1VlFTSHAwUDB1bVZDNzdYU0p1L2lUeUtqaEpRd05Zc1RuRkdvMW1xVXdtY3hSTEpDTXJLeXRIWWpIWm5tZmd2VlBTSTBTTWpJd1hCZ2QvenlFdElhbXNhK2M0TXpNZG9pTkRteVRpOHMxWWNBNVV5cUlyejU5RFZIbzZITHA3VnhHWG15dlNzRm5uc2F3UlFhUzlBWkxUQ1hTYmlORFU5R3RuWjJlT3E2c3JkcW1LZGk1bHVEWmN2WHdCYURSR0RoYUVJaUJiS3AxUkl5b051NWVYdDdlMHNYRlhyVnpldTZpdWJqY3A2dzY2VFlUTlpHL2FzOGVmVmxSYUNmSW1uQ1RiUkZOWFh3ZXB5WTgxTmRXU2pXMnlYN3hRS2VaaW1yU1FQOTU3UkxwTHhNZlplYURoaEFrVFFGVFdicjBEalZZRHVkbVpJSk5KVlUxTlRWZDZKTnEzR09rc0ViSlhJcXZxZUxTMWFPaHcxOU1mZk9EK2pNdmxoZUMyZ2hManVHaVF5ckhvdFRRMk5FTGl3M3ZBNC9Gcmg0OXdYNDRsZGdpOXlkdUlrS0JqNkhUNlBUTXo4MXloMENSdWxKdmJMUjhmbjU4K25qN054M253NENFNE5oaCtmbjc0Y2JEZGtVTVhyTHhKaGkyU0FRYUdSaVl5V1dPUTBNUTBpOEZnYUN5dGJOUjk3QndhblFjTlMrN1R6OEVYbFp1M3RQalFIWG1UU0grS29zSnhpeUd4dGJXOTdPazFaK3lGaStIamZvdUw3MzAvNFJucnlQR3pqQ1VyTnNMRWFmTkFqWHZBMmJPOWRMNXI2blZmZTNUUExSZVpWQVo4Z1FFc1c3MkJmdmo0V2ZhRnlEdU1pTmlIMU01OWgyaWozTWZ5aklUR3d5aUFZTE5lRmxYT0xzUFNzTjRNeEh0TEN4RkhPenY3Vzdpb1pYaDRlTXlLanIxcEZuTXIzdmlmbTNZTERNM3RvYnhLQ2lYaWFxaHJrSUVhdDlMRTI4djBOT2pmdi9ta1ZsM2JNbk9Ta21aSXBZMUlWZ1hhVi9va2w4MW1nNzJESXl4ZjdRZTc5aDJHSDg5RTBJT0N6OUF0TFd3R21WdFlYVFFTQ3YySTN2dUFFRmxnTEJTR3pmVDBuRlFzS3FQdDJYK1VVdElNZFlFM0tkcXRYYTMyNVhJWmxKV1Z3eWVmZk5LYTE5RkRXYWtJaklRbUhSVzE1bGxZV3NHbTdmdmc2KzBCSEJPVFhtUWE5bTh0N01JRElUSnZsdGVjdmdlRHZvTUNVUVdVU3RydDZ6bzB4Y0VOM3AzN2o5cXQ0RzhxOG5HanVPL2Z4NEcwd0p0bEhhVUYyQTFkaG85a0dSZ2FUK2lvL0YxNU5MNUE0SFRvNENFRG9raTZEN2wzQmprRjVYQW5JUjErZjV6Wm9icXRiUit3dEh4OXZ1NVE2VlVtVHMrZ1VDaGdvUE5Rd081dGlkbmtCZU90ODBKcmJHZ29pWXU3cTV0MmhqalpkcjdtSzAxWkV6bjd2MHE4eDAycFZJQllYQVljRGdlU0V1NlhGeFhtSjZBWkRhSkxRcGlmMnJCaFE0My9ubjFnWVdZRUU5MmRZY1RnZmpEQXpoS3N6WVZnS09BQ25VN1V1bVMzUTJVVi9vWFcyTmdBVlZWVlVGcGFBdm41dVZCUVVBQ1pMOUlVZ2Y1YlN1L2VqaTNFaWo4anVpd2t3dis4VEgrK2RlZU83YytHdVk0czJSTVFXQytSU0RRMmxrSndIbUFEYmtNZFlPUVFlNkRUaUNwMDY0ZnJDSlNYbDBGRTZDOXc1dVQzRFJoODJhWXZmWE1DOTI1OW1wR2VkaENQSktQUlFSU2l5OUlTM1VtbFV1SDVORG5wNXJZdFgyYzREZWhYeldRd3RFd21xMVlvTkNudGI5OVh6bWFUeGIzTDl2OVF3Y1RVRkdLdWhzT1R4QWRaR1B6eW11cktsU3FWa2hBSVFHVTE0cjJraFFpcFRNNllpL0JoRklKOHdxQ2pBMGM2azNXQnplR3dKWkwyaHlYVWVUL0JiMUpmYnR3RlFGRkRzWVhJREhVZEFONGtnRmxkazdaRTNxeXB4WXhabEZhekt1TFNKUXBuTjB4MlQyUXlHZFRWMVlQUXhCVG16RnRNRXhnYWplbWV4ZGUxMzBhRWFJMVl1V3ExeGhYUEdweHVkQzBsL2l0TFpxYUNnandnS3o2Tm9rQmNKbExqRm9XOExPS24yM2dYRVcxaFVRbUxlT2xyUTNvYmVlbzg2dkU4SWhJVlEyNXV0bTZtNHJBNWtJTW54dE1uRDlmZHZuRXR1YnFxa3V5S08yL3dMWnJ2SW5JNkxPejgwNCttelpEbTVlVkNYMnZUdDVocUxpTGJGN0c0SEFvTEMvRHRTeEdONnZpNFczWG5UaDh2OTF1N3BPU0hJOThtSmp5NGQ2YTJ0b2FNeFpUbVd0Mi92b3ZJZy9yYW1zOSt1eEVUOHVIRThmR085dGFhanllTnFQS2VOU2wzMmVJNUx6NWI0Sm5qdC9ieng4c1d6Y240Nmt2ZlIrUysydmZ2YWNzV3ppNWNzWGgyMldMdmFWa3JsOHdWL1hMcWg5UUhjYmQrcXFtdVdpbVRTdDB3N05XSUhwVjNFU0hPbnFqVjZqVUtoWndNVERwdUpWeXFLaVM3YzdNenR4WVY1RjVNZWZJb0pEY25Nem81OGVFWnZFY1c1T1ZzYldpbyt3YjFSdU1DU041Nlh6UXlEckVSY1JtaEYva3ZBQUFBLy85UmhLb1BBQUFBQmtsRVFWUURBQ00xQTlDTHU4M1NBQUFBQUVsRlRrU3VRbUNDIiB4PSIwIiB5PSIwIiB3aWR0aD0iNTAiIGhlaWdodD0iNDciLz4KPC9zdmc+" width="17" height="16" style="display:inline-block;vertical-align:middle;flex-shrink:0">';
     const icoEraser = '<img src="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIgogICAgIHdpZHRoPSIyMSIgaGVpZ2h0PSIyMCIgdmlld0JveD0iMCAwIDIxIDIwIj4KICA8aW1hZ2UgaHJlZj0iZGF0YTppbWFnZS9wbmc7YmFzZTY0LGlWQk9SdzBLR2dvQUFBQU5TVWhFVWdBQUFCVUFBQUFVQ0FZQUFBQmlTM1l6QUFBRUZVbEVRVlI0QWJTU2YweVVkUnpIUDkvbkYyZUFRQndKaG9hRnpybXhydkZqSWJVd0NZMVowOHdMYTVXTmlVNjNhblBKeWorNldFd2JZTG1BbEJoSktjZWdXb1dMTUptaXN3NEZzZFdKRUwrRy9EZzhQZTdoemp1T2U1N24yK2Q1NEc0bVRQL1I3ejd2NzgvUDkvVjlQOS92dzhBREtQY0xxbkxDQXY3VVFhQi8xN2ErSGxpckZRUktZYjQ5Q202V1VGck1sNkF0ekZiazlEZmJkTC9YRjBTOGtMb3gzT3ZOangwZmYxUC9WM04ycU1rMEJ6NDF1MmZPUW1BZU1nMlJrWjJkMnlJKy85NlNVMXgxcWlObDdZWFJyS3phZjFOVG12czM1RjA4VmwwZHR0dHFYU1VFTjl6V21jOHBhVy9QNSt0KzJ5ZHMzblNpNGcvTDJBOFpxdzJQSC8vdUU2R3o0eWd4bXd2NXJWdGZYQ2ZMUWtGYVd1L1BPZzR5NFk1eUo1UlFDdXoyN1QrK3VtTEZ4NTBaejZUa1hteXJwZ1VmdkVVTWhrUW1SaC9KR1o1Y3poY1Y3aEI2dWhvV3ZQM0crZ1NmVEtxUTJZcGFpTkxpZGlpVG1RbHNlQ2o3NVVDL3A3S2liRTljVmVWSHNIaXhucWlaRklCZ0FZWVF3SU1aUVFpTEtDa3RXbXF4RkI0QmdDZFFjU2d0Z3REdzhKQU41ODZScnVUVXBKeXVLM1U2NDVZc29LQVFoQUVnbGlVTTVUZ09XSTRIeW9TRFFxTVl4MFRQQXAxQTlnTkFMNjQ5aXEwV0twVG5lYWJNNTVNT0YzMjZ3LzlyWTBsb2RGUUVTeFdLbHJTY21Rb2RFcUpENkRKMEdnWDJHMVlReFI1MEx1T1JNQ3BKVXV4TUlvQUtyWStMMVNkZEd6eXRmLy9kM0NVY3h6K003b2pxTHBDazlVa0lBaDhEV2RhQi9mb2xFSjFYaWFKTWc5MCtPWUo1eWFpbEtDMVVxS0htNkh0SlFFUUVSZkU0UzdCUXdoQVU2eUhNd2dGQzlFRFlKZUNibG1IYzFncWkySTJmTDlIMjltRzZOcnZVaVh0T29BNmd0RkNoTGxHOEh1RndkTE1UNGhDbmdCNFlMZ0ZZUGhFNElaSGgrV1VQRWVZUmNMdWN4R1pySmE3SmJnQkZocnE2RHVtZHZLK244ZEhLa2JRSEZRd1Y2bTVwK2VlTUludXA0K2Jmek9CQU16aWRJMERJSWxSTWlDUXhNUTY4dnh2MlA0SHQ3c09OTWhRZlBLa2MrT3lYY1J6a3hNZkhmNHV0eXNGbUp0VEI1YktLbHFpZVhwdGRsdjNFTDdueG5pNFF1OTFDRkVVaEhxK05jVGc2WWNvM1JtWEpUL04zMWpqckd5em5FeEpDVmlQaS9QRHdzQmRiQlJVTUZib2JQK0hZcGxmSzlXWnptNkkrdVNTSklEcXQ0UEdNd0sxYi9mZzRMdHJkUFVvem55L3U2N295L0ZOTnpjYjFmWDNlYTBpWlJzMEpGWXFQRFFkNUh0S0tTNXJhc3RlVjJxOTJqZUhKVTVUUVVhcElOK254MmpZd3Z2YVZIMys5eXNPVkwrMDBHaHRVZDNOZ2dRa1Zxdlg5ZnJoVVcwdWZGU2M5aDNKZlB6THhkUG8rMTFQSlJ2dktWWG4waTBNbnorcjF3c3ZwNlN2TEVUaXZPdzB5V3dXaDZ0aG9CSG52WG1tLzJieDVrY3ZsZm01d2NHUkxkSFRJOHFhbWpLeGR1ejQ4MWRqWTRWSHo3cVgvUWRWa2t3a1VkQ09qODh1U0JHZUhoc1QrTld2T1NDYVRDYTlFemJpMy9nTUFBUC8vREM3b1R3QUFBQVpKUkVGVUF3QlRnYWc0d2ZFMDZnQUFBQUJKUlU1RXJrSmdnZz09IiB4PSIwIiB5PSIwIiB3aWR0aD0iMjEiIGhlaWdodD0iMjAiLz4KPC9zdmc+" width="17" height="16" style="display:inline-block;vertical-align:middle;flex-shrink:0">';
@@ -36654,7 +36887,6 @@ const _edHelpContent = {
       <div>
         <b>5.</b> ${I18n.t('ed_helpDrawP5', {
           oil5: withIco('<b>' + I18n.t('op_oilTool') + '</b>', icoOil),
-          refill: withIco('<b>' + I18n.t('op_oilRefill') + '</b>', icoRefill),
         }) }
       </div>
     `;
@@ -38135,8 +38367,10 @@ async function _edSaveProjectInner(_keepOverlay){
     edHistoryIdx = edHistory.length - 1;
   }
   _edSavedHistoryIdx = edHistoryIdx;
-  // Limpiar autosave — awaitar para garantizar que se borra antes de retornar
-  await _edAutosaveClear(edProjectId);
+  // Limpiar autosave — awaitar para garantizar que se borra antes de retornar.
+  // v43.14: SOLO si el guardado quedó verificado. Antes se borraba también con «guardado incompleto» (verificación fallida): el autoguardado, la única
+  // copia de lo no guardado, desaparecía justo cuando el guardado había fallado.
+  if (_savedSnapshot) await _edAutosaveClear(edProjectId);
   return _savedSnapshot; // null si la verificación falló
 }
 function edRenderPage(page, withText){
@@ -40790,7 +41024,7 @@ async function _edAutosaveWrite(immediate) {
           if (!s) continue;
           // v43.01: dataUrl inválido o capa sin copia cacheada → se abandona TODA la pasada (se conserva la copia anterior) en vez de
           // omitir la capa en silencio (el catch de abajo la habría dejado fuera del autoguardado).
-          if (_cxgSerBad(l, s)) { _cxgLog('autosave_invalid_layer', { ty: s.type, page: _asi }); return; }
+          if (_cxgSerBad(l, s)) { _cxgLog('autosave_invalid_layer', { ty: s.type, page: _asi }); _edAutosaveStaleWarn(); return; }
           s = await _asExternalize(l, s);
           _asEstBytes += JSON.stringify(s).length;
           layers.push(s);
@@ -40812,6 +41046,7 @@ async function _edAutosaveWrite(immediate) {
     // escribir todavía; el siguiente disparo (30s o el próximo edPushHistory)
     // lo reintentará desde cero. Los fallos de UNA capa concreta ya se
     // manejan arriba sin abortar el resto (catch por capa).
+    try { _cxgLog('autosave_snapshot_fail'); _edAutosaveStaleWarn(); } catch (_) {}   // v43.14: antes, en silencio
     return;
   }
   if (!snapshot) return;
@@ -40878,7 +41113,7 @@ async function _edAutosaveRead(id) {
   } catch(_) { return null; }
 }
 
-async function _edAutosaveClear(id) {
+async function _edAutosaveClear(id, keepAnimKeys) {   // v43.14: keepAnimKeys → deja las claves «as_» de cxAnims (la copia de seguridad del autoguardado aún las necesita)
   const _clearId = id || edProjectId;
   // v40.49: invalidar cualquier escritura en curso de esta obra (ver _edAsEpoch)
   { const _k = _edAutosaveKey(_clearId); _edAsEpochs[_k] = _edAsEpoch(_k) + 1; }
@@ -40893,7 +41128,7 @@ async function _edAutosaveClear(id) {
   } catch(_) {}
   // Borrar también las claves "as_" de cxAnims de esta obra
   // que el autosave pudo haber creado con _asExternalize
-  if (!_clearId) return;
+  if (!_clearId || keepAnimKeys) return;
   try {
     const _animDb2 = await _edAnimIdbOpen();
     const _prefix = _edAnimKey('as_' + _clearId + '_');
@@ -40912,6 +41147,108 @@ async function _edAutosaveClear(id) {
       tx.onerror = () => res();
     });
   } catch(_) {}
+}
+
+// ── v43.14 — COPIAS DE SEGURIDAD del trabajo sin guardar y de la versión del dispositivo (ver WorkStore.backupPut) ──────────────────────────
+// «Descartar» el autoguardado SIN destruirlo. Alberto (2026-12-26): tras «Sí, recuperar» salió con «No guardar» y el autoguardado —la única copia de lo
+// último que había hecho— se borró; al volver a abrir ya no preguntó nada. Ahora se aparta en un archivo propio (tipo «a») y solo cuando esa copia quedó
+// bien escrita se borra del IndexedDB; si no se pudo escribir, el autoguardado SE QUEDA donde está (devuelve false).
+async function _edAutosaveToBackup(id, why) {
+  const _id = id || edProjectId;
+  if (!_id) return false;
+  { const _k = _edAutosaveKey(_id); _edAsEpochs[_k] = _edAsEpoch(_k) + 1; }   // invalida cualquier escritura en curso, igual que _edAutosaveClear
+  let _a = null;
+  try { _a = await _edAutosaveRead(_id); } catch (_) {}
+  if (!_a || !_a.pages || !_a.pages.length || !_a.ts) { await _edAutosaveClear(_id); return true; }   // vacío o basura: nada que conservar
+  let _bk = null;
+  try { _bk = await WorkStore.backupPut(_id, 'a', _a.ts, { kind: 'autoguardado', why: why || '', ts: _a.ts, baseCloudRev: _a.baseCloudRev || null, pages: _a.pages, bib: _a.bib || null }); } catch (_) {}
+  if (!_bk) { try { _cxgLog('autosave_backup_fail', { w: why || '' }); } catch (_) {} return false; }
+  await _edAutosaveClear(_id, true);   // con las claves «as_» de animaciones: la copia aún las necesita
+  return true;
+}
+const _bkFmt = ms => { try { return ms ? new Date(ms).toLocaleString() : '—'; } catch (_) { return '—'; } };
+
+// Proyecto → Recuperar versión del dispositivo: lista las copias (versión local que sustituyó la nube, autoguardado descartado y la copia antigua del índice)
+async function _edRecoverChooser() {
+  const id = edProjectId;
+  if (!id) return;
+  let list = [];
+  try { list = await WorkStore.backupList(id); } catch (_) {}
+  const meta = WorkStore.getById(id);
+  const items = list.map(b => ({ b, label: I18n.t(b.kind === 'a' ? 'bk_itemAutosave' : 'bk_itemLocal', { saved: _bkFmt(b.saved), made: _bkFmt(b.created) }) }));
+  if (meta && meta.localEditorData && meta.localEditorData.pages && meta.localEditorData.pages.length) items.push({ legacy: true, label: I18n.t('bk_itemLegacy') });
+  items.push({ file: true, label: I18n.t('bk_itemFile') });   // siempre: una copia recuperada del disco, de «Versiones anteriores» de Windows, de OneDrive…
+  const pick = await appChoice(I18n.t(items.length > 1 ? 'bk_pickTitle' : 'bk_pickTitleFile'), items.map(i => i.label), I18n.t('cancel'), { onMount: ov => { try { edStopCanvasLeak(ov); } catch (_) {} } });
+  if (pick < 0 || !items[pick]) return;
+  if (items[pick].file) { _edRecoverFromFile(); return; }
+  edConfirm(I18n.t('bk_restoreConfirm'), () => { _edRestoreBackup(items[pick]); }, I18n.t('accept'));
+}
+
+// Cargar una copia desde un archivo .json: el que escribe la carpeta visible de PC (Documentos\ComiXou\<obra>.json) o cualquier copia de él (OneDrive, «Versiones
+// anteriores» de Windows, una copia manual). Se comprueba que tiene hojas, se muestra qué contiene y se pide confirmación; luego sigue el mismo camino que cualquier
+// copia (_edRestoreBackup: lo que hay ahora se aparta antes como copia).
+function _edRecoverFromFile() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.json,application/json'; inp.style.display = 'none';
+  document.body.appendChild(inp);
+  inp.addEventListener('change', async () => {
+    const f = inp.files && inp.files[0];
+    try { inp.remove(); } catch (_) {}
+    if (!f) return;
+    let obj = null;
+    try { obj = JSON.parse(await f.text()); } catch (_) { obj = null; }
+    const ed = obj && ((obj.editorData && Array.isArray(obj.editorData.pages)) ? obj.editorData : (Array.isArray(obj.pages) ? obj : null));
+    if (!ed || !ed.pages.length) { edToast(I18n.t('bk_fileInvalid'), 6000); return; }
+    const nl = ed.pages.reduce((s, pg) => s + ((pg && pg.layers) ? pg.layers.length : 0), 0);
+    const other = !!(obj.meta && obj.meta.id && obj.meta.id !== edProjectId);
+    const msg = I18n.t('bk_fileConfirm', { name: f.name, pages: ed.pages.length, layers: nl, date: _bkFmt(f.lastModified) })
+              + (other ? ' ' + I18n.t('bk_fileOtherWork', { title: obj.meta.title || obj.meta.id }) : '');
+    edConfirm(msg, () => { _edRestoreBackup({ file: { editorData: ed, panels: obj.panels || null, coverDataUrl: obj.coverDataUrl || null } }); }, I18n.t('accept'));
+  });
+  inp.click();
+}
+
+// Recuperar = INTERCAMBIO: lo que hay ahora (cambios sin guardar y versión de disco) se aparta como copia ANTES de sustituirlo, así volver atrás siempre
+// es posible. Y se ESPERA a que termine de escribirse antes de recargar: la versión anterior recargaba el editor sin esperar (WorkStore.save devuelve una
+// promesa) y la lectura de OPFS podía llegar antes de que terminase la escritura, con lo que seguía viéndose la versión de la nube.
+async function _edRestoreBackup(it) {
+  const id = edProjectId;
+  if (!id || !it) return;
+  try {
+    try { await _edAutosaveWrite(true); } catch (_) {}                                   // cambios sin guardar de ahora → autoguardado…
+    await _edAutosaveToBackup(id, 'antes-de-recuperar');                                  // …y de ahí a copia (si había)
+    const cur = await WorkStore.getByIdFull(id);
+    if (cur && cur.editorData && cur.editorData.pages && cur.editorData.pages.length) {
+      const b = await WorkStore.backupPut(id, 'l', new Date(cur.localSavedAt || cur.updatedAt || 0).getTime() || 0,
+        { editorData: cur.editorData, panels: cur.panels || [], coverDataUrl: cur.coverDataUrl || null, why: 'antes-de-recuperar' });
+      if (!b) { edToast(I18n.t('bk_restoreFail')); return; }                              // sin poder apartar lo actual no se sustituye nada
+    }
+    let ed = null, panels = null, cover = null, bib = null;
+    if (it.legacy) { const m = WorkStore.getById(id); ed = m && m.localEditorData; }
+    else if (it.file) { ed = it.file.editorData; panels = it.file.panels; cover = it.file.coverDataUrl; }
+    else {
+      const pl = await WorkStore.backupRead(it.b.name);
+      if (!pl) { edToast(I18n.t('bk_restoreFail')); return; }
+      if (it.b.kind === 'a') { ed = Object.assign({}, (cur && cur.editorData) || {}, { pages: pl.pages }); bib = pl.bib || null; }
+      else { ed = pl.editorData; panels = pl.panels; cover = pl.coverDataUrl; }
+    }
+    if (!ed || !ed.pages || !ed.pages.length) { edToast(I18n.t('bk_restoreFail')); return; }
+    // la nube ya no coincide con esta versión: todo se marca pendiente de subir (conservador; el guardado en nube pregunta si la revisión cambió)
+    ed._structureDirtyCloud = true;
+    ed.pages.forEach(pg => { if (pg) pg._dirtyCloud = true; });
+    const meta = WorkStore.getById(id) || {};
+    await WorkStore.save(Object.assign({}, meta, {
+      editorData: ed, panels: panels || (cur && cur.panels) || [], coverDataUrl: cover || (cur && cur.coverDataUrl) || null,
+      localEditorData: it.legacy ? null : (meta.localEditorData || null), cloudNewer: false, cloudOnly: false,
+      localSavedAt: new Date().toISOString(),
+    }));
+    if (bib) { try { _bibSave(bib); } catch (_) {} }
+    if (it.b) { try { await WorkStore.backupDelete(it.b.name); } catch (_) {} }   // ya es la versión de disco: la copia sobra
+    await edLoadProject(id);
+    edToast(I18n.t('ed_deviceVersionRestored'));
+  } catch (e) {
+    try { console.warn('[recuperar copia]', e); edToast(I18n.t('bk_restoreFail')); } catch (_) {}
+  }
 }
 
 function _edAutosaveStart() {
@@ -41413,7 +41750,8 @@ async function edLoadProject(id){
     if (_localSavedTs >= _asSave.ts) {
       // El comic en disco es igual o más nuevo que el autosave → descartar sin preguntar
       window._edLastAutosaveDecision.decision = 'DESCARTADO_SIN_DIALOGO';
-      _edAutosaveClear(id);
+      // v43.14: si la obra acaba de bajarse de la nube, la fecha de «guardado» es la de la nube y este autoguardado puede llevar trabajo que solo estaba aquí: se aparta
+      if (_justSyncedCloud) _edAutosaveToBackup(id, 'tras-descarga'); else _edAutosaveClear(id);
     } else {
     // Mostrar diálogo de recuperación antes de cargar. IMPORTANTE: ocultar el
     // contador bloqueante de my-works mientras se muestra este diálogo — si
@@ -41439,7 +41777,7 @@ async function edLoadProject(id){
         </div>`;
       document.body.appendChild(_asDlg);
       document.getElementById('_asYes').onclick = () => { _asDlg.remove(); res(true); };
-      document.getElementById('_asNo').onclick  = () => { _asDlg.remove(); _edAutosaveClear(id); res(false); };
+      document.getElementById('_asNo').onclick  = () => { _asDlg.remove(); _edAutosaveToBackup(id, 'no-recuperar'); res(false); };   // v43.14: «No» no destruye el autoguardado: pasa a copia de seguridad
     });
     // El usuario ya ha elegido qué versión cargar — reanudar el contador
     // bloqueante para el resto de la carga (se ocultará solo cuando la obra
@@ -44818,6 +45156,13 @@ function EditorView_init(){
     // la obra) y respeta "no volver a mostrar" — solo aparece una vez por
     // usuario hasta que la descarte.
     setTimeout(() => edHelpShow('editor'), 500);
+    // v43.14: «Editar» abrió la versión de la nube y apartó la de este dispositivo → se dice dónde está (ver _mcOpenWorkForEdit)
+    try {
+      if (sessionStorage.getItem('cx_bk_notice') === editId) {
+        sessionStorage.removeItem('cx_bk_notice');
+        setTimeout(() => { try { edToast(I18n.t('bk_openedCloudNotice'), 9000); } catch (_) {} }, 1500);
+      }
+    } catch (_) {}
     // Retomar guardado en la nube pendiente de antes de iniciar sesión (ver
     // ed_confirmLoginCloud / auth-pages.js doLogin) — v38.30. Se reutiliza
     // edCloudSave() tal cual (mismo botón ☁️), nada nuevo: ya gestiona el
@@ -45768,7 +46113,9 @@ function EditorView_init(){
     const comic = WorkStore.getById(edProjectId);
     // Mostrar si hay backup local guardado (localEditorData)
     // Se guarda cuando se descarga la nube sobre un editorData local existente
-    btn.style.display = (comic?.localEditorData?.pages?.length) ? '' : 'none';
+    // v43.14: SIEMPRE visible. Antes solo aparecía si el índice de localStorage llevaba una copia (que descarta lo que pasa de 1,2 M de caracteres: con una obra
+    // pesada la opción no aparecía nunca); ahora lista las copias de seguridad (archivos propios) y además permite cargar una copia desde un archivo (.json)
+    btn.style.display = '';
   }
 
   // Actualizar al abrir el menú proyecto
@@ -45800,23 +46147,10 @@ function EditorView_init(){
     });
   });
 
+  // v43.14 — elige entre las copias de seguridad; recuperar es un intercambio reversible y la recarga espera a que termine de escribirse (ver _edRestoreBackup)
   $('dd-recoverlocal')?.addEventListener('click', () => {
     edCloseMenus();
-    if(!edProjectId) return;
-    const comic = WorkStore.getById(edProjectId);
-    if(!comic?.localEditorData?.pages?.length) { edToast(I18n.t('ed_noLocalVersion')); return; }
-    // v38.27 — unificado con edConfirm() (ver el otro caso, edCloudSave, más
-    // arriba, para el motivo completo: el confirm() nativo rompe la
-    // pantalla completa en Android).
-    edConfirm(I18n.t('ed_confirmRestoreLocal'), () => {
-      comic.editorData      = comic.localEditorData;
-      comic.localEditorData = null;
-      comic.cloudNewer      = false;
-      comic.cloudOnly       = false;
-      WorkStore.save(comic);
-      edLoadProject(edProjectId);
-      edToast(I18n.t('ed_deviceVersionRestored'));
-    }, I18n.t('accept'));
+    _edRecoverChooser();
   });
 
   $('dd-deleteproject')?.addEventListener('click',()=>{
@@ -45852,6 +46186,7 @@ function EditorView_init(){
   _edShapePushHistory();
   edInitFloatDrag();
   edInitDrawBar();
+  edInitOilBar();   // v43.14
   edInitShapeBar();
   edInitSelectMenu();
   edInitContextMenu();
@@ -46755,7 +47090,7 @@ function EditorView_init(){
       const inQuickTools = e.target.closest('#edQuickTools');
       const inTopbar   = e.target.closest('#edTopbar');
       const inFloat    = e.target.closest('#edFloatBtn');
-      const inDrawBar  = e.target.closest('#edDrawBar');
+      const inDrawBar  = e.target.closest('#edDrawBar') || e.target.closest('#edOilBar') || e.target.closest('#eob-pop');   // v43.14: la barra del óleo y su ventana cuentan como la barra
       const inShapeBar = e.target.closest('#edShapeBar');
       const inPalPop   = e.target.closest('#edb-palette-pop');
       const inShapePop = e.target.closest('#edb-palette-pop');
