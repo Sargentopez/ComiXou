@@ -971,6 +971,21 @@ body.ed-scale-tablet {
 @media (max-width: 500px) {
   #edPanelHeader .ed-tmp-lb { display: none; }
 }
+/* v43.17 — teléfono (clase ed-ph, que pone edRenderOptionsPanel con OrientLock.isPhone()): iconos de la cabecera del panel de dibujo más grandes. Alberto: los
+   de 16 px de las pestañas y la papelera (≈ 10 px de dibujo) se veían demasiado pequeños en el móvil; pidió «un punto intermedio» entre lo de antes y los 38 px de la
+   ventana de pinceles → 27 px. El mínimo de 18 px (4.2vw baja de 27 en pantallas de menos de 643 px) hace que la fila (5 pestañas + papelera + OK) siga cabiendo
+   también en un móvil vertical de 360 px. La papelera lleva el mismo tamaño de caja que una pestaña y el emoji ≈ 1.11 veces la caja (tinta visible ≈ 21 × 25 px). */
+#edPanelHeader.ed-ph .ed-tmp-ic {
+  width: clamp(18px, 4.2vw, 27px);
+  height: clamp(18px, 4.2vw, 27px);
+}
+#edPanelHeader.ed-ph .ed-tmp-clear-ic {
+  display: flex; align-items: center; justify-content: center;
+  width: clamp(18px, 4.2vw, 27px);
+  height: clamp(18px, 4.2vw, 27px);
+  font-size: clamp(20px, 4.66vw, 30px);
+  line-height: 1;
+}
 /* ── Panel colapsado: se cierra igual que al cerrar, pero pestaña visible ── */
 #edOptionsPanel.open.panel-collapsed {
   max-height: 0 !important;
