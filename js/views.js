@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v43.14</footer>
+    <footer class="app-version">v43.16</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -757,13 +757,13 @@ Router.register('editor', {
       <div id="eob-pop" role="dialog" data-i18n-aria="eob_setTitle" aria-label="Carga y arrastre del pincel">
         <div class="eob-row" id="eob-row-load">
           <label id="eob-load-lbl" for="eob-load" data-i18n="op_oilLoad" data-i18n-title="op_oilLoadTitle" title="">Carga</label>
-          <input type="range" id="eob-load" min="0" max="100" step="1" value="55">
-          <span class="eob-val" id="eob-load-val">55 %</span>
+          <input type="range" id="eob-load" min="0" max="100" step="1" value="10">
+          <span class="eob-val" id="eob-load-val">10 %</span>
         </div>
         <div class="eob-row" id="eob-row-drag">
           <label id="eob-drag-lbl" for="eob-drag" data-i18n="op_oilDrag" data-i18n-title="op_oilDragTitle" title="">Arrastre</label>
-          <input type="range" id="eob-drag" min="0" max="100" step="1" value="50">
-          <span class="eob-val" id="eob-drag-val">50 %</span>
+          <input type="range" id="eob-drag" min="0" max="100" step="1" value="100">
+          <span class="eob-val" id="eob-drag-val">100 %</span>
         </div>
         <div class="eob-note" id="eob-note" data-i18n="eob_loadOff" hidden>El pincel seco no lleva pintura: la carga no se usa</div>
       </div>

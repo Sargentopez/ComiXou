@@ -965,6 +965,12 @@ body.ed-scale-tablet {
 #edOptionsPanel.open[data-mode="props"] #edPanelHeader {
   display: flex;
 }
+/* v43.16 — pestañas de herramienta del panel de dibujo (Tinta · Lápiz · Acuarela · Óleo · Relleno): en PC y tablet llevan icono + texto; si la ventana es
+   estrecha (la fila con texto necesita ≈ 472 px en español y 446 en inglés) el texto se oculta y queda solo el icono, como en el teléfono. El nombre sigue en
+   title / aria-label (el teléfono ni siquiera pinta el texto: lo decide _edTmpTabBtn con OrientLock.isPhone()). */
+@media (max-width: 500px) {
+  #edPanelHeader .ed-tmp-lb { display: none; }
+}
 /* ── Panel colapsado: se cierra igual que al cerrar, pero pestaña visible ── */
 #edOptionsPanel.open.panel-collapsed {
   max-height: 0 !important;
