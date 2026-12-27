@@ -1,11 +1,11 @@
 /* Comxow/COMXOW, creada por A. Gavina Costero  2026, contacto@comxow.com */
 /* ============================================================
-   oil.js — MOTOR DE PINTURA AL ÓLEO (v43.14)
+   oil.js — MOTOR DE PINTURA AL ÓLEO (v43.18)
 
    Módulo INDEPENDIENTE del editor (no toca el DOM, no sabe nada de capas ni de historial): recibe una «superficie»
    de píxeles RGBA y pinta en ella con un pincel de cerdas que se carga de color, lo gasta y arrastra la pintura húmeda.
    El editor (js/editor.js) lo usa para la capa de dibujo a mano «óleo»; aquí solo vive la física del pincel.
-   Es código PROPIO (no incluye código de terceros). Las ideas de partida están citadas en js/utils.js (_CREDITS_TECH), en la cabecera de js/editor.js y de index.html.
+   Es código PROPIO (no incluye código de terceros). Las ideas de partida están citadas en la cabecera de js/editor.js y de index.html.
 
    MODELO DEL PINCEL (inspirado en los «pinceles de mezcla» estándar de la industria: Mixer Brush de Photoshop con sus
    parámetros Load/Wet/Mix, «smudge» de Krita y de MyPaint, y el modelo de dos capas de pintura —depósito + pintura
@@ -25,6 +25,14 @@
      ordena de dentro a fuera, y cada cerda conserva su sitio, así que la punta también lleva las vetas). Es la misma idea que el «Fade» del control de tamaño de
      Photoshop («Dinámica de forma») y el sensor «Fade» de Krita (el tamaño depende de la distancia recorrida desde el comienzo del trazo, proporcional al tamaño del
      pincel); el mecanismo (qué cerdas tocan y con qué radio) es propio.
+   · PUNTA IRREGULAR (v43.18): la punta fina no sale igual en cada pincelada, como en un pincel de verdad. La longitud de la punta y la curva de su perfil cambian de una pincelada a otra
+     (±40 %), el ancho de cada cerda ondula un poco según su ángulo y la distancia recorrida (el borde no es un seno perfecto) y la punta se DESHILACHA en 2 o 3 HEBRAS: las cerdas se
+     reparten en franjas paralelas al trazo y cada franja se aparta unos píxeles de la línea central al nacer; esa separación vuelve a cero a medida que el pincel se abre (baja como
+     (1 − s)^β), así que de lejos se lee UNA punta y de cerca 2 o 3, con rayas de papel entre ellas. La hebra central va algo por detrás y cada hebra algo adelantada o atrasada al azar:
+     los extremos no quedan alineados y no sobresale ninguna «aguja»; el frente es una curva con huecos. Hacia dónde se abren las hebras lo da la dirección del trazo en sus primeros píxeles.
+     Cada pincelada sale distinta (semilla del pincel + contador de pinceladas: misma semilla y mismas pinceladas, mismo resultado). Es la idea de la «Dinámica de forma» de Photoshop
+     (fluctuaciones aleatorias del tamaño) y de los pinceles de cerdas de Krita (el motor «Bristle» también deshilacha el pincel); el mecanismo (hebras en franjas, recorte del frente) es propio.
+     create({tip:false}) la apaga y deja la punta fina de siempre; con tip:false el resultado es idéntico bit a bit al de la 43.17.
    · PRESIÓN (lápiz de tableta): el ancho también sigue la presión del lápiz: f = presión × punta fina. Cada punto del trazo puede llevar una presión 0…1 (strokePoly)
      y el ancho es lineal con ella, con un mínimo PMIN, como el «Pen Pressure» del tamaño de Photoshop (con su diámetro mínimo) y el sensor «Pressure» de Krita.
      «Grosor» = el ancho con la presión máxima. La presión se suaviza a lo largo de la distancia (PSM · tamaño del pincel; los lápices la dan a saltos y con ruido) y se
@@ -53,7 +61,8 @@
    En el editor es un lienzo 2D (getImageData/putImageData de la ventana tocada); en las pruebas es un array en memoria.
 
    API (window.OilPaint):
-     create({size, opacity, load, drag, seed}) → pincel
+     create({size, opacity, load, drag, seed, tip}) → pincel   (tip: sin indicar = punta irregular · false = la punta fina de siempre · {…} = cambia valores de TV, para pruebas)
+     OilPaint.tip = false          apaga la punta irregular en los pinceles que se creen después (pruebas)
      pincel.refill(r,g,b)        rellena de color (carga completa, sin pintura recogida)
      pincel.dry()                pincel SECO: sin pintura fresca (solo arrastra y mezcla la de la capa)
      pincel.setSize(px) · setParams({opacity,load,drag}) · level() → 0…1 carga que queda · color → [r,g,b]
@@ -86,6 +95,21 @@
   var RMIN = 0.95;           // radio mínimo (px) de una cerda al cerrar el pincel (punta fina / poca presión): una línea continua, nunca puntos sueltos
   var PMIN = 0.05;           // PRESIÓN: valor mínimo que cuenta (igual que en el resto de herramientas del editor: nunca desaparece del todo)
   var PSM = 0.10, PSL = 1.5; // suavizado de la presión a lo largo de la distancia: PSM · tamaño de pincel (mínimo PSL px)
+  // PUNTA IRREGULAR (v43.18; opción «C», elegida por el autor mirando hojas de pruebas). Todo va en fracciones del tamaño o del radio del pincel: vale para cualquier tamaño.
+  var TV = {
+    lvar: 0.40,                // la longitud de la punta cambia ±40 % de una pincelada a otra
+    gam0: 0.80, gvar: 0.15,    // curva de la punta: sen(π/2 · t^γ), γ entre 0,65 y 0,95 (γ < 1 = frente más redondeado que el seno)
+    aang: 0.05, apul: 0.08,    // ondulación del ancho de cada cerda según su ángulo (5 %) y pulsación de todo el ancho (8 %); valen 0 al nacer y al llegar al ancho completo
+    kmin: 2, kmax: 3,          // hebras por pincelada: 2 o 3
+    off: 0.40, beta: 2.0,      // separación máxima de las hebras (fracción del radio) y cómo baja al abrirse el pincel: (1 − s)^β
+    ramp: 0.14,                // las hebras se abren a lo largo de ramp · longitud de la punta, desde que se conoce la dirección del trazo
+    ctr: 0.15,                 // anchura de la franja central (fracción del radio), solo con 3 hebras
+    k0: 0.85, k1: 0.40,        // cada hebra se aparta k0 + k1 · azar veces la separación
+    k2m: 0.75, k3m: 1.6,       // con 2 hebras hay una sola raya y se abre del todo (×0,75); con 3 hay dos y las laterales se apartan más (×1,6)
+    cb: 0.08, ax: 0.15,        // recorte de la «hebra de la punta»: la franja central va cb por detrás y cada hebra se adelanta o se atrasa hasta ax (fracciones del radio)
+    dmMin: 1.0, dmFrac: 0.03   // la dirección del trazo es la del primer toque que se aleja del inicio max(dmMin px, dmFrac · tamaño)
+  };
+  var TVA = [0.22, 0.38, 0.40], TVM = [2, 4, 6], TVR = [2, 3, 4], TVLA = [0.6, 0.25, 0.12], TVLR = [0.6, 0.25, 0.18];   // las 3 ondas del ancho: amplitud relativa, nº de ondas alrededor del pincel (mínimo y reparto al azar) y longitud de onda (× tamaño: mínima y reparto)
   var S2L = new Float32Array(256);
   var L2S = new Uint8Array(4097);
   (function () {
@@ -114,6 +138,15 @@
     return function () { a ^= a << 13; a >>>= 0; a ^= a >>> 17; a ^= a << 5; a >>>= 0; return a / 4294967296; };
   }
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  // Configuración de la punta irregular: true → la de serie (TV); un objeto → la de serie con esos valores cambiados; false → ninguna (punta fina de siempre)
+  function tipCfg(t) {
+    if (!t) return null;
+    if (typeof t !== 'object') return TV;
+    var c = {}, k;
+    for (k in TV) c[k] = TV[k];
+    for (k in t) if (typeof t[k] === 'number' && isFinite(t[k])) c[k] = t[k];
+    return c;
+  }
 
   // ---------- mezcla de pigmentos ----------
   // «Pigmento» = [ks_0, ks_1, ks_2, peso] (K/S por banda y peso = luminosidad lineal + TSB).
@@ -153,8 +186,11 @@
   }
 
   // ---------- el pincel ----------
-  function Brush(o) {
+  function Brush(o, tip) {
     o = o || {};
+    this.tv = TIPL > 0 ? tipCfg(tip) : null;   // punta irregular: sus valores (null = la punta fina de siempre; sin punta fina, TIPL = 0, tampoco hay punta irregular)
+    this._stk = 0; this._stk0 = 0;  // pinceladas empezadas (con la semilla reparte la forma de la punta de cada una) y su valor al empezar la actual (un trazo descartado lo restituye)
+    this._tvEnd = 0;                // distancia (px) desde el inicio hasta la que manda la punta irregular en la pincelada actual
     this.size = Math.max(2, +o.size || 24);
     this.seed = (o.seed | 0) || 1234567;
     this.opacity = clamp(o.opacity == null ? 0.9 : +o.opacity, 0.02, 1);
@@ -202,6 +238,16 @@
     }
     this.extent = rmax + 2;
     this._capSum = 0; for (i = 0; i < N; i++) this._capSum += this.cap[i];
+    if (this.tv) {                                      // punta irregular: tablas por cerda y por pincelada (se reutilizan; no se reserva memoria al pintar)
+      this._tvAng = new Float32Array(N);                // ángulo de cada cerda alrededor del centro del pincel
+      for (i = 0; i < N; i++) this._tvAng[i] = Math.atan2(this.oy[i], this.ox[i]);
+      this._ki = new Float32Array(N); this._ri = new Float32Array(N); this._kx = new Float32Array(N); this._ky = new Float32Array(N);   // escala de la posición, escala del radio y desplazamiento (px) de cada cerda
+      this._tvC = new Uint8Array(N);                    // hebra a la que pertenece cada cerda
+      this._tvS = new Float32Array(129);                // perfil de la punta de esta pincelada
+      this._tvW = new Float32Array(12);                 // sus 3 ondas: amplitud, nº de ondas, frecuencia, fase
+      this._tvH = { kap: new Float32Array(4), ex: new Float32Array(4), ey: new Float32Array(4), axr: new Float32Array(4) };   // por hebra: separación relativa, desplazamiento (px) y adelanto relativo
+      this._tvHX = new Float32Array(3); this._tvHY = new Float32Array(3);   // desplazamiento de cada hebra en el toque actual
+    }
   };
 
   // Valores que dependen de los parámetros y del tamaño.
@@ -288,6 +334,90 @@
     this._tn = n; this._tg = g; this._tsc = rc > 0 && rf > 0 ? rc / rf : 0;
   };
 
+  // ---------- PUNTA IRREGULAR ----------
+  // Misma punta fina de siempre (ancho f = presión × perfil de la punta), pero con perfil propio en cada pincelada (longitud y curva al azar), cada cerda con su ancho (ondas que dependen
+  // de su ángulo y de la distancia recorrida) y las cerdas repartidas en 2 o 3 HEBRAS que nacen apartadas de la línea central y se juntan al abrirse el pincel. Las cerdas se activan,
+  // como siempre, de dentro a fuera (la espiral áurea las ordena), así que todas comparten el mismo n en cada toque. Detalles en la cabecera.
+  // Empieza una pincelada: reparte el azar (perfil, ondas, hebras). Solo se llama con la punta irregular activa y en el primer punto del trazo.
+  Brush.prototype._tvBegin = function () {
+    var c = this.tv, k, i;
+    this._stk = (this._stk + 1) | 0;
+    var rnd = xorshift((Math.imul(this.seed | 0, -1640531535) ^ (this._stk * 40503 + 977)) >>> 0 || 1);
+    for (i = 0; i < 6; i++) rnd();                       // (los primeros valores del generador salen muy parecidos entre semillas cercanas)
+    this._tvRb = Math.max(1e-6, this.size * 0.5 - this.rho0);
+    this._tvL = TIPL * this.size * (1 + c.lvar * (rnd() * 2 - 1));
+    var gam = c.gam0 + c.gvar * (rnd() * 2 - 1), S = this._tvS, W = this._tvW, asum = 0;
+    for (i = 0; i <= 128; i++) S[i] = Math.sin(Math.pow(i / 128, gam) * 1.5707963);
+    for (k = 0; k < 3; k++) {
+      W[k * 4] = TVA[k] * (0.7 + 0.6 * rnd()); asum += W[k * 4];
+      W[k * 4 + 1] = TVM[k] + ((rnd() * TVR[k]) | 0);
+      W[k * 4 + 2] = 6.2832 / (this.size * (TVLA[k] + TVLR[k] * rnd()));
+      W[k * 4 + 3] = rnd() * 6.2832;
+    }
+    for (k = 0; k < 3; k++) W[k * 4] /= asum;
+    var K = this._tvK = c.kmin + ((rnd() * (c.kmax - c.kmin + 1)) | 0), H = this._tvH;
+    for (k = 0; k < K; k++) { H.kap[k] = c.k0 + c.k1 * rnd(); H.axr[k] = rnd() * 2 - 1; }
+    this._tvJph = (rnd() * 2 - 1) * 0.25;                // las hebras no se abren exactamente en perpendicular a la dirección del trazo
+    this._tvSide = rnd() < 0.5 ? 1 : -1;                 // y cada pincelada, hacia un lado
+    var dmn = Math.max(c.dmMin, c.dmFrac * this.size); this._tvDm2 = dmn * dmn;
+    this._tvDirOk = false; this._tvHas = false; this._tvOn = 0;
+    this._tvEnd = Math.max(this._tvL, TIPL * this.size) + 1;   // al menos hasta donde acaba la punta de siempre: si esta punta es más corta, la de siempre no vuelve a estrechar el pincel (cuello)
+  };
+
+  // Reparto de las cerdas en hebras = franjas paralelas al trazo (la raya entre dos franjas es la que se abre en la punta); a0 = eje lateral (perpendicular a la dirección del trazo).
+  // Con 2 hebras: una mitad a cada lado del eje; con 3: una franja central y dos laterales. Las laterales se apartan del eje; la central se queda y va algo por detrás; cada hebra,
+  // además, algo adelantada o atrasada. Todas las separaciones son proporcionales a la longitud de esta punta.
+  Brush.prototype._tvLocks = function (a0) {
+    var c = this.tv, N = this.N, K = this._tvK, H = this._tvH, C = this._tvC, ox = this.ox, oy = this.oy, rb = this._tvRb, i, k;
+    var ca = Math.cos(a0), sa = Math.sin(a0), q = this._tvL / (TIPL * this.size), wc = c.ctr;
+    var e = c.off * rb * q * (K === 3 ? c.k3m : c.k2m);
+    var cbk = c.cb * rb * q, axk = c.ax * rb * q, fa = a0 - this._tvSide * 1.5707963;   // fa = dirección «hacia delante» del trazo
+    H.ex[0] = -e * H.kap[0] * ca; H.ey[0] = -e * H.kap[0] * sa;                           // franja 0: lado −
+    H.ex[1] = e * H.kap[1] * ca; H.ey[1] = e * H.kap[1] * sa;                             // franja 1: lado +
+    H.ex[2] = -cbk * Math.cos(fa); H.ey[2] = -cbk * Math.sin(fa);                         // franja 2 (solo con 3 hebras): el centro, hacia atrás
+    for (k = 0; k < K; k++) { H.ex[k] += Math.cos(fa) * axk * H.axr[k]; H.ey[k] += Math.sin(fa) * axk * H.axr[k]; }
+    for (i = 0; i < N; i++) {
+      var u = (ca * ox[i] + sa * oy[i]) / rb, best = u < 0 ? 0 : 1;
+      if (K === 3 && u > -wc && u < wc) best = 2;
+      C[i] = best;
+    }
+  };
+
+  // Prepara un toque de la punta irregular (td = distancia desde el inicio, x,y = su posición): deja en _ri/_ki/_kx/_ky el radio, la posición y el desplazamiento de cada cerda
+  // y en _tvN cuántas tocan. La dirección del trazo se toma del primer toque que se aleja lo bastante del inicio; hasta entonces las hebras no se apartan (un toque suelto no se parte).
+  Brush.prototype._tvPrep = function (td, x, y) {
+    var c = this.tv, N = this.N, gm = this.gm, half = this.size * 0.5, rho0 = this.rho0, L = this._tvL, W = this._tvW, Ag = this._tvAng, C = this._tvC, H = this._tvH;
+    var ki = this._ki, ri = this._ri, kx = this._kx, ky = this._ky, hx = this._tvHX, hy = this._tvHY, i, k;
+    if (!this._tvDirOk) {
+      if (!this._tvHas) { this._tvHas = true; this._tvX0 = x; this._tvY0 = y; }
+      else {
+        var ddx = x - this._tvX0, ddy = y - this._tvY0;
+        if (ddx * ddx + ddy * ddy >= this._tvDm2) { this._tvDirOk = true; this._tvOn = td; this._tvLocks(Math.atan2(ddy, ddx) + this._tvSide * 1.5707963 + this._tvJph); }
+      }
+    }
+    var t = td / L, s = t <= 0 ? 0 : t >= 1 ? 1 : this._tvS[(t * 128 + 0.5) | 0];     // s = perfil de la punta (0…1)
+    var fg = this._ps * s, n = fg >= gm ? N : Math.ceil(N * (fg / gm) * (fg / gm));      // ancho sin ondas y cerdas que tocan
+    if (n < 1) n = 1;
+    this._tvN = n;
+    var wh = 0;                                                                          // cuánto están apartadas las hebras ahora: se abren desde que se conoce la dirección y se juntan al abrirse el pincel
+    if (this._tvDirOk) { var rr = (td - this._tvOn) / (c.ramp * L + 1e-6); rr = rr <= 0 ? 0 : rr >= 1 ? 1 : rr * rr * (3 - 2 * rr) * rr; wh = rr * Math.pow(1 - s, c.beta); }
+    for (k = 0; k < 3; k++) { hx[k] = H.ex[k] * wh; hy[k] = H.ey[k] * wh; }
+    var w = 4 * s * (1 - s), np = 0, rf = (half - rho0) * Math.sqrt(n / N);
+    if (w > 0) for (k = 0; k < 3; k++) np += W[k * 4] * Math.sin(W[k * 4 + 2] * td + W[k * 4 + 3] * 1.7);   // pulsación de todo el ancho
+    for (i = 0; i < n; i++) {
+      var mod = 0;
+      if (w > 0) {                                                                       // ondas del ancho de esta cerda (valen 0 al nacer y al llegar al ancho completo)
+        var th = Ag[i], na = 0;
+        for (k = 0; k < 3; k++) na += W[k * 4] * Math.sin(W[k * 4 + 2] * td + W[k * 4 + 1] * th + W[k * 4 + 3]);
+        mod = w * (c.aang * na + c.apul * np);
+      }
+      var f = fg * (1 + mod); if (f > 1) f = 1; else if (f < 0) f = 0;
+      var g = f > gm ? f : gm, rc = f * half - g * rho0;
+      ki[i] = rc > 0 && rf > 0 ? rc / rf : 0; ri[i] = g;
+      kx[i] = hx[C[i]]; ky[i] = hy[C[i]];
+    }
+  };
+
   // Carga media que queda, 0…1
   Brush.prototype.level = function () {
     var s = 0;
@@ -296,7 +426,7 @@
   };
 
   Brush.prototype.endStroke = function (discard) {
-    if (discard && this._m0ok) { this.m.set(this._m0); this._dab = this._dab0; this._frac = this.level(); }   // trazo descartado: la carga que gastó vuelve al pincel (y el reparto de cerdas, como si no hubiera empezado)
+    if (discard && this._m0ok) { this.m.set(this._m0); this._dab = this._dab0; this._frac = this.level(); if (this.tv) this._stk = this._stk0; }   // trazo descartado: la carga que gastó vuelve al pincel (y el reparto de cerdas, como si no hubiera empezado)
     this._m0ok = false;
     for (var i = 0; i < this.N; i++) { this.ck[i] = 0; this.ct[i] = 0; this.ci[i] = 0; }
     this._tiles = null; this._rem = 0;
@@ -323,7 +453,7 @@
   };
 
   // Un toque del pincel sobre la ventana W {d32,x0,y0,w,h,blk}, centrado en (x,y) (coordenadas de la superficie).
-  Brush.prototype._stamp = function (W, x, y, adv, nAct, kS, kR) {
+  Brush.prototype._stamp = function (W, x, y, adv, nAct, kS, kR, tv) {
     var N = this.N, ox = this.ox, oy = this.oy, rhoA = this.rho, m = this.m, cap = this.cap, rate = this.rate;
     var ck = this.ck, ci = this.ci, ct = this.ct, cc = this.cc, ksA = this.ks, crA = this.cr;
     var d32 = W.d32, ww = W.w, wh = W.h, blk = W.blk, wx0 = W.x0, wy0 = W.y0, a0 = W.a0, CORE255 = CORE / 255;
@@ -333,8 +463,10 @@
     var cons = adv / (this.loadLen * this.size), rmin = this.rmin;
     var i, xx, yy;
     for (i = 0; i < nAct; i++) {
-      var cx = px0 + ox[i] * kS, cy = py0 + oy[i] * kS, r = rhoA[i], r2;
-      if (kR < 1) { var rs = r * kR, rf = r < rmin ? r : rmin; r = rs > rf ? rs : rf; }   // pincel cerrado (punta fina / poca presión): cerdas más finas, con un mínimo para que la línea sea continua
+      var kSi = kS, kRi = kR, hx = 0, hy = 0;
+      if (tv) { kRi = this._ri[i]; kSi = this._ki[i]; hx = this._kx[i]; hy = this._ky[i]; }   // punta irregular: cada cerda con su propia escala (posición y radio) y su desplazamiento (hebras)
+      var cx = px0 + ox[i] * kSi + hx, cy = py0 + oy[i] * kSi + hy, r = rhoA[i], r2;
+      if (kRi < 1) { var rs = r * kRi, rf = r < rmin ? r : rmin; r = rs > rf ? rs : rf; }   // pincel cerrado (punta fina / poca presión): cerdas más finas, con un mínimo para que la línea sea continua
       r2 = r * r;
       var xa = Math.floor(cx - r), xb = Math.ceil(cx + r), ya = Math.floor(cy - r), yb = Math.ceil(cy + r);
       if (xa < 0) xa = 0; if (ya < 0) ya = 0; if (xb > ww - 1) xb = ww - 1; if (yb > wh - 1) yb = wh - 1;
@@ -377,7 +509,7 @@
       // (cada una con su carga y su gasto) y el final del trazo queda en vetas que se apagan, sin granulado.
       var f = m[i] / cap[i], g = f <= 0 ? 0 : f >= 0.3 ? 1 : (f / 0.3) * (f / 0.3) * (3 - 2 * (f / 0.3));
       var ga = f <= 0 ? 0 : f >= 0.35 ? 1 : (f / 0.35) * (f / 0.35) * (3 - 2 * (f / 0.35));
-      var aD = aDab * ga, doDep = aD > 0.004;
+      var aD = (tv ? (kRi >= 1 ? this.aDab : this._adT[((kRi - this.gm) / (1 - this.gm) * 16 + 0.5) | 0]) : aDab) * ga, doDep = aD > 0.004;   // con la punta irregular, la opacidad por toque sale del radio de cada cerda
       var gth = 0.55 + 0.45 * g, inGth = 1 / gth, wOff = 1 - gth;
       if (!doSm && !doDep) { m[i] = Math.max(0, m[i] - cons * rate[i]); continue; }
       var smK = 0;
@@ -456,7 +588,7 @@
     if (n < 1) return null;
     if (!PR || PR.length < n) PR = null;                      // presiones: una por punto; sin ellas, presión máxima
     var s = this.spacing, pts = [], advs = [], tds = [], prs = [], j;   // tds = distancia (px) desde el inicio del trazo a cada toque; prs = su presión
-    if (first) { this._tiles = null; for (var q = 0; q < this.N; q++) { this.ck[q] = 0; this.ct[q] = 0; this.ci[q] = 0; } pts.push(P[0], P[1]); advs.push(0.25 * this.size); tds.push(0); prs.push(PR ? PR[0] : 1); this._td = 0; this._rem = 0; this._m0.set(this.m); this._dab0 = this._dab; this._m0ok = true; }
+    if (first) { this._tiles = null; for (var q = 0; q < this.N; q++) { this.ck[q] = 0; this.ct[q] = 0; this.ci[q] = 0; } pts.push(P[0], P[1]); advs.push(0.25 * this.size); tds.push(0); prs.push(PR ? PR[0] : 1); this._td = 0; this._rem = 0; this._m0.set(this.m); this._dab0 = this._dab; this._m0ok = true; if (this.tv) { this._stk0 = this._stk; this._tvBegin(); } }
     var minx = P[0], maxx = P[0], miny = P[1], maxy = P[1];
     for (j = 1; j < n; j++) {
       var ax = P[j * 2 - 2], ay = P[j * 2 - 1], bx = P[j * 2], by = P[j * 2 + 1];
@@ -480,7 +612,11 @@
     if (dat.byteOffset & 3) { var cpy = new Uint8ClampedArray(dat.length); cpy.set(dat); dat = cpy; }
     var W = { data: dat, d32: new Uint32Array(dat.buffer, dat.byteOffset, dat.length >> 2), x0: bx0, y0: by0, w: bw, h: bh, blk: surf.block ? surf.block(bx0, by0, bw, bh) : null, img: img, a0: null };
     if (snap) W.a0 = this._alphaStart(bx0, by0, bw, bh, W.d32);
-    for (var i = 0; i < advs.length; i++) { this._tip(tds[i], prs[i], first && i === 0 ? 1 : this._pk); this._stamp(W, pts[i * 2], pts[i * 2 + 1], advs[i], this._tn, this._tsc, this._tg); }
+    for (var i = 0; i < advs.length; i++) {
+      this._tip(tds[i], prs[i], first && i === 0 ? 1 : this._pk);                   // (también con la punta irregular: sigue la presión suavizada)
+      if (this.tv && tds[i] < this._tvEnd) { this._tvPrep(tds[i], pts[i * 2], pts[i * 2 + 1]); this._stamp(W, pts[i * 2], pts[i * 2 + 1], advs[i], this._tvN, 1, this._tg, true); }
+      else this._stamp(W, pts[i * 2], pts[i * 2 + 1], advs[i], this._tn, this._tsc, this._tg);
+    }
     if (dat !== img.data) img.data.set(dat);
     surf.write(W);
     this._frac = this.level();
@@ -514,10 +650,11 @@
     };
   }
 
-  root.OilPaint = {
-    create: function (o) { return new Brush(o); },
+  var api = root.OilPaint = {
+    create: function (o) { return new Brush(o, o && o.tip !== undefined ? o.tip : api.tip); },
+    tip: true,                                           // punta irregular por defecto para los pinceles nuevos (false = la de siempre; para pruebas)
     makeMemSurface: makeMemSurface,
     mixRGB: function (r1, g1, b1, r2, g2, b2, t) { var m = mixRGB(r1, g1, b1, r2, g2, b2, t); return [m[0], m[1], m[2]]; },
-    version: '43.14'
+    version: '43.18'
   };
 })(typeof window !== 'undefined' ? window : globalThis);

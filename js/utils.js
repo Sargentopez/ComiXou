@@ -418,32 +418,6 @@ const _CREDITS_LIBS = [
   // Tipografías autoalojadas (fonts/typefaces.css lleva el aviso de copyright de cada familia)
   { nameKey: 'credits_fontsName', descKey: 'credits_fontsDesc', metaKey: 'credits_fontsMeta', url: 'https://fonts.google.com/' }
 ];
-// v41.89 — técnicas y algoritmos de referencia (implementación PROPIA, sin código copiado): constan también en la cabecera de editor.js.
-const _CREDITS_TECH = [
-  { nameKey: 'credits_techBezierName', descKey: 'credits_techBezierDesc', metaKey: 'credits_techBezierMeta', url: 'https://github.com/steveruizok/perfect-freehand' },
-  { nameKey: 'credits_techTilesName',  descKey: 'credits_techTilesDesc',  metaKey: 'credits_techTilesMeta',  url: 'https://krita.org/' },
-  { nameKey: 'credits_techC2aName',    descKey: 'credits_techC2aDesc',    metaKey: 'credits_techC2aMeta',    url: 'https://www.gimp.org/' },
-  // v41.97 — relleno acotado bajo la tinta (editor.js · _edFillUnderInk)
-  { nameKey: 'credits_techFillName',   descKey: 'credits_techFillDesc',   metaKey: 'credits_techFillMeta',   url: 'https://docs.krita.org/en/reference_manual/tools/fill.html' },
-  // v41.98 — cierre virtual de huecos al rellenar (editor.js · _edFillRetryVirtual)
-  { nameKey: 'credits_techGapName',    descKey: 'credits_techGapDesc',    metaKey: 'credits_techGapMeta',    url: 'https://tips.clip-studio.com/en-us/articles/590' },
-  // v42.02 / v42.03 — antialiasing del borde del relleno al quitar la tinta, también entre dos colores (editor.js · _edAAFillEdges)
-  { nameKey: 'credits_techAAName',     descKey: 'credits_techAADesc',     metaKey: 'credits_techAAMeta',     url: 'https://research.ibm.com/publications/distance-approximations-for-rasterizing-implicit-curves' },
-  // v42.04 — Difuminar: mezcla colores arrastrando el pincel (editor.js · _edSmudgeStroke)
-  { nameKey: 'credits_techSmudgeName', descKey: 'credits_techSmudgeDesc', metaKey: 'credits_techSmudgeMeta', url: 'https://docs.gimp.org/en/gimp-tool-smudge.html' },
-  // v42.61 — dibujo vectorial «Libre»: ajuste automático de nodos y curvatura a un trazo a mano alzada (js/vector-fit.js)
-  { nameKey: 'credits_techFreeName',   descKey: 'credits_techFreeDesc',   metaKey: 'credits_techFreeMeta',   url: 'https://github.com/erich666/GraphicsGems' },
-  // v42.64 — barras flotantes contextuales, repartidas en columnas, con desplegables «flip + shift» (editor.js · _edbCtxUpdate, _esbCtxUpdate, _edBarFit, _edbPlacePop)
-  { nameKey: 'credits_techBarsName',   descKey: 'credits_techBarsDesc',   metaKey: 'credits_techBarsMeta',   url: 'https://floating-ui.com/docs/flip' },
-  // v43.12 — Óleo: pincel de cerdas con carga, gasto y arrastre de pintura (js/oil.js; editor.js · _edOilStroke); v43.13: longitud del arrastre (Smudge Length de Krita) y núcleo (propio)
-  { nameKey: 'credits_techOilName',        descKey: 'credits_techOilDesc',        metaKey: 'credits_techOilMeta',        url: 'https://helpx.adobe.com/photoshop/using/painting-mixer-brush.html' },
-  { nameKey: 'credits_techOilBristleName', descKey: 'credits_techOilBristleDesc', metaKey: 'credits_techOilBristleMeta', url: 'https://doi.org/10.1145/1809939.1809943' },
-  { nameKey: 'credits_techOilMixName',     descKey: 'credits_techOilMixDesc',     metaKey: 'credits_techOilMixMeta',     url: 'https://github.com/rvanwijnen/spectral.js' },
-  // v43.14 — Óleo: el trazo nace en punta y su ancho sigue la presión del lápiz (js/oil.js; editor.js · _edOilPress, _edOilPenGate, _edOilMove); barra flotante propia (editor.js · edInitOilBar)
-  { nameKey: 'credits_techOilTipName',     descKey: 'credits_techOilTipDesc',     metaKey: 'credits_techOilTipMeta',     url: 'https://helpx.adobe.com/photoshop/desktop/apply-painting-techniques/fill-objects-selections-layers/brush-dynamics-settings.html' },
-  // v43.14 — copias de seguridad al resolver conflictos (la versión que no se abre se aparta, no se destruye): storage.js · backupPut; my-works.js · _mcOpenWorkForEdit; editor.js · _edRestoreBackup
-  { nameKey: 'credits_techBackupName',     descKey: 'credits_techBackupDesc',     metaKey: 'credits_techBackupMeta',     url: 'https://help.dropbox.com/organize/conflicted-copy' }
-];
 
 function _creditsRowHtml(lib) {
   const name = lib.nameKey ? I18n.t(lib.nameKey) : lib.name;
@@ -457,7 +431,6 @@ function _creditsRowHtml(lib) {
 
 function _creditsModalHtml() {
   const rows = _CREDITS_LIBS.map(_creditsRowHtml).join('');
-  const techRows = _CREDITS_TECH.map(_creditsRowHtml).join('');
 
   // Mismo texto que el fichero LICENSE de la raíz del proyecto (sin repetir
   // aquí la lista de bibliotecas de terceros, que el propio LICENSE también
@@ -475,9 +448,6 @@ function _creditsModalHtml() {
         <p class="cr-app">${I18n.t('credits_appInfo')} <a href="mailto:contacto@comxow.com">contacto@comxow.com</a></p>
         <div class="sc-section">${I18n.t('credits_thirdPartyLibs')}</div>
         ${rows}
-        <div class="sc-section">${I18n.t('credits_techTitle')}</div>
-        <p class="cr-license">${I18n.t('credits_techNote')}</p>
-        ${techRows}
         <div class="sc-section">${I18n.t('credits_license')}</div>
         ${licenseParagraphs}
         <p class="cr-license">${I18n.t('credits_contactAuth', { email: '<a href="mailto:contacto@comxow.com">contacto@comxow.com</a>' })}</p>
