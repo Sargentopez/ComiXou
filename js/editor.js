@@ -6326,8 +6326,10 @@ function _cxSimpleHash(str) {
 // (añadir, eliminar, reordenar, duplicar hoja) — incluye la ELIMINACIÓN de
 // hojas, para que una hoja borrada no reaparezca al cargar la obra: mientras
 // esté a true, el guardado correspondiente ignora los contadores/flags por
-// página y hace SIEMPRE un guardado completo, que en la ruta de nube borra
-// primero todos los panels existentes y sube solo los que hay ahora mismo.
+// página y hace SIEMPRE un guardado de estructura. Hasta la v43.20 era uno completo
+// que en la ruta de nube borraba primero todos los panels existentes; desde la v43.21 es por
+// identificadores (solo se sube lo que cambia) y, si no se puede, completo: desde la v43.22 sube
+// primero todas las hojas de ahora y borra las viejas al final.
 //
 // Principio de diseño: ante la duda, marcar sucio. Saltarse una página que sí
 // cambió sería pérdida de datos; volver a guardar una página que no cambió
@@ -6350,6 +6352,7 @@ function _edMarkPageDirty(pageOrIdx) {
   const p = (typeof pageOrIdx === 'number') ? edPages[pageOrIdx] : pageOrIdx;
   if (p) {
     p._dirtyLocal = true; p._dirtyCloud = true;
+    p._cloudBase = null;   // v43.22: con una marca explícita de cambio la hoja se sube siempre; la referencia de lo sincronizado se renueva tras subirla
     // v41.43: la miniatura cacheada de una hoja que NO es la actual ya no refleja
     // su contenido — se rehace al abrir "Ir a página" (ver _edNavThumbOne).
     if (p !== edPages[edCurrentPage]) p._thumbStale = true;
@@ -6647,6 +6650,11 @@ function _edInteractionTick(e) {
     });
     if (window._edTickLog.length > 30) window._edTickLog.shift();
   }
+  // v43.22: primer toque sobre una hoja limpia → se anota a qué se parecía lo sincronizado (ver _edCloudPageWhyUpload). Solo una referencia.
+  if (!p._cloudBase && p._dirtyCloud === false && !_edPageDirtyCloud(p) && !_edPageDirtyLocal(p) && p._cachedSerLocal && p._cachedPanelLocal) {
+    const _sz = _edSerApproxChars(p._cachedSerLocal);
+    if (_sz <= _edCloudBaseRoom()) p._cloudBase = { ser: p._cachedSerLocal, panel: p._cachedPanelLocal, sz: _sz };   // dentro del tope de memoria (ver _ED_CLOUD_BASE_BUDGET)
+  }
   p._dirtyCountLocal = (p._dirtyCountLocal || 0) + 1;
   p._dirtyCountCloud = (p._dirtyCountCloud || 0) + 1;
 }
@@ -6663,6 +6671,100 @@ function _edPageDirtyCloud(p) {
   if (p._dirtyCloud !== false) return true;
   if (typeof p._dirtyCountCloud !== 'number') return true; // nunca establecido → sucia por defecto
   return p._dirtyCountCloud !== 0;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════
+// v43.22 — LA HOJA «EN VIGOR» NO SE SUBE A LA NUBE SI NO SE HA HECHO EL MÁS MÍNIMO CAMBIO
+// Petición de Alberto (28-dic-2026): «No quiero que la hoja en vigor se suba si no se ha hecho el más mínimo cambio.»
+// El contador de interacción (_edInteractionTick) no mira el contenido: cualquier toque sobre la hoja actual (tocar el lienzo vacío, seleccionar
+// y deseleccionar, mover la cámara, abrir y cerrar un panel, entrar y salir de una herramienta sin pintar…) la marca «por si acaso», y la
+// siguiente subida la mandaba entera aunque seguía idéntica a la de la nube. Es el patrón del «racy git» (git): una señal barata dice «quizá ha
+// cambiado» y SOLO entonces se compara el CONTENIDO; y el de los editores que guardan el documento sincronizado y lo comparan con el actual.
+//   · Al primer toque sobre una hoja LIMPIA (sin marca ni toques pendientes, para la nube y para el dispositivo) se anota una REFERENCIA a lo
+//     último que tenía sincronizado: p._cloudBase = { ser, panel }, los mismos objetos de p._cachedSerLocal / p._cachedPanelLocal. Cuesta lo
+//     mismo que asignar una variable: no se copia ni se calcula nada en el toque, y esos objetos no se modifican nunca (cada guardado crea
+//     otros nuevos), así que la referencia sigue siendo exactamente lo que había.
+//   · Al subir a la nube, una hoja que SOLO tiene toques (su marca explícita de cambio, _dirtyCloud, sigue en false) se compara con esa
+//     referencia: si lo que se va a subir es igual, valor por valor (capas, orientación, modo de texto, textos…), la nube ya lo tiene: no se sube
+//     y se le restan sus toques. En cualquier otro caso (marca explícita de cambio, sin referencia, con animaciones, o distinta) se sube como siempre.
+// La comparación es EXACTA (no un resumen que pudiera coincidir por casualidad) y una hoja distinta de lo sincronizado nunca se salta.
+// Comparación valor por valor de dos serializaciones (JSON simple: números, cadenas, booleanos, listas, objetos). Las claves con valor undefined
+// no cuentan (JSON.stringify las descarta: no llegan a la nube). Cualquier cosa rara (funciones, instancias de clase, bucles) → «distinto».
+function _edSerEqual(a, b, depth) {
+  if (a === b) return true;
+  const ta = typeof a;
+  if (ta !== typeof b) return false;
+  if (ta === 'number') return a !== a && b !== b;            // NaN == NaN (a === b ya cubrió el resto)
+  if (ta !== 'object' || a === null || b === null) return false;
+  if ((depth || 0) > 60) return false;
+  const d = (depth || 0) + 1;
+  const arr = Array.isArray(a);
+  if (arr !== Array.isArray(b)) return false;
+  if (arr) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!_edSerEqual(a[i], b[i], d)) return false;
+    return true;
+  }
+  const pa = Object.getPrototypeOf(a), pb = Object.getPrototypeOf(b);
+  if ((pa !== Object.prototype && pa !== null) || (pb !== Object.prototype && pb !== null)) return false;   // solo datos simples
+  const ka = Object.keys(a).filter(k => a[k] !== undefined), kb = Object.keys(b).filter(k => b[k] !== undefined);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k) || b[k] === undefined || !_edSerEqual(a[k], b[k], d)) return false;
+  }
+  return true;
+}
+// Capas serializadas cuyo contenido vive FUERA de la propia capa (IndexedDB / bucket: GIF y animaciones). El JSON solo lleva su clave: si se
+// edita la animación la clave no cambia, así que comparar el JSON no demuestra nada. Las hojas con alguna de ellas no se saltan nunca.
+function _edSerHasExternal(layers) {
+  return Array.isArray(layers) && layers.some(l => l && (l.type === 'gif' || l.gifKey || l.animKey || l._pngFramesKey || l._apngIdbKey || l._pngFrames || l._apngSrc));
+}
+// Tope de memoria de las referencias (_cloudBase). Una hoja tocada se vuelve a serializar en el siguiente guardado local y su referencia conserva la
+// serialización anterior hasta el siguiente guardado en la nube: si se tocan muchas hojas seguidas, esas copias se sumarían a las que ya guarda la caché
+// de cada hoja. Pasado este tope (caracteres de texto de las capas: sobre todo imágenes en base64) la hoja no anota referencia y se sube como siempre.
+// Es solo un freno de memoria: nunca puede hacer que se salte una hoja que no debe.
+const _ED_CLOUD_BASE_BUDGET = 32 * 1024 * 1024;
+function _edSerApproxChars(v, depth) {
+  depth = depth || 0;
+  if (typeof v === 'string') return v.length;
+  if (!v || typeof v !== 'object' || depth > 4) return 8;
+  if (Array.isArray(v)) {
+    const m = Math.min(v.length, 512);   // listas largas (puntos de un trazo): se mide una muestra y se extrapola
+    let s = 0;
+    for (let i = 0; i < m; i++) s += _edSerApproxChars(v[i], depth + 1);
+    return m ? Math.round(s * (v.length / m)) : 0;
+  }
+  let s = 0;
+  for (const k in v) s += _edSerApproxChars(v[k], depth + 1);
+  return s;
+}
+function _edCloudBaseRoom() {
+  const cap = (typeof window._edCloudBaseBudget === 'number') ? window._edCloudBaseBudget : _ED_CLOUD_BASE_BUDGET;   // window._edCloudBaseBudget: solo para pruebas
+  let used = 0;
+  for (const q of edPages) if (q && q._cloudBase) used += q._cloudBase.sz || 0;
+  return cap - used;
+}
+// ¿Tiene esta hoja una fila conocida en la nube que sea la suya? (si no, no hay nada «sincronizado» con lo que compararla)
+function _edCloudPageHasRow(p, i, plan) {
+  if (!p || typeof p._cloudPanelId !== 'string' || !p._cloudPanelId) return false;
+  if (plan && !plan.guard) return plan.ids[i] === p._cloudPanelId;
+  return Array.isArray(window._edCloudPanelIds) && window._edCloudPanelIds[i] === p._cloudPanelId;
+}
+// null = lo que se va a subir de esta hoja es IDÉNTICO a lo que tenía cuando estuvo sincronizada: no hace falta subirla. Si no, el motivo por el que
+// se sube (para el diagnóstico 🩺). serNow/panelNow = lo que se subiría (comic.editorData.pages[i] / comic.panels[i]).
+function _edCloudPageWhyUpload(p, serNow, panelNow) {
+  if (!p) return 'sin hoja';
+  if (p._dirtyCloud !== false) return 'con marca explícita de cambio';
+  const b = p._cloudBase;
+  if (!b || !b.ser || !b.panel) return 'sin referencia de lo sincronizado';
+  if (!serNow || !panelNow || !Array.isArray(serNow.layers)) return 'sin datos que comparar';
+  if (_edSerHasExternal(serNow.layers) || _edSerHasExternal(b.ser.layers)) return 'con animaciones (su contenido binario no se compara)';
+  const bs = b.ser, bp = b.panel;
+  const same = _edSerEqual(bs.layers, serNow.layers) && _edSerEqual(bs.textLayerOpacity, serNow.textLayerOpacity) &&
+               _edSerEqual(bs.textMode, serNow.textMode) && _edSerEqual(bs.orientation, serNow.orientation) &&
+               _edSerEqual(bp.orientation, panelNow.orientation) && _edSerEqual(bp.textMode, panelNow.textMode) && _edSerEqual(bp.texts, panelNow.texts);
+  return same ? null : 'contenido distinto del sincronizado';
 }
 // ¿Hay algo sin guardar LOCALMENTE en la obra entera? — fuente única para el
 // aviso al cerrar la obra, el autoguardado, y el aviso nativo del navegador
@@ -37531,7 +37633,7 @@ async function _edCloudConflictCheck(comic) {
 // v43.21 — Tras una subida a la nube CONFIRMADA: anota qué fila de la nube es cada hoja (p._cloudPanelId, viaja con el objeto de hoja al
 // moverlo, duplicarlo no lo copia) y la lista ordenada de filas (window._edCloudPanelIds, el «manifiesto»: lo que la nube tiene ahora).
 // Solo se anota si SaveDraft devolvió una lista completa, sin repetidos, y las hojas siguen siendo las mismas con las que empezó la subida.
-// Si no hay ids fiables: tras una ruta COMPLETA los antiguos ya no valen (esa ruta borró todas las filas) y se descartan; tras una ruta
+// Si no hay ids fiables: tras una ruta COMPLETA los antiguos ya no valen (esa ruta deja en la nube solo filas nuevas) y se descartan; tras una ruta
 // incremental sin ids las filas no han cambiado y se conservan los anotados. Sin manifiesto, el siguiente cambio de estructura sube todo
 // (como siempre) y entonces vuelve a anotarlos: nunca se arriesga nada por no tenerlos.
 function _edCloudRecordIds(res, pagesAtStart) {
@@ -37858,11 +37960,29 @@ async function _edCloudSaveInner() {
     // v43.21 — hubo cambios de ESTRUCTURA (añadir, borrar, duplicar o mover hojas) pero se sabe qué fila de la nube es cada hoja
     // (p._cloudPanelId) y cuál es la lista de filas que dejó el último guardado confirmado (window._edCloudPanelIds). En vez de borrar y
     // resubir TODA la obra, saveDraft sube solo el contenido de las hojas nuevas y de las sucias, reordena las demás en una operación y
-    // borra al final las eliminadas — y solo si la nube es exactamente el manifiesto; si no, hace la ruta completa de siempre.
+    // borra al final las eliminadas — y solo si la nube es exactamente el manifiesto; si no, hace la ruta completa (sube todo primero y borra lo viejo al final).
     // Aquí, dirtyPageIndices = las hojas cuyo CONTENIDO hay que enviar (sin id = hoja nueva, siempre).
     _structPlan = { ids: edPages.map(p => (p && typeof p._cloudPanelId === 'string' && p._cloudPanelId) ? p._cloudPanelId : null), manifest: window._edCloudPanelIds.slice() };
     _dirtyPageIndices = [];
     edPages.forEach((p, i) => { if (!_structPlan.ids[i] || _edPageDirtyCloud(p)) _dirtyPageIndices.push(i); });
+  }
+  // v43.22 — «No quiero que la hoja en vigor se suba si no se ha hecho el más mínimo cambio» (Alberto, 28-dic-2026). Las hojas que están en la lista
+  // SOLO por haber recibido toques (su marca explícita de cambio no está puesta) se comparan con lo último que tenían sincronizado (ver
+  // _edCloudPageWhyUpload): si lo que se subiría es idéntico, la nube ya lo tiene y se quitan de la lista (sus toques se restan al confirmar la
+  // subida). Cualquier otra hoja —marcada, sin referencia, con animaciones, distinta, sin fila conocida en la nube— se sube como siempre.
+  const _edReconciled = [];   // índices de las hojas que solo tenían toques y son idénticas a lo sincronizado
+  const _edTapNotes = [];     // para el 🩺: {hoja, motivo} de cada hoja de la lista
+  if (_wasUploadedBefore && !_forceFullUpload && Array.isArray(_dirtyPageIndices) && comic.editorData && Array.isArray(comic.editorData.pages)) {
+    for (const i of _dirtyPageIndices.slice()) {
+      const p = edPages[i];
+      let why;
+      try {
+        why = !_edCloudPageHasRow(p, i, _structPlan) ? 'sin fila conocida en la nube'
+            : _edCloudPageWhyUpload(p, comic.editorData.pages[i], comic.panels && comic.panels[i]);
+      } catch (_e) { why = 'no se pudo comparar'; }
+      if (_edTapNotes.length < 24) _edTapNotes.push({ page: i + 1, why: why || 'idéntica a lo sincronizado: no se sube' });
+      if (why === null) { _dirtyPageIndices.splice(_dirtyPageIndices.indexOf(i), 1); _edReconciled.push(i); }
+    }
   }
   // Instantánea del contador de CADA página en el momento de decidir qué
   // subir — si el usuario toca algo durante la subida (que puede tardar
@@ -37883,6 +38003,7 @@ async function _edCloudSaveInner() {
       dirtyPages: _dirtyPageIndices === null ? 'todas (ruta completa)' : _dirtyPageIndices.map(n => n + 1).join(','), // número de hoja como lo ve el usuario (1 = primera)
       forceFull: _forceFullUpload, firstUpload: !_wasUploadedBefore,
       byIds: !!(_structPlan && !_structPlan.guard), guard: !!(_structPlan && _structPlan.guard), manifest: Array.isArray(window._edCloudPanelIds) ? window._edCloudPanelIds.length : null, // v43.21
+      tapped: _edTapNotes, unchanged: _edReconciled.map(n => n + 1), // v43.22: por qué cada hoja de la lista se sube o no (🩺)
       net: _nc ? { type: _nc.effectiveType || null, downlinkMbps: _nc.downlink ?? null, rttMs: _nc.rtt ?? null, saveData: !!_nc.saveData } : null,
     };
   } catch(_) {}
@@ -37933,6 +38054,12 @@ async function _edCloudSaveInner() {
     // v43.21: la nube acaba de quedar con la estructura de las hojas; se anota qué fila es cada una (solo si son las mismas hojas con las que
     // empezó la subida y la nube devolvió una lista completa y comprobada). Si el nº o los objetos de hoja cambiaron durante la subida, la marca
     // de estructura se conserva puesta (el siguiente guardado, sin ids fiables, hará la ruta completa).
+    // v43.22: las hojas que solo tenían toques e idénticas a lo sincronizado no se han subido: se les restan sus toques como a las subidas, y tanto
+    // a ellas como a las subidas se les quita la referencia (con el siguiente toque se anota la nueva: lo que acaba de quedar sincronizado).
+    if (_pagesAtStart.length === edPages.length && edPages.every((p, i) => p === _pagesAtStart[i])) {
+      _edReconciled.forEach(i => { const p = edPages[i]; if (p) p._dirtyCountCloud = (p._dirtyCountCloud || 0) - _cloudCounterSnapshots[i]; });
+      edPages.forEach((p, i) => { if (p && (_dirtyPageIndices === null || _dirtyPageIndices.includes(i) || _edReconciled.includes(i))) p._cloudBase = null; });
+    }
     _edCloudRecordIds(_saveRes, _pagesAtStart);
     window._edPagesStructureDirtyCloud = !(_pagesAtStart.length === edPages.length && edPages.every((p, i) => p === _pagesAtStart[i]));
     // Mismo criterio que en edSaveProject: comic (con el edProjectMeta ya
@@ -60054,9 +60181,14 @@ async function _edRunDiag() {
       L('  hojas de la obra: ' + (_i.pages ?? '?') + ' | hojas subidas: ' + (_i.dirtyPages === '' ? '(ninguna)' : (_i.dirtyPages ?? '?')) +
         ' | subida completa forzada: ' + (_i.forceFull ? 'sí' : 'no') + ' | primera subida: ' + (_i.firstUpload ? 'sí' : 'no'));
       // v43.21 — por qué ruta se subió la obra y qué se hizo con las hojas (completa / incremental / por identificadores)
-      L('  ruta de subida: ' + ({ full: 'COMPLETA (todas las hojas)', incremental: 'INCREMENTAL (solo las hojas sucias)', structural: 'POR IDENTIFICADORES (insertar, borrar o reordenar sin resubir lo que no cambia)' }[_i.route] || (_i.route ? String(_i.route) : '(el guardado no llegó a terminar)')) +
+      L('  ruta de subida: ' + ({ full: 'COMPLETA (sube todas las hojas primero y borra las viejas al final)', incremental: 'INCREMENTAL (solo las hojas sucias)', structural: 'POR IDENTIFICADORES (insertar, borrar o reordenar sin resubir lo que no cambia)' }[_i.route] || (_i.route ? String(_i.route) : '(el guardado no llegó a terminar)')) +
         (_i.struct ? ' | hojas nuevas ' + _i.struct.nuevas + ' · resubidas ' + _i.struct.subidas + ' · órdenes reescritos ' + _i.struct.movidas + ' · borradas ' + _i.struct.borradas : '') +
         ' | pedida por identificadores: ' + (_i.byIds ? 'sí' : 'no') + ' | comprobación de posición: ' + (_i.guard ? 'sí' : 'no') + ' | hojas con identificador anotado: ' + (_i.manifest == null ? 'ninguna' : _i.manifest));
+      // v43.22 — hojas que estaban en la lista solo por toques: cuáles se han saltado por ser idénticas a lo sincronizado y por qué se sube cada una de las demás
+      if (Array.isArray(_i.tapped) && _i.tapped.length) {
+        L('  hojas candidatas a subir: ' + _i.tapped.map(t => 'hoja ' + t.page + ' → ' + t.why).join(' | '));
+        L('  hojas NO subidas por no haber cambiado nada (solo toques): ' + ((_i.unchanged && _i.unchanged.length) ? _i.unchanged.join(', ') : '(ninguna)'));
+      }
       if (_i.net) L('  red según el navegador: ' + (_i.net.type || '?') + ' | bajada est. ' + (_i.net.downlinkMbps ?? '?') + ' Mbps | latencia est. ' + (_i.net.rttMs ?? '?') + ' ms' + (_i.net.saveData ? ' | ahorro de datos ACTIVADO' : ''));
       else L('  red según el navegador: (no disponible en este navegador)');
       // v41.48 — biblioteca: por qué se omitió o se sincronizó, y dónde se fue el tiempo (ver edCloudSave / SupabaseClient.bibSync)

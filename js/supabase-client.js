@@ -1581,10 +1581,12 @@ const SupabaseClient = (() => {
   //   POST panels ‖ DELETE capas (devuelve de paso los archivos que dejan de usarse) ‖ DELETE textos
   //   ‖ [preparar capas]  →  POST panel_layers ‖ POST panel_texts ‖ borrar archivos huérfanos
   //   (≈ 2 viajes seguidos, y el primero queda tapado por la CPU de preparar las capas)
-  // Orden de seguridad respetado: las filas antiguas se borran SIEMPRE antes de insertar las nuevas
-  // (igual que antes), y los archivos del bucket solo se borran DESPUÉS de saber qué URL usan las
+  // Orden de seguridad respetado: las CAPAS antiguas de una hoja que se actualiza en el sitio se borran siempre antes de insertar las
+  // nuevas (igual que antes), y los archivos del bucket solo se borran DESPUÉS de saber qué URL usan las
   // filas nuevas — una URL que vuelve a usarse (el GIF conserva su clave) no se borra. Antes se
   // borraban todos los archivos antiguos primero y luego se volvían a subir.
+  // v43.22: lo anterior vale para UNA hoja que se actualiza en su fila. En la ruta completa las hojas viejas ya no se borran antes de subir
+  // las nuevas: se borran al final (ver «RUTA COMPLETA» en _uploadPanels), y esta función solo inserta filas nuevas.
   // v43.21 — opts.order (opcional): orden con el que se escribe la fila en la nube. Sin él, i (la posición de la hoja, como siempre).
   // La subida por identificadores (ver _uploadStructural) lo usa para NO tocar el orden de una hoja que ya existía (el reordenado se
   // hace después, de una vez) y para dar a una hoja nueva un orden provisional que no choque con ninguna otra.
@@ -1801,7 +1803,7 @@ const SupabaseClient = (() => {
   //   3. borrar al FINAL las filas de las hojas que ya no están (y los archivos GIF/APNG que solo ellas usaban).
   // Seguridad (no se pierde nada):
   //   · solo se usa si la lista de filas que hay AHORA en la nube es EXACTAMENTE el manifiesto (mismos ids, en el mismo orden). Si otro
-  //     dispositivo, un guardado a medias o lo que sea la ha cambiado → ruta completa de siempre (que lo rehace todo). Es el sustituto del
+  //     dispositivo, un guardado a medias o lo que sea la ha cambiado → ruta completa (que sube todo primero y quita lo viejo al final). Es el sustituto del
   //     antiguo «el número de hojas de la nube debe coincidir», más estricto: no mira cuántas hay, sino cuáles.
   //   · lo nuevo se escribe ANTES de tocar lo viejo, y lo viejo (hojas borradas) se borra lo último: un fallo en cualquier punto deja en la
   //     nube la obra anterior más lo nuevo, nunca menos. Las filas que ya existían no cambian de orden hasta el paso 2.
@@ -1837,6 +1839,20 @@ const SupabaseClient = (() => {
     return { ids, orphans: plan.manifest.filter(id => !used.has(id)), orderOf, maxOrder: rows[rows.length - 1].panel_order };
   }
 
+  // v43.22 — Plan de la ruta COMPLETA («subir primero, borrar al final»). Función pura (sin red). rows = [{id, panel_order}…] lo que hay AHORA en
+  // la nube para esta obra (nada si es la primera subida). Todas las hojas del editor se tratan como NUEVAS (ids null) y todas las filas que ya
+  // había son las que se quitan al final. maxOrder = el mayor orden razonable de lo que hay (las hojas nuevas se escriben por encima, sin chocar
+  // con ninguna fila existente); un orden absurdo (> 2 × _ST_PARK) no cuenta. orderOf conserva el orden tal cual está, aunque no sea un entero.
+  function _structFullPlan(rows, nPages) {
+    const list = Array.isArray(rows) ? rows.filter(r => r && typeof r.id === 'string' && r.id) : [];
+    const orderOf = {}; let maxOrder = -1;
+    list.forEach(r => {
+      orderOf[r.id] = r.panel_order;
+      if (Number.isInteger(r.panel_order) && r.panel_order > maxOrder && r.panel_order <= 2 * _ST_PARK) maxOrder = r.panel_order;
+    });
+    return { ids: new Array(nPages).fill(null), orphans: Array.from(new Set(list.map(r => r.id))), orderOf, maxOrder, full: true };
+  }
+
   // ¿Es la lista de la nube EXACTAMENTE el manifiesto (mismas filas, mismo orden)? Función pura. La usa la subida por posición (sin cambios
   // de estructura) para no fiarse de posiciones cuando la nube ha cambiado por su cuenta (otro dispositivo, una edición a mano…).
   function _structManifestEq(manifest, cloud) {
@@ -1867,6 +1883,7 @@ const SupabaseClient = (() => {
     const sid = comic.supabaseId, n = panels.length;
     const ids = sp.ids.slice();                 // fila de la nube de cada hoja local (null = hoja nueva; se completa al subirla)
     const dirty = new Set(dirtyPageIndices);
+    const full = !!sp.full;                     // v43.22: ruta completa (todas las hojas nuevas; todo lo que hay en la nube se quita al final)
     const jobs = [];
     for (let i = 0; i < n; i++) if (ids[i] === null || dirty.has(i)) jobs.push(i);
     const stats = { nuevas: 0, subidas: 0, movidas: 0, borradas: sp.orphans.length };
@@ -1893,12 +1910,23 @@ const SupabaseClient = (() => {
     const expect = new Map(Object.entries(sp.orderOf));
     for (const i of jobs) if (tmpOrder[i] !== undefined) expect.set(ids[i], tmpOrder[i]);
     const before = await _lyRetryIdem(() => _get(`panels?work_id=eq.${sid}&select=id,panel_order`));
-    if (!_structSameList(before, expect)) throw new Error('STRUCT: la lista de hojas de la nube ha cambiado durante la subida; no se reordena nada');
+    let orphans = sp.orphans;                   // filas que se quitan al final
+    if (full) {
+      // v43.22 — Ruta completa: lo único que importa es que cada hoja que se acaba de subir esté en la nube con su orden provisional. TODO lo
+      // demás que haya AHORA (las filas de siempre, y cualquiera que apareciera mientras se subía) es lo que se aparta y se borra al final: se
+      // parte de esta lectura reciente, no de la del principio (reordenar una fila que otro dispositivo acaba de borrar la recrearía vacía).
+      const seen = new Map();
+      (Array.isArray(before) ? before : []).forEach(r => { if (r && typeof r.id === 'string') seen.set(r.id, r.panel_order); });
+      for (const i of jobs) if (seen.get(ids[i]) !== tmpOrder[i]) throw new Error('STRUCT: una hoja recién subida no está en la nube con el orden esperado; no se borra nada');
+      const mine = new Set(ids);
+      orphans = Array.from(seen.keys()).filter(id => !mine.has(id));
+      stats.borradas = orphans.length;
+    } else if (!_structSameList(before, expect)) throw new Error('STRUCT: la lista de hojas de la nube ha cambiado durante la subida; no se reordena nada');
     const rows = [];
     for (let i = 0; i < n; i++) if (expect.get(ids[i]) !== i) rows.push({ id: ids[i], work_id: sid, panel_order: i });
     stats.movidas = rows.length;
     // Las hojas que ya no están se apartan a órdenes altos (hasta que se borren): ninguna fila queda con el orden de otra.
-    sp.orphans.forEach((id, k) => rows.push({ id, work_id: sid, panel_order: _ST_PARK + k }));
+    orphans.forEach((id, k) => rows.push({ id, work_id: sid, panel_order: _ST_PARK + k }));
     if (rows.length) {
       try {
         // Una sola sentencia (atómica: la nube pasa del orden viejo al nuevo sin estados a medias). Solo lleva id, obra y orden: no toca
@@ -1931,15 +1959,15 @@ const SupabaseClient = (() => {
     }
 
     // ── 3. lo viejo se borra lo último ──
-    if (sp.orphans.length) {
+    if (orphans.length) {
       const wanted = _gifUrlsOf(edPages);     // GIF que el contenido actual de la obra sigue citando (no se borran)
-      for (const oid of sp.orphans) {         // de una en una: cada cascada son megas de TOAST (como en la ruta completa)
+      for (const oid of orphans) {            // de una en una: cada cascada son megas de TOAST (también en la ruta completa, que usa este mismo paso)
         let files = [];
         try { files = (await _get(`panel_layers?panel_id=eq.${oid}&select=gif_url,anim_url`)) || []; } catch (_) { files = []; } // solo sirve para limpiar archivos
         await _lyRetryIdem(() => _delete('panels', `id=eq.${oid}`));
         const seen = new Set(), clean = [];
         for (const f of files) {
-          if (f && f.gif_url && !seen.has(f.gif_url)) { seen.add(f.gif_url); clean.push(_gifDeleteIfUnused(f.gif_url, wanted, sp.orphans).catch(() => {})); }
+          if (f && f.gif_url && !seen.has(f.gif_url)) { seen.add(f.gif_url); clean.push(_gifDeleteIfUnused(f.gif_url, wanted, orphans).catch(() => {})); }
           if (f && f.anim_url && !seen.has(f.anim_url)) { seen.add(f.anim_url); clean.push(_animDelete(f.anim_url).catch(() => {})); }
         }
         await Promise.all(clean);
@@ -1950,8 +1978,8 @@ const SupabaseClient = (() => {
     const fin = await _lyRetryIdem(() => _get(`panels?work_id=eq.${sid}&select=id,panel_order`));
     const fixed = _idsByOrder(fin, n);
     if (!fixed || fixed.some((id, k) => id !== ids[k])) throw new Error('STRUCT: la lista final de hojas de la nube no es la esperada');
-    _recMark('struct:' + stats.nuevas + 'n/' + stats.subidas + 's/' + stats.movidas + 'm/' + stats.borradas + 'b');
-    return { route: 'structural', panelIds: ids, stats };
+    _recMark((full ? 'full:' : 'struct:') + stats.nuevas + 'n/' + stats.subidas + 's/' + stats.movidas + 'm/' + stats.borradas + 'b');
+    return { route: full ? 'full' : 'structural', panelIds: ids, stats };
   }
 
   // prefetched (opcional, v41.46): promesa con el resultado ya pedido de la lista de hojas existentes en
@@ -1977,7 +2005,7 @@ const SupabaseClient = (() => {
     // Aun así, antes de fiarnos, comprobamos que el número de panels ya
     // existentes en Supabase coincide EXACTAMENTE con panels.length — si no
     // coincide (obra nunca subida, o cualquier inconsistencia), caemos a la
-    // ruta completa de siempre en vez de arriesgar índices que no signifiquen
+    // ruta completa en vez de arriesgar índices que no signifiquen
     // lo mismo que la última vez.
     //
     // Se calcula ANTES de la portada (justo abajo) porque la portada necesita
@@ -1998,7 +2026,7 @@ const SupabaseClient = (() => {
       if (plan && !plan.guard) {
         // v43.21: con cambios de estructura las posiciones ya no valen como identidad: solo se sigue si la nube es exactamente el manifiesto.
         _sp = _structPlanCheck(plan, _existingPanels, panels.length);
-        _incrementalOk = !!_sp; // si no cuadra → ruta completa de siempre
+        _incrementalOk = !!_sp; // si no cuadra → ruta completa
       } else if (_existingPanels.length !== panels.length) {
         _incrementalOk = false; // no coincide el recuento — mejor subir todo
       } else if (plan && plan.guard && !_structManifestEq(plan.manifest, _existingPanels)) {
@@ -2086,67 +2114,20 @@ const SupabaseClient = (() => {
       return { route: 'incremental', panelIds: _incIds };
     }
 
-    // ── RUTA COMPLETA (comportamiento de siempre): borra todo y resube todo ──
-    // Antes de borrar los panels, recoger las URLs de bucket para limpiar
-    // archivos huérfanos. Paralelizado: antes se hacía un GET por panel
-    // antiguo y un DELETE por gif/anim, todo secuencial.
-    let _oldPanelIds = null; // v42.44: ids de las hojas que había en la nube (para borrarlas de una en una, ver más abajo)
-    try {
-      const _oldPanels = await _get(`panels?work_id=eq.${comic.supabaseId}&select=id`);
-      if (_oldPanels && _oldPanels.length) {
-        _oldPanelIds = _oldPanels.map(_op => _op && _op.id).filter(Boolean);
-        const _oldLayersByPanel = await Promise.all(
-          _oldPanels.map(_op => _get(`panel_layers?panel_id=eq.${_op.id}&select=gif_url,anim_url`).catch(() => []))
-        );
-        const _cleanupJobs = [];
-        // v42.83: un GIF que el contenido actual de la obra sigue citando no se borra para volver a subirlo (se sobrescribe al
-        // subir su capa), y uno que usa otra obra tampoco (ver _gifInUse). Las hojas antiguas de esta obra no cuentan: se rehacen.
-        const _wantedGif = _gifUrlsOf(edPages), _gifSeen = new Set();
-        for (const _oldLayers of _oldLayersByPanel) {
-          for (const _ol of (_oldLayers || [])) {
-            if (_ol.gif_url && !_gifSeen.has(_ol.gif_url)) {
-              _gifSeen.add(_ol.gif_url);
-              _cleanupJobs.push(_gifDeleteIfUnused(_ol.gif_url, _wantedGif, _oldPanelIds).catch(()=>{}));
-            }
-            if (_ol.anim_url) _cleanupJobs.push(_animDelete(_ol.anim_url).catch(()=>{}));
-          }
-        }
-        await Promise.all(_cleanupJobs);
-      }
-    } catch(_e) { /* no bloquear el guardado si falla la limpieza */ }
-    // v42.44: el borrado en cascada de TODA la obra en una sola sentencia (megas de TOAST de todas sus hojas: con la tinta HD, la
-    // obra de 37 MB entera) se acerca a los 8 s que la base da a cada una; hoja a hoja (cada cascada son unos pocos MB) y con
-    // reintentos. Al final queda el borrado por obra de siempre, que ya solo encuentra lo que no estuviera en la lista (normalmente nada).
-    if (_oldPanelIds && _oldPanelIds.length > 1) {
-      await _sbPoolMap(_oldPanelIds, 2, id => _lyRetryIdem(() => _delete('panels', `id=eq.${id}`)));
-    }
-    await _lyRetryIdem(() => _delete('panels', `work_id=eq.${comic.supabaseId}`));
-
-    // Subir cada página en paralelo, con concurrencia acotada a 3.
-    // Las páginas son independientes entre sí: panel_order se guarda como
-    // valor explícito en la fila (la reconstrucción en otro dispositivo
-    // ordena por esa columna, no por el orden de inserción — ver
-    // downloadDraftAsEditorData, order=panel_order.asc), cada panelId es un
-    // UUID nuevo sin relación con los demás, y las claves de bucket
-    // (gifKey, _bucketKey con sufijo aleatorio) son únicas por capa. limit=3:
-    // mismo criterio que en la descarga — suficiente para no ir página a
-    // página en serie, pero sin lanzar todas las imágenes/GIFs/APNG de una
-    // obra pesada a la vez (riesgo de pico de memoria en Android).
-    // v40.78 — mismo progreso que la ruta incremental, ver el comentario
-    // junto a _donePages más arriba.
-    const _totalPagesFull = panels.length;
-    const _fullIds = new Array(panels.length).fill(null); // v43.21: la fila nueva de cada hoja (el editor las anota)
-    let _donePagesFull = 0;
-    const _navItemsFull = []; // v42.27: resumen de navegación de todas las hojas (ver _syncNav)
-    await _sbPoolMap(panels, 3, async (p, i) => {
-      const _pid = await _uploadOnePanel(comic, edPages, p, i, null);
-      if (_pid) { _fullIds[i] = _pid; _navItemsFull.push({ id: _pid, nav: _navOfEdLayers(edPages[i] && edPages[i].layers) }); }
-      _donePagesFull++;
-      if (typeof onProgress === 'function') { try { onProgress(_donePagesFull, _totalPagesFull); } catch(_) {} }
-    });
-    await _syncNav(_navItemsFull);
+    // ── RUTA COMPLETA (v43.22): «subir primero, borrar al final» ──
+    // Hasta la v43.21 esta ruta borraba TODAS las hojas de la obra en la nube (hoja a hoja y, al final, por obra) y DESPUÉS subía todas las del
+    // editor: una conexión cortada, un cierre de la app o un fallo a mitad dejaban la nube con la obra incompleta (o vacía) hasta el siguiente
+    // guardado. Petición de Alberto (28-dic-2026): «mejor que suba primero y borre al final». Ahora es la misma mecánica que la subida por
+    // identificadores (_uploadStructural) con un plan en el que TODAS las hojas del editor son nuevas y TODAS las filas que hay en la nube son
+    // las que se quitan (_structFullPlan): 1) se suben las hojas nuevas con un orden provisional por encima de todo lo que existe; 2) se lee
+    // la lista de la nube, y UNA sola orden pone a las nuevas su orden definitivo y aparta las viejas; 3) las viejas se borran lo último (y los
+    // archivos GIF/APNG que solo ellas usaban); 4) se comprueba que la nube tiene exactamente las hojas del editor. Un fallo en cualquier punto
+    // deja en la nube la obra anterior más lo ya subido, nunca menos, y el siguiente guardado lo arregla (vuelve a hacer esta misma ruta y quita
+    // todo lo que no sea suyo). En la primera subida (nada que quitar) los órdenes provisionales ya son los definitivos.
+    const _oldRowsFull = (await _lyRetryIdem(() => _get(`panels?work_id=eq.${comic.supabaseId}&select=id,panel_order`))) || [];
+    const _fullRes = await _uploadStructural(comic, edPages, panels, _structFullPlan(_oldRowsFull, panels.length), [], onProgress);
     if (_coverP) await _coverP;
-    return { route: 'full', panelIds: _fullIds.every(Boolean) ? _fullIds : null };
+    return _fullRes;
   }
 
   // ── BORRADOR EN NUBE ──────────────────────────────────────
