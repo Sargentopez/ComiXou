@@ -6598,6 +6598,14 @@ const _ED_TICK_EXCLUDE_SELECTOR = [
   '#edProjectModal', '#_edExitCloudMetaDlg',
   'dialog.cx-link-dlg', // v42.81: aviso de un enlace en la vista previa (js/read-rules.js)
   '#_cxQuotaOv',        // v42.85: ventana «cuota de almacenamiento online superada» (js/quota.js): solo informa; pulsar sus botones no modifica ninguna hoja
+  // v43.21 · Botones del panel de «Hojas» que cambian la LISTA de hojas, no el contenido de ninguna: ◀ ▶ (mover), ⧉ (duplicar), ⟲ (girar),
+  // ✕ (eliminar) y «Añadir hoja». Contarlos marcaba como modificada la hoja en la que estabas (la «en vigor»), aunque estas acciones no tocan
+  // sus capas, y con ello se subía a la nube una hoja intacta (y, antes de la subida por identificadores, TODAS por el cambio de estructura).
+  // Cada acción ya marca por su propio camino explícito lo que sí cambia: añadir/duplicar → la hoja NUEVA nace con su contador y la lista queda
+  // marcada como cambio de estructura (_edMarkPagesStructureDirty); mover/borrar → solo estructura (el orden/la lista; el contenido de ninguna
+  // hoja cambia); borrar una hoja que guardaba el texto fuente de un flujo → marca la hoja que lo recibe (_tdMigrateFlowSourceHTMLIfNeeded);
+  // girar → _pgRotatePage marca la hoja girada. La ventana «¿Eliminar esta hoja?» (#edConfirmModal) va con noTick (ver _edDeleteOrClearPage).
+  '#edPagesAdd', '#edPagesOverlay .ed-page-arrows', '#edPagesOverlay .ed-page-actions',
   '#edIsoBtn',          // v43.09: «Ocultar marco y contenido del lienzo» (_edIsolated): solo cambia la vista de la sesión de dibujo; pulsarlo no modifica ninguna hoja (contarlo daría un «¿Guardar cambios?» falso al salir)
 ].join(', ');
 // Listener global de "cualquier tap/click", con las excepciones de arriba.
@@ -12010,7 +12018,7 @@ function _edDeleteOrClearPage(idx, onDone) {
     }
     edPushHistory();
     if (typeof onDone === 'function') onDone();
-  });
+  }, undefined, undefined, true);   // v43.21: noTick — «Aceptar» no modifica la hoja en vigor (ver #edConfirmModal[data-no-tick] en _ED_TICK_EXCLUDE_SELECTOR)
 }
 
 // Vacía el contenido de una hoja dejándola en blanco, SIN eliminarla — para
@@ -13837,6 +13845,7 @@ function edDuplicateSelected(){
   // que la de cualquier otro tipo, descuadrando su posición relativa en grupos).
   delete copy._fusionId;
   delete copy.groupId;
+  delete copy._mpLink;   // v43.20: la copia es independiente de los objetos con los que el original compartió una multiselección
 
   // Helper: clonar una capa del grupo con nuevo uid
   function _cloneGroupLayer(orig, LayerClass, prefix, newUid) {
@@ -16454,15 +16463,25 @@ function _edMpBlinkStop() {
   if (_edMpBlinkRaf) { cancelAnimationFrame(_edMpBlinkRaf); _edMpBlinkRaf = null; }
 }
 
+// v43.20 — Conjunto de EDICIÓN de una capa FUERA de una multiselección activa: su grupo de verdad (groupId) y nada más; [] si va suelta.
+// Petición de Alberto (2026-12-28): «una vez aplicada la trayectoria los objetos de una multiselección vuelven a ser independientes unos de
+// otros al dejar de estar en la multiselección, igualmente los duplicados». El vínculo _mpLink que se escribe al aplicar una trayectoria a
+// una multiselección sirve SOLO para reproducir (AnimClock.mpMemberIdxs: el visor, el lector y el control de animaciones mueven a la vez lo
+// vinculado, con todos los temporizadores). Para editar o quitar la trayectoria, el conjunto es la multiselección mientras sigue activa
+// (_edMpComputeSet) o, si no, el propio objeto y su grupo: nunca los que solo compartieron una multiselección en el pasado.
+function _edMpGroupIdxs(la) {
+  return (la && la.groupId) ? _edGroupMemberIdxs(la.groupId) : [];
+}
+
 // Centro del objeto (o promedio del grupo) — misma lógica usada en varios
 // sitios de la trayectoria; centralizada aquí para no repetirla.
 function _edMpLiveCenter(la) {
   if (!la) return { x: 0.5, y: 0.5 };
-  // v43.19 — el centro es el del CONJUNTO (grupo y/o multiselección vinculada): mientras se edita, el conjunto fijado al abrir
-  // (_edMotionPathSet); fuera de la edición, el de la capa (AnimClock.mpMemberIdxs: groupId + _mpLink).
+  // v43.19 — el centro es el del CONJUNTO (grupo y/o multiselección): mientras se edita, el conjunto fijado al abrir
+  // (_edMotionPathSet); si no, el de edición de la capa (v43.20: su grupo, sin el vínculo _mpLink de una multiselección anterior).
   const _gm = (_edMotionPathMode && _edMotionPathSet.length > 1 && _edMotionPathSet.includes(la))
     ? _edMotionPathSet.filter(m => edLayers.includes(m))
-    : AnimClock.mpMemberIdxs(edLayers, la).map(i => edLayers[i]).filter(Boolean);
+    : _edMpGroupIdxs(la).map(i => edLayers[i]).filter(Boolean);
   if (_gm.length < 2) return { x: la.x, y: la.y };
   return {
     x: _gm.reduce((a,m)=>a+(m.x||0.5),0) / _gm.length,
@@ -16470,8 +16489,8 @@ function _edMpLiveCenter(la) {
   };
 }
 // v43.19 — Conjunto de capas al que afecta la trayectoria que se abre desde la capa idx. Con una multiselección activa que
-// incluye a idx, TODA la multiselección (con sus grupos enteros: un grupo se mueve siempre entero); si no, el conjunto de la
-// propia capa (su grupo y/o su vínculo _mpLink de una multiselección anterior). Ver AnimClock.mpMemberIdxs.
+// incluye a idx, TODA la multiselección (con sus grupos enteros: un grupo se mueve siempre entero); si no, la propia capa y su
+// grupo (v43.20: ya NO su vínculo _mpLink de una multiselección anterior — ver _edMpGroupIdxs).
 function _edMpComputeSet(idx) {
   const la = edLayers[idx]; if (!la) return [];
   const multi = edActiveTool === 'multiselect' && Array.isArray(edMultiSel) && edMultiSel.length >= 2 && edMultiSel.includes(idx);
@@ -16482,7 +16501,7 @@ function _edMpComputeSet(idx) {
     if (gids.size) edLayers.forEach((m, i) => { if (m && m.groupId && gids.has(m.groupId)) set.add(i); });
     idxs = Array.from(set).sort((a, b) => a - b);
   } else {
-    idxs = AnimClock.mpMemberIdxs(edLayers, la);
+    idxs = _edMpGroupIdxs(la);
     if (!idxs.length) idxs = [idx];
   }
   return idxs.map(i => edLayers[i]);
@@ -16490,7 +16509,7 @@ function _edMpComputeSet(idx) {
 // Índices (en edLayers, ascendentes) de lo que mueve la trayectoria en edición, o null si va suelta. Al previsualizar y al guardar.
 function _edMpSetIdxs(la) {
   const set = (_edMotionPathMode && _edMotionPathSet.length > 1 && _edMotionPathSet.includes(la)) ? _edMotionPathSet : null;
-  const idxs = set ? set.map(m => edLayers.indexOf(m)).filter(i => i >= 0).sort((a, b) => a - b) : AnimClock.mpMemberIdxs(edLayers, la);
+  const idxs = set ? set.map(m => edLayers.indexOf(m)).filter(i => i >= 0).sort((a, b) => a - b) : _edMpGroupIdxs(la);   // v43.20: sin el vínculo _mpLink
   return idxs.length > 1 ? idxs : null;
 }
 // v43.19 — La animación que gobierna el tiempo del conjunto de la capa (la primera por índice; la propia capa si es una animación suelta),
@@ -16498,14 +16517,27 @@ function _edMpSetIdxs(la) {
 function _edMpLeader(la) {
   if (!la) return null;
   if (_edMotionPathMode && _edMotionPathSet.length > 1 && _edMotionPathSet.includes(la)) return _edMotionPathSet.find(m => m && _edMpIsAnim(m)) || null;
-  return AnimClock.mpLeader(edLayers, la, _edMpIsAnim);
+  // v43.20: fuera de la multiselección, el conjunto de edición es el grupo (mismo contrato que AnimClock.mpLeader, sin el vínculo _mpLink)
+  const idxs = _edMpGroupIdxs(la);
+  if (!idxs.length) return _edMpIsAnim(la) ? la : null;
+  for (let k = 0; k < idxs.length; k++) { const m = edLayers[idxs[k]]; if (m && _edMpIsAnim(m)) return m; }
+  return null;
 }
-// v43.19 — Borra la trayectoria del resto de su CONJUNTO (grupo y/o multiselección vinculada) menos de la propia capa, que borra cada
-// manejador con su lista de siempre. Hay que llamarla ANTES de borrar el groupId/_mpLink de la propia capa (de ahí sale el conjunto).
+// v43.20 — Las demás capas que se editan junto con la: la multiselección mientras sigue ACTIVA y la incluye (con sus grupos enteros) o,
+// si no, su grupo de verdad. Nunca las que solo compartieron con ella una multiselección ya aplicada (vínculo _mpLink).
+function _edMpEditOthers(la) {
+  if (!la) return [];
+  const li = edLayers.indexOf(la);
+  const multi = li >= 0 && edActiveTool === 'multiselect' && Array.isArray(edMultiSel) && edMultiSel.length >= 2 && edMultiSel.includes(li);
+  const set = multi ? _edMpComputeSet(li) : _edMpGroupIdxs(la).map(i => edLayers[i]);
+  return set.filter(m => m && m !== la);
+}
+// v43.19 — Borra la trayectoria del resto de su CONJUNTO menos de la propia capa, que borra cada manejador con su lista de siempre.
+// v43.20 — El conjunto es la multiselección mientras sigue ACTIVA (con sus grupos enteros) o, si no, el grupo de verdad de la capa. Los
+// objetos que solo compartieron una multiselección ya aplicada (vínculo _mpLink) o son duplicados de uno de ellos son independientes:
+// quitarle la trayectoria a uno no se la quita a los demás. Hay que llamarla ANTES de borrar el groupId de la propia capa.
 function _edMpClearSetOthers(la) {
-  if (!la) return;
-  AnimClock.mpMemberIdxs(edLayers, la).forEach(i => {
-    const m = edLayers[i]; if (!m || m === la) return;
+  _edMpEditOthers(la).forEach(m => {
     delete m._motionPath; delete m._motionPathClosed; delete m._motionSpeed; delete m._motionCycles; delete m._motionPathEnd;
     delete m._motionPathAccel; delete m._motionPathDelay; delete m._motionAnimOnce; delete m._motionAnimOrder; delete m._mpLink;
     delete m._motionPathOrient; delete m._pathCurRotDeg; delete m._pathCurX; delete m._pathCurY; delete m._pathStartTime; delete m._pathStopped;
@@ -16649,13 +16681,13 @@ function _edMpTimerAvailable(la) {
   return !!la;
 }
 // v42.21 — ¿Se ofrece «Animación» (continuamente / una sola vez / antes / después de trayectoria) en el modal? Sí cuando el objeto de la
-// trayectoria es una animación o forma parte de un conjunto (grupo o multiselección vinculada) que contiene alguna (la animación del
-// conjunto lleva también la trayectoria). El conjunto es el de la edición en curso (_edMotionPathSet) o, si no se está editando, el de la capa.
+// trayectoria es una animación o forma parte de un conjunto (grupo o multiselección) que contiene alguna (la animación del
+// conjunto lleva también la trayectoria). El conjunto es el de la edición en curso (_edMotionPathSet) o, si no se está editando, el grupo de la capa.
 function _edMpAnimAvailable(la) {
   if (!la) return false;
   if (_edMpIsAnim(la)) return true;
   const _set = (_edMotionPathMode && _edMotionPathSet.length > 1 && _edMotionPathSet.includes(la))
-    ? _edMotionPathSet : AnimClock.mpMemberIdxs(edLayers, la).map(i => edLayers[i]);
+    ? _edMotionPathSet : _edMpGroupIdxs(la).map(i => edLayers[i]);   // v43.20: fuera de la multiselección, solo su grupo
   return _set.some(m => m && _edMpIsAnim(m));
 }
 // Valor pendiente de «Animación → Ejecutar una sola vez» (_motionAnimOnce) mientras el modal está abierto; solo se
@@ -16714,9 +16746,12 @@ function _edEndMotionPath(save) {
       // («como si fuera un grupo»: todos comparten trayectoria, ciclos, temporizador y comportamiento, y se mueven a la vez).
       // Las capas de una multiselección que no forman un grupo se vinculan con un identificador _mpLink común (ver
       // AnimClock.mpMemberIdxs): sin agrupar de verdad, así que la selección, el movimiento y el borrado siguen igual que antes.
+      // v43.20: sin multiselección, el conjunto es el grupo de verdad de la capa (no el vínculo _mpLink de una multiselección anterior):
+      // un objeto que se edita solo es independiente de los que compartieron con él una multiselección.
       const _setL = (_edMotionPathSet.length > 1 && _edMotionPathSet.includes(la))
         ? _edMotionPathSet.filter(m => edLayers.includes(m))
-        : AnimClock.mpMemberIdxs(edLayers, la).map(i => edLayers[i]).filter(Boolean);
+        : _edMpGroupIdxs(la).map(i => edLayers[i]).filter(Boolean);
+      if (_setL.length <= 1) delete la._mpLink;   // v43.20: suelto → se desvincula (los demás siguen vinculados entre sí)
       if (_setL.length > 1) {
         // Un grupo y nada más (todos con el mismo groupId y sin más capas en él) no necesita vínculo. En otro caso se reutiliza el
         // identificador si el conjunto es EXACTAMENTE el de un vínculo ya existente; si no, uno nuevo (así lo que ya no se
@@ -31815,7 +31850,8 @@ function edRenderOptionsPanel(mode){
     $('pp-del-path')?.addEventListener('click',()=>{
       const _pla=edLayers[edSelectedIdx]; if(!_pla) return;
       _edMpClearSetOthers(_pla);
-      edPushHistory(); delete _pla._motionPath; delete _pla._motionPathClosed; delete _pla._motionSpeed; delete _pla._motionCycles; delete _pla._motionPathEnd; delete _pla._motionPathAccel; delete _pla._motionPathDelay; delete _pla._motionAnimOnce; delete _pla._motionAnimOrder; delete _pla._mpLink; delete _pla._motionPathOrient; delete _pla._pathCurRotDeg; delete _pla._pathCurX; delete _pla._pathCurY; delete _pla._pathStartTime; delete _pla._pathStopped;
+      delete _pla._motionPath; delete _pla._motionPathClosed; delete _pla._motionSpeed; delete _pla._motionCycles; delete _pla._motionPathEnd; delete _pla._motionPathAccel; delete _pla._motionPathDelay; delete _pla._motionAnimOnce; delete _pla._motionAnimOrder; delete _pla._mpLink; delete _pla._motionPathOrient; delete _pla._pathCurRotDeg; delete _pla._pathCurX; delete _pla._pathCurY; delete _pla._pathStartTime; delete _pla._pathStopped;
+      edPushHistory();   // v43.20: DESPUÉS de borrar (antes se apuntaba antes de quitar la de la propia capa: el cambio no quedaba en el historial y deshacer saltaba de más)
       edRenderOptionsPanel('text-props');
     });
     $('pp-path-speed')?.addEventListener('input',(ev)=>{
@@ -31828,9 +31864,10 @@ function edRenderOptionsPanel(mode){
         _pla._motionSpeed=+ev.target.value;
         if(_psv) _psv.textContent=ev.target.value+'px/s';
       }
-      // v43.19: el ritmo vale para todo el conjunto vinculado (multiselección con trayectoria), como en un grupo
-      AnimClock.mpMemberIdxs(edLayers, _pla).forEach(i => {
-        const _m = edLayers[i]; if (!_m || _m === _pla) return;
+      // v43.19: el ritmo vale para todo el conjunto (multiselección con trayectoria), como en un grupo.
+      // v43.20: solo mientras la multiselección sigue activa (o su grupo); fuera de ella, cada objeto lleva su propio ritmo.
+      _edMpEditOthers(_pla).forEach(_m => {
+        if (!_m._motionPath) return;
         _m._motionCycles = _pla._motionCycles; _m._motionSpeed = _pla._motionSpeed;
         if (_pla._motionCyclesDur) _m._motionCyclesDur = _pla._motionCyclesDur;
       });
@@ -32038,12 +32075,12 @@ function edRenderOptionsPanel(mode){
       });
       $('pp-grp-del-path')?.addEventListener('click', () => {
         const _idxsGrp = _edGroupMemberIdxs(gid);
-        if (_idxsGrp.length) _edMpClearSetOthers(edLayers[_idxsGrp[0]]);   // v43.19: y el resto de su multiselección vinculada
-        edPushHistory();
+        if (_idxsGrp.length) _edMpClearSetOthers(edLayers[_idxsGrp[0]]);   // v43.19/43.20: y el resto de la multiselección, si sigue activa
         _idxsGrp.forEach(i => {
           const _m = edLayers[i]; if (!_m) return;
           delete _m._motionPath; delete _m._motionPathClosed; delete _m._motionSpeed; delete _m._motionCycles; delete _m._motionPathEnd; delete _m._motionPathAccel; delete _m._motionPathDelay; delete _m._motionAnimOnce; delete _m._motionAnimOrder; delete _m._mpLink; delete _m._motionPathOrient; delete _m._pathCurRotDeg; delete _m._pathCurX; delete _m._pathCurY; delete _m._pathStartTime; delete _m._pathStopped;
         });
+        edPushHistory();   // v43.20: DESPUÉS de borrar a todo el grupo (antes quedaba a medias en el historial y rehacer devolvía la trayectoria a uno solo)
         edRenderOptionsPanel('props');
       });
       $('pp-grp-path-speed')?.addEventListener('input', (ev) => {
@@ -32508,8 +32545,9 @@ function edRenderOptionsPanel(mode){
       const _pla = edLayers[edSelectedIdx]; if (!_pla) return;
       _pla._motionSpeed = +ev.target.value;
       const _psv = $('pp-path-speed-val'); if (_psv) _psv.textContent = _pla._motionSpeed + 'px/s';
-      // v43.19: el ritmo vale para todo el conjunto vinculado (multiselección con trayectoria), como en un grupo
-      AnimClock.mpMemberIdxs(edLayers, _pla).forEach(i => { const _m = edLayers[i]; if (_m && _m !== _pla) _m._motionSpeed = _pla._motionSpeed; });
+      // v43.19: el ritmo vale para todo el conjunto (multiselección con trayectoria), como en un grupo.
+      // v43.20: solo mientras la multiselección sigue activa (o su grupo); fuera de ella, cada objeto lleva su propio ritmo.
+      _edMpEditOthers(_pla).forEach(_m => { if (_m._motionPath) _m._motionSpeed = _pla._motionSpeed; });
     });
     $('pp-path-speed')?.addEventListener('change', () => { edPushHistory(); });
 
@@ -37490,6 +37528,27 @@ async function _edCloudConflictCheck(comic) {
   window._edLastCloudSaveCheck = { ts: new Date().toISOString(), supabaseId: comic.supabaseId, choice: null, ...res };
   return res;
 }
+// v43.21 — Tras una subida a la nube CONFIRMADA: anota qué fila de la nube es cada hoja (p._cloudPanelId, viaja con el objeto de hoja al
+// moverlo, duplicarlo no lo copia) y la lista ordenada de filas (window._edCloudPanelIds, el «manifiesto»: lo que la nube tiene ahora).
+// Solo se anota si SaveDraft devolvió una lista completa, sin repetidos, y las hojas siguen siendo las mismas con las que empezó la subida.
+// Si no hay ids fiables: tras una ruta COMPLETA los antiguos ya no valen (esa ruta borró todas las filas) y se descartan; tras una ruta
+// incremental sin ids las filas no han cambiado y se conservan los anotados. Sin manifiesto, el siguiente cambio de estructura sube todo
+// (como siempre) y entonces vuelve a anotarlos: nunca se arriesga nada por no tenerlos.
+function _edCloudRecordIds(res, pagesAtStart) {
+  const same = Array.isArray(pagesAtStart) && pagesAtStart.length === edPages.length && edPages.every((p, i) => p === pagesAtStart[i]);
+  const ids = res && Array.isArray(res.panelIds) ? res.panelIds : null;
+  const ok = same && !!ids && ids.length === edPages.length && ids.every(x => typeof x === 'string' && x.length > 0) && new Set(ids).size === ids.length;
+  if (ok) {
+    edPages.forEach((p, i) => { p._cloudPanelId = ids[i]; });
+    window._edCloudPanelIds = ids.slice();
+    return true;
+  }
+  if (same && res && res.route === 'incremental') return false; // las filas no han cambiado: lo anotado sigue valiendo
+  edPages.forEach(p => { if (p) delete p._cloudPanelId; });
+  window._edCloudPanelIds = null;
+  return false;
+}
+
 async function _edCloudSaveInner() {
   // Mostrar el contador INMEDIATAMENTE al tocar el botón — antes de cualquier
   // trabajo previo. En obras pesadas, _edCalcProjectBytes(true) fuerza un
@@ -37774,17 +37833,43 @@ async function _edCloudSaveInner() {
   // coincide con lo que se va a subir (nunca fiarse de índices posicionales
   // en ese caso).
   let _dirtyPageIndices = null;
-  if (!_forceFullUpload && !window._edPagesStructureDirtyCloud &&
+  let _structPlan = null; // v43.21: subida por identificadores (ver SupabaseClient.saveDraft / _uploadStructural)
+  // v43.21 — red de seguridad: si la lista de hojas YA NO coincide con la que dejó el último guardado confirmado (otra hoja en esa posición, o
+  // otro número de hojas) pero nadie lo marcó como cambio de estructura, se trata como tal. Hoy todos los caminos que añaden, borran, mueven
+  // o duplican hojas lo marcan; esto solo evita que un camino futuro olvide marcarlo y se suban hojas por posición a filas ajenas.
+  const _idsDrift = Array.isArray(window._edCloudPanelIds) && window._edCloudPanelIds.length > 0 &&
+    (window._edCloudPanelIds.length !== edPages.length ||
+     edPages.some((p, i) => p && typeof p._cloudPanelId === 'string' && p._cloudPanelId && p._cloudPanelId !== window._edCloudPanelIds[i]));
+  const _structNow = !!window._edPagesStructureDirtyCloud || _idsDrift;
+  if (!_forceFullUpload && !_structNow &&
       comic.editorData && comic.editorData.pages &&
       comic.editorData.pages.length === edPages.length) {
     _dirtyPageIndices = [];
     edPages.forEach((p, i) => { if (_edPageDirtyCloud(p)) _dirtyPageIndices.push(i); });
+    // v43.21 — sin cambios de estructura se sube por POSICIÓN (la hoja i va a la fila de orden i). Si se conoce la lista de filas que dejó el último
+    // guardado confirmado, solo se fía de las posiciones si la nube sigue siendo exactamente esa lista; si no (otro dispositivo, edición a mano),
+    // saveDraft hace la ruta completa en vez de mezclar hojas.
+    if (_wasUploadedBefore && Array.isArray(window._edCloudPanelIds) && window._edCloudPanelIds.length === edPages.length) {
+      _structPlan = { guard: true, manifest: window._edCloudPanelIds.slice() };
+    }
+  } else if (!_forceFullUpload && _wasUploadedBefore && _structNow &&
+             Array.isArray(window._edCloudPanelIds) && window._edCloudPanelIds.length &&
+             comic.editorData && comic.editorData.pages && comic.editorData.pages.length === edPages.length) {
+    // v43.21 — hubo cambios de ESTRUCTURA (añadir, borrar, duplicar o mover hojas) pero se sabe qué fila de la nube es cada hoja
+    // (p._cloudPanelId) y cuál es la lista de filas que dejó el último guardado confirmado (window._edCloudPanelIds). En vez de borrar y
+    // resubir TODA la obra, saveDraft sube solo el contenido de las hojas nuevas y de las sucias, reordena las demás en una operación y
+    // borra al final las eliminadas — y solo si la nube es exactamente el manifiesto; si no, hace la ruta completa de siempre.
+    // Aquí, dirtyPageIndices = las hojas cuyo CONTENIDO hay que enviar (sin id = hoja nueva, siempre).
+    _structPlan = { ids: edPages.map(p => (p && typeof p._cloudPanelId === 'string' && p._cloudPanelId) ? p._cloudPanelId : null), manifest: window._edCloudPanelIds.slice() };
+    _dirtyPageIndices = [];
+    edPages.forEach((p, i) => { if (!_structPlan.ids[i] || _edPageDirtyCloud(p)) _dirtyPageIndices.push(i); });
   }
   // Instantánea del contador de CADA página en el momento de decidir qué
   // subir — si el usuario toca algo durante la subida (que puede tardar
   // segundos), ese cambio no debe confundirse con lo que realmente se acaba
   // de subir en esta pasada; quedará pendiente para el siguiente guardado.
   const _cloudCounterSnapshots = edPages.map(p => p._dirtyCountCloud || 0);
+  const _pagesAtStart = edPages.slice(); // v43.21: las hojas (objetos) con las que empieza la subida: los id de la nube solo se anotan si siguen siendo las mismas
 
   _edCloudSaving = true;
   _edCloudSavingStart = Date.now();
@@ -37797,6 +37882,7 @@ async function _edCloudSaveInner() {
       pages: edPages.length,
       dirtyPages: _dirtyPageIndices === null ? 'todas (ruta completa)' : _dirtyPageIndices.map(n => n + 1).join(','), // número de hoja como lo ve el usuario (1 = primera)
       forceFull: _forceFullUpload, firstUpload: !_wasUploadedBefore,
+      byIds: !!(_structPlan && !_structPlan.guard), guard: !!(_structPlan && _structPlan.guard), manifest: Array.isArray(window._edCloudPanelIds) ? window._edCloudPanelIds.length : null, // v43.21
       net: _nc ? { type: _nc.effectiveType || null, downlinkMbps: _nc.downlink ?? null, rttMs: _nc.rtt ?? null, saveData: !!_nc.saveData } : null,
     };
   } catch(_) {}
@@ -37823,8 +37909,9 @@ async function _edCloudSaveInner() {
       if (!_ovT) return;
       if (_slow) { if (_upBase === null) _upBase = _ovT.textContent; _ovT.textContent = I18n.t('ed_uploadSlowRetry'); }
       else if (_upBase !== null) { _ovT.textContent = _upBase; _upBase = null; }
-    });
+    }, _structPlan);
     _tmEnd('saveDraft', _tDraft);
+    try { if (_TM.info) { _TM.info.route = (_saveRes && _saveRes.route) || null; _TM.info.struct = (_saveRes && _saveRes.stats) || null; } } catch (_) {} // v43.21: qué ruta se usó (🩺)
     const _tPost = performance.now();
     try { if (_saveRes && _saveRes.updatedAt) WorkStore.setCloudRev(comic.id, _saveRes.updatedAt); } catch(_) {}
     edToast(I18n.t('ed_savedToCloud'));
@@ -37843,7 +37930,11 @@ async function _edCloudSaveInner() {
         if (p) { p._dirtyCloud = false; p._dirtyCountCloud = (p._dirtyCountCloud || 0) - _cloudCounterSnapshots[i]; }
       });
     }
-    window._edPagesStructureDirtyCloud = false;
+    // v43.21: la nube acaba de quedar con la estructura de las hojas; se anota qué fila es cada una (solo si son las mismas hojas con las que
+    // empezó la subida y la nube devolvió una lista completa y comprobada). Si el nº o los objetos de hoja cambiaron durante la subida, la marca
+    // de estructura se conserva puesta (el siguiente guardado, sin ids fiables, hará la ruta completa).
+    _edCloudRecordIds(_saveRes, _pagesAtStart);
+    window._edPagesStructureDirtyCloud = !(_pagesAtStart.length === edPages.length && edPages.every((p, i) => p === _pagesAtStart[i]));
     // Mismo criterio que en edSaveProject: comic (con el edProjectMeta ya
     // aplicado) se sube siempre entero a "works" en saveDraft — ver ahí el
     // porqué no depende de _dirtyPageIndices.
@@ -37888,6 +37979,9 @@ async function _edCloudSaveInner() {
             d: edPages.map(p => (p._dirtyCloud === false && typeof p._dirtyCountCloud === 'number') ? 0 : 1),
             c: edPages.map(p => (typeof p._dirtyCountCloud === 'number' ? p._dirtyCountCloud : 0)),
             s: window._edPagesStructureDirtyCloud ? 1 : 0,
+            // v43.21: fila de la nube de cada hoja (= el manifiesto en este instante); null = no se sabe (la próxima subida con cambios de estructura será completa)
+            ids: (Array.isArray(window._edCloudPanelIds) && window._edCloudPanelIds.length === _csN && edPages.every((p, i) => p._cloudPanelId === window._edCloudPanelIds[i]))
+                   ? window._edCloudPanelIds.slice() : null,
           }
         : null;
       // cloudSavedAt marca el momento exacto de la última subida exitosa a la nube.
@@ -38369,6 +38463,7 @@ async function _edSaveProjectInner(_keepOverlay){
       // caché) por qué hace falta guardar esto en disco y no solo en memoria.
       p._cachedSerLocal._dirtyCloud = p._dirtyCloud;
       p._cachedSerLocal._dirtyCountCloud = p._dirtyCountCloud;
+      p._cachedSerLocal._cloudPanelId = p._cloudPanelId; // v43.21: fila de la nube de esta hoja (ver _edCloudRecordIds)
       panels.push(p._cachedPanelLocal);
       _edPages.push(p._cachedSerLocal);
       continue;
@@ -38556,6 +38651,9 @@ async function _edSaveProjectInner(_keepOverlay){
     // incremental de verdad si la página ya estaba sincronizada con la nube.
     _pageSer._dirtyCloud = p._dirtyCloud;
     _pageSer._dirtyCountCloud = p._dirtyCountCloud;
+    // v43.21: fila de la nube de esta hoja (viaja con la hoja si se mueve; ver _edCloudRecordIds). Se guarda junto a sus flags porque
+    // significan lo mismo: «esta hoja es (o no) la de esa fila, y está (o no) al día con ella».
+    if (typeof p._cloudPanelId === 'string' && p._cloudPanelId) _pageSer._cloudPanelId = p._cloudPanelId;
     _edPages.push(_pageSer);
     _freshlySerialized.push({ page: p, panel: _panelSer, ser: _pageSer, counterSnapshot: _counterSnapshot });
   }
@@ -38632,6 +38730,8 @@ async function _edSaveProjectInner(_keepOverlay){
     // v40.77: persistir también el flag ESTRUCTURAL de nube (añadir/borrar/
     // reordenar hojas) — ver el porqué junto a _pageSer._dirtyCloud, arriba.
     _structureDirtyCloud: !!window._edPagesStructureDirtyCloud,
+    // v43.21: lista ordenada de filas que dejó el último guardado en la nube confirmado (manifiesto); null = no se sabe
+    _cloudPanelIds: Array.isArray(window._edCloudPanelIds) ? window._edCloudPanelIds.slice() : null,
   };
   await WorkStore.save({
     ...existing,
@@ -42021,6 +42121,7 @@ async function edLoadProject(id){
   const _justSyncedCloud = sessionStorage.getItem('cx_just_synced_cloud') === '1';
   sessionStorage.removeItem('cx_just_synced_cloud'); // consumir — solo vale para esta carga
   window._edPagesStructureDirtyLocal = false;
+  window._edCloudPanelIds = null; // v43.21: se restaura más abajo (si la obra trae identificadores de hoja fiables)
   // v40.77: si un guardado local anterior (de ESTA u OTRA sesión) ya dejó
   // constancia en disco de que la estructura estaba sincronizada con la nube
   // (comic.editorData._structureDirtyCloud === false), confiar en ese dato en
@@ -42259,8 +42360,22 @@ async function edLoadProject(id){
         _newPage._dirtyCountLocal = 1;
         _newPage._dirtyCountCloud = 1;
       }
+      // v43.21: fila de la nube de esta hoja. De dónde sale lo mismo que su estado de sincronización: lo recién descargado (pd), la nota ligera
+      // posterior a la última subida (_cs.ids) o el archivo pesado (pd). Un autoguardado recuperado NO lleva ids (son otras hojas): ver más abajo.
+      if (!_edLoadedFromAutosave) {
+        const _cid = (!_justSyncedCloud && _cs) ? (Array.isArray(_cs.ids) ? _cs.ids[_pi2] : null) : pd._cloudPanelId;
+        if (typeof _cid === 'string' && _cid) _newPage._cloudPanelId = _cid;
+      }
       return _newPage;
     });
+    // v43.21: manifiesto (lista ordenada de filas que dejó el último guardado confirmado). Solo vale si es completo y sin repetidos, y se
+    // acompaña de que cada hoja lleve su id en ese mismo orden; si no, se descarta TODO (sin ids, el siguiente cambio de estructura sube la obra
+    // entera y vuelve a anotarlos). La nube se vuelve a comprobar contra él en cada subida, así que uno desfasado nunca puede causar daño.
+    if (!_edLoadedFromAutosave) {
+      const _man = (!_justSyncedCloud && _cs) ? (Array.isArray(_cs.ids) ? _cs.ids : null)
+                                              : (Array.isArray(comic.editorData._cloudPanelIds) ? comic.editorData._cloudPanelIds : null);
+      if (_man && _man.length && _man.every(x => typeof x === 'string' && x) && new Set(_man).size === _man.length) window._edCloudPanelIds = _man.slice();
+    }
   }else{
     // BUG CORREGIDO (expuesto al arreglar el punto 3 de más abajo —
     // _edHasUnsavedLocalChanges): esta hoja en blanco de una obra RECIÉN
@@ -59938,6 +60053,10 @@ async function _edRunDiag() {
       const _i = _ct.info || {};
       L('  hojas de la obra: ' + (_i.pages ?? '?') + ' | hojas subidas: ' + (_i.dirtyPages === '' ? '(ninguna)' : (_i.dirtyPages ?? '?')) +
         ' | subida completa forzada: ' + (_i.forceFull ? 'sí' : 'no') + ' | primera subida: ' + (_i.firstUpload ? 'sí' : 'no'));
+      // v43.21 — por qué ruta se subió la obra y qué se hizo con las hojas (completa / incremental / por identificadores)
+      L('  ruta de subida: ' + ({ full: 'COMPLETA (todas las hojas)', incremental: 'INCREMENTAL (solo las hojas sucias)', structural: 'POR IDENTIFICADORES (insertar, borrar o reordenar sin resubir lo que no cambia)' }[_i.route] || (_i.route ? String(_i.route) : '(el guardado no llegó a terminar)')) +
+        (_i.struct ? ' | hojas nuevas ' + _i.struct.nuevas + ' · resubidas ' + _i.struct.subidas + ' · órdenes reescritos ' + _i.struct.movidas + ' · borradas ' + _i.struct.borradas : '') +
+        ' | pedida por identificadores: ' + (_i.byIds ? 'sí' : 'no') + ' | comprobación de posición: ' + (_i.guard ? 'sí' : 'no') + ' | hojas con identificador anotado: ' + (_i.manifest == null ? 'ninguna' : _i.manifest));
       if (_i.net) L('  red según el navegador: ' + (_i.net.type || '?') + ' | bajada est. ' + (_i.net.downlinkMbps ?? '?') + ' Mbps | latencia est. ' + (_i.net.rttMs ?? '?') + ' ms' + (_i.net.saveData ? ' | ahorro de datos ACTIVADO' : ''));
       else L('  red según el navegador: (no disponible en este navegador)');
       // v41.48 — biblioteca: por qué se omitió o se sincronizó, y dónde se fue el tiempo (ver edCloudSave / SupabaseClient.bibSync)

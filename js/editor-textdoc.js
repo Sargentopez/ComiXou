@@ -430,7 +430,14 @@ function _tdMigrateFlowSourceHTMLIfNeeded(pageIdx){
   for(let i = 0; i < edPages.length; i++){
     if(i === pageIdx) continue;
     const target = (edPages[i].layers || []).find(l => l && l._tdFlowId === owner._tdFlowId);
-    if(target){ target.sourceHTML = owner.sourceHTML; return; }
+    if(target){
+      target.sourceHTML = owner.sourceHTML;
+      // v43.21 — esto cambia el contenido de ESA otra hoja (no de la que se borra): hay que marcarla. Hasta ahora no hacía falta porque borrar
+      // una hoja forzaba subir TODA la obra a la nube; con la subida por identificadores (SupabaseClient._uploadStructural) una hoja sin marcar
+      // no se sube, y el texto fuente del flujo se quedaría sin trasladar en la nube.
+      if (typeof _edMarkPageDirty === 'function') _edMarkPageDirty(edPages[i]);
+      return;
+    }
   }
 }
 // true justo antes de un history.back() AUTOPROVOCADO por nosotros mismos
