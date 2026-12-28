@@ -2494,6 +2494,7 @@ let _edMotionPathDrawing = false; // usuario arrastrando activamente
 let _edMotionPathClosed  = false; // trayectoria cerrada
 let edMpRotating = false; // true mientras se arrastra el handle de rotación durante la edición de la trayectoria
 let _edMotionPathOrigRotation = 0; // rotación original del objeto al entrar en modo trayectoria (para restaurar si se cancela)
+let _edMotionPathSet = [];  // v43.19 — capas (objetos) a las que afecta la trayectoria que se edita: grupo y/o multiselección (ver _edMpComputeSet)
 let _edMotionPathOrigX = 0.5, _edMotionPathOrigY = 0.5; // origen FIJO de la trayectoria (posición del objeto/grupo al abrir la ventana) — no se recalcula al arrastrar el objeto durante la edición
 let _edMotionPathSpeed   = 100;   // velocidad en píxeles del canvas por segundo (capas no animadas)
 let _edMotionPathCycles  = 1;     // ciclos de animación durante la trayectoria (capas animadas)
@@ -6090,6 +6091,8 @@ function _edSnapLayerFragmentCore(l){
         _motionPathAccel: l._motionPathAccel||undefined,
         _motionPathDelay: l._motionPathDelay||undefined,
         _motionAnimOnce: l._motionAnimOnce||undefined,
+        _motionAnimOrder: l._motionAnimOrder||undefined,
+        _mpLink: l._mpLink||undefined,
         _motionPathOrient: l._motionPathOrient||false,
         _motionCycles: l._motionCycles != null ? l._motionCycles : undefined,
         _motionCyclesDur: l._motionCyclesDur != null ? l._motionCyclesDur : undefined };
@@ -6112,6 +6115,8 @@ function _edSnapLayerFragmentCore(l){
       _motionPathAccel: l._motionPathAccel||undefined,
       _motionPathDelay: l._motionPathDelay||undefined,
       _motionAnimOnce: l._motionAnimOnce||undefined,
+      _motionAnimOrder: l._motionAnimOrder||undefined,
+      _mpLink: l._mpLink||undefined,
       _motionPathOrient: l._motionPathOrient||false,
       _motionCycles: l._motionCycles != null ? l._motionCycles : undefined,
       _motionCyclesDur: l._motionCyclesDur != null ? l._motionCyclesDur : undefined };
@@ -6129,6 +6134,8 @@ function _edSnapLayerFragmentCore(l){
       _motionPathAccel: l._motionPathAccel||undefined,
       _motionPathDelay: l._motionPathDelay||undefined,
       _motionAnimOnce: l._motionAnimOnce||undefined,
+      _motionAnimOrder: l._motionAnimOrder||undefined,
+      _mpLink: l._mpLink||undefined,
       _motionPathOrient: l._motionPathOrient||false,
       _motionCycles: l._motionCycles != null ? l._motionCycles : undefined,
       _motionCyclesDur: l._motionCyclesDur != null ? l._motionCyclesDur : undefined };
@@ -6148,6 +6155,8 @@ function _edSnapLayerFragmentCore(l){
       _motionPathAccel: l._motionPathAccel||undefined,
       _motionPathDelay: l._motionPathDelay||undefined,
       _motionAnimOnce: l._motionAnimOnce||undefined,
+      _motionAnimOrder: l._motionAnimOrder||undefined,
+      _mpLink: l._mpLink||undefined,
       _motionPathOrient: l._motionPathOrient||false,
       _motionCycles: l._motionCycles != null ? l._motionCycles : undefined,
       _motionCyclesDur: l._motionCyclesDur != null ? l._motionCyclesDur : undefined };
@@ -6225,7 +6234,7 @@ function _edSnapLayerFragmentCore(l){
     if(l._motionPathEnd)   o._motionPathEnd   = l._motionPathEnd;
     if(l._motionPathAccel) o._motionPathAccel = l._motionPathAccel;
     if(l._motionPathDelay) o._motionPathDelay = l._motionPathDelay;
-    if(l._motionAnimOnce) o._motionAnimOnce = true;
+    if(l._motionAnimOnce) o._motionAnimOnce = true; if(l._motionAnimOrder)o._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)o._mpLink=l._mpLink;
     if(l._motionPathOrient) o._motionPathOrient = true;
     // BUG CORREGIDO (reportado por Alberto: "el número de ciclos en las
     // trayectorias se sigue perdiendo"). _motionCycles/_motionCyclesDur eran
@@ -7475,7 +7484,7 @@ function edApplyHistory(snapshot, fromSnapshot){
       if(o._oilLayerId) l._oilLayerId=o._oilLayerId;   // v43.12
       l._histBmp = o.dataUrl || null; // v42.18: bitmap de este paso (para el siguiente deshacer/rehacer; ver _edLiveStrokeFor)
       // Restaurar trayectoria de animación
-      if(o._motionPath){l._motionPath=o._motionPath;l._motionPathClosed=o._motionPathClosed||false;l._motionSpeed=o._motionSpeed;l._motionPathEnd=o._motionPathEnd;l._motionPathAccel=o._motionPathAccel;l._motionPathDelay=o._motionPathDelay;if(o._motionAnimOnce)l._motionAnimOnce=true;l._motionPathOrient=o._motionPathOrient||false;} else{delete l._motionPath;delete l._motionPathClosed;delete l._motionSpeed;delete l._motionPathEnd;delete l._motionPathAccel; delete l._motionPathDelay;delete l._motionAnimOnce;delete l._motionPathOrient;delete l._pathCurX;delete l._pathCurY;delete l._pathCurRotDeg;delete l._pathStartTime;delete l._pathStopped;}
+      if(o._motionPath){l._motionPath=o._motionPath;l._motionPathClosed=o._motionPathClosed||false;l._motionSpeed=o._motionSpeed;l._motionPathEnd=o._motionPathEnd;l._motionPathAccel=o._motionPathAccel;l._motionPathDelay=o._motionPathDelay;if(o._motionAnimOnce)l._motionAnimOnce=true; if(o._motionAnimOrder)l._motionAnimOrder=o._motionAnimOrder; if(o._mpLink)l._mpLink=o._mpLink;l._motionPathOrient=o._motionPathOrient||false;} else{delete l._motionPath;delete l._motionPathClosed;delete l._motionSpeed;delete l._motionPathEnd;delete l._motionPathAccel; delete l._motionPathDelay;delete l._motionAnimOnce; delete l._motionAnimOrder; delete l._mpLink;delete l._motionPathOrient;delete l._pathCurX;delete l._pathCurY;delete l._pathCurRotDeg;delete l._pathStartTime;delete l._pathStopped;}
       return l;
     }
     else if(o.type === 'shape') {
@@ -7489,7 +7498,7 @@ function edApplyHistory(snapshot, fromSnapshot){
       if(o.locked) l.locked=true;
       if(o.hidden) l.hidden=true;
       // Restaurar trayectoria de animación
-      if(o._motionPath){l._motionPath=o._motionPath;l._motionPathClosed=o._motionPathClosed||false;l._motionSpeed=o._motionSpeed;l._motionPathEnd=o._motionPathEnd;l._motionPathAccel=o._motionPathAccel;l._motionPathDelay=o._motionPathDelay;if(o._motionAnimOnce)l._motionAnimOnce=true;l._motionPathOrient=o._motionPathOrient||false;} else{delete l._motionPath;delete l._motionPathClosed;delete l._motionSpeed;delete l._motionPathEnd;delete l._motionPathAccel; delete l._motionPathDelay;delete l._motionAnimOnce;delete l._motionPathOrient;delete l._pathCurX;delete l._pathCurY;delete l._pathCurRotDeg;delete l._pathStartTime;delete l._pathStopped;}
+      if(o._motionPath){l._motionPath=o._motionPath;l._motionPathClosed=o._motionPathClosed||false;l._motionSpeed=o._motionSpeed;l._motionPathEnd=o._motionPathEnd;l._motionPathAccel=o._motionPathAccel;l._motionPathDelay=o._motionPathDelay;if(o._motionAnimOnce)l._motionAnimOnce=true; if(o._motionAnimOrder)l._motionAnimOrder=o._motionAnimOrder; if(o._mpLink)l._mpLink=o._mpLink;l._motionPathOrient=o._motionPathOrient||false;} else{delete l._motionPath;delete l._motionPathClosed;delete l._motionSpeed;delete l._motionPathEnd;delete l._motionPathAccel; delete l._motionPathDelay;delete l._motionAnimOnce; delete l._motionAnimOrder; delete l._mpLink;delete l._motionPathOrient;delete l._pathCurX;delete l._pathCurY;delete l._pathCurRotDeg;delete l._pathStartTime;delete l._pathStopped;}
       return l;
     }
     else if(o.type === 'line') {
@@ -7510,7 +7519,7 @@ function edApplyHistory(snapshot, fromSnapshot){
       if(o.locked) l.locked=true;
       if(o.hidden) l.hidden=true;
       // Restaurar trayectoria de animación
-      if(o._motionPath){l._motionPath=o._motionPath;l._motionPathClosed=o._motionPathClosed||false;l._motionSpeed=o._motionSpeed;l._motionPathEnd=o._motionPathEnd;l._motionPathAccel=o._motionPathAccel;l._motionPathDelay=o._motionPathDelay;if(o._motionAnimOnce)l._motionAnimOnce=true;l._motionPathOrient=o._motionPathOrient||false;} else{delete l._motionPath;delete l._motionPathClosed;delete l._motionSpeed;delete l._motionPathEnd;delete l._motionPathAccel; delete l._motionPathDelay;delete l._motionAnimOnce;delete l._motionPathOrient;delete l._pathCurX;delete l._pathCurY;delete l._pathCurRotDeg;delete l._pathStartTime;delete l._pathStopped;}
+      if(o._motionPath){l._motionPath=o._motionPath;l._motionPathClosed=o._motionPathClosed||false;l._motionSpeed=o._motionSpeed;l._motionPathEnd=o._motionPathEnd;l._motionPathAccel=o._motionPathAccel;l._motionPathDelay=o._motionPathDelay;if(o._motionAnimOnce)l._motionAnimOnce=true; if(o._motionAnimOrder)l._motionAnimOrder=o._motionAnimOrder; if(o._mpLink)l._mpLink=o._mpLink;l._motionPathOrient=o._motionPathOrient||false;} else{delete l._motionPath;delete l._motionPathClosed;delete l._motionSpeed;delete l._motionPathEnd;delete l._motionPathAccel; delete l._motionPathDelay;delete l._motionAnimOnce; delete l._motionAnimOrder; delete l._mpLink;delete l._motionPathOrient;delete l._pathCurX;delete l._pathCurY;delete l._pathCurRotDeg;delete l._pathStartTime;delete l._pathStopped;}
       return l;
     }
     else if(o.type === 'fill') {
@@ -13746,6 +13755,7 @@ function _edDuplicateGroup(gid) {
     });
   });
   const _insertGrpAt = _maxIdx >= 0 ? _maxIdx + 1 : edLayers.length;
+  _edMpRemapLinks(copies);   // v43.19
   edLayers.splice(_insertGrpAt, 0, ...copies.filter(Boolean));
 
   // Seleccionar la copia recién creada como grupo — mismo patrón que
@@ -13900,6 +13910,8 @@ function _edDuplicateMulti(){
   const uidMap = new Map(), groupMap = new Map();
   const newUidFor   = old => { if(!uidMap.has(old))   uidMap.set(old,   _edGenUid());     return uidMap.get(old); };
   const newGroupFor = old => { if(!groupMap.has(old)) groupMap.set(old, _edNewGroupId()); return groupMap.get(old); };
+  const linkMap = new Map();   // v43.19: vínculos de multiselección (_mpLink) también estrenan identificador
+  const newLinkFor = old => { if(!linkMap.has(old)) linkMap.set(old, _edGenUid('k')); return linkMap.get(old); };
   const DX = 0.03, DY = 0.03;
 
   const copies   = [];                  // en el orden de inserción: por objeto, relleno → acuarela → lápiz → trazo
@@ -13912,6 +13924,7 @@ function _edDuplicateMulti(){
     _edCloneLayerAnimStorage(c);
     delete c._fusionId;
     if(c.groupId) c.groupId = newGroupFor(c.groupId);
+    if(c._mpLink) c._mpLink = newLinkFor(c._mpLink);
     c.x = (c.x || 0) + DX; c.y = (c.y || 0) + DY;   // NO tocar c.points: LineLayer usa x/y como origen (ver edDuplicateSelected)
     if(c._gcpRefX != null) c._gcpRefX += DX;
     if(c._gcpRefY != null) c._gcpRefY += DY;
@@ -14205,6 +14218,8 @@ function _edApplyClipboardEnvelope(envelope, targetPos){
   const newUidFor = old => { if(!uidMap.has(old)) uidMap.set(old, _edGenUid()); return uidMap.get(old); };
   const groupIdMap = new Map();
   const newGroupIdFor = old => { if(!groupIdMap.has(old)) groupIdMap.set(old, _edNewGroupId()); return groupIdMap.get(old); };
+  const linkIdMap = new Map();   // v43.19: vínculos de multiselección (_mpLink)
+  const newLinkIdFor = old => { if(!linkIdMap.has(old)) linkIdMap.set(old, _edGenUid('k')); return linkIdMap.get(old); };
 
   // Orientación de la hoja de origen (guardada al copiar) — si falta
   // (portapapeles de una copia anterior a este cambio) se asume igual a la
@@ -14227,6 +14242,7 @@ function _edApplyClipboardEnvelope(envelope, targetPos){
     _edClipAdaptOrientation(copy, srcOrientation, edOrientation);
 
     if(copy.groupId) copy.groupId = newGroupIdFor(copy.groupId);
+    if(copy._mpLink) copy._mpLink = newLinkIdFor(copy._mpLink);
 
     if(copy.type === 'fill' || copy.type === 'pencil' || copy.type === 'watercolor'||copy.type==='oil'){
       if(copy._drawLayerId){
@@ -15799,6 +15815,13 @@ function _edViewerMpTick() {
   let _mpUpdated = false;
   (page.layers||[]).forEach(l => {
     if (!l._motionPath || l._motionPath.length < 2) return;
+    // v43.19 — conjunto (grupo / multiselección vinculada) con una animación: la animación LÍDER lleva el tiempo y mueve a todo el
+    // conjunto (applyPathOffset). Los miembros que no son animación no se mueven por su cuenta: antes arrancaban solos, sin esperar al
+    // temporizador de la animación, y volvían al punto de salida cuando ella arrancaba. Con «antes / después de trayectoria» la secuencia
+    // (animación → recorrido, o al revés) la resuelve AnimClock.seqEval, función pura del tiempo desde que se llegó a la hoja.
+    const _ldr = AnimClock.mpLeader(page.layers, l, _edMpIsAnim);
+    if (_ldr && _ldr !== l && !_edMpIsAnim(l)) return;
+    if (_ldr && AnimClock.seqMode(_ldr)) { if (_edViewerSeqStep(page, l, _ldr, now, _vpw, _vph)) _mpUpdated = true; return; }
     // No iniciar la trayectoria hasta que el temporizador de inicio de la
     // animación haya disparado (sincroniza path y animación).
     if (!l._pathStartTime) {
@@ -15959,9 +15982,7 @@ function _edViewerMpTick() {
       // grupo con orientación automática rotaba usando capas de una página
       // distinta. Se calcula aquí directamente sobre `page.layers`, la única
       // fuente correcta para lo que se está reproduciendo ahora mismo.
-      const _mpGidxs = l.groupId
-        ? (page.layers||[]).reduce((acc,l2,i2) => { if (l2 && l2.groupId===l.groupId) acc.push(i2); return acc; }, [])
-        : null;
+      const _mpGidxs = AnimClock.mpMemberIdxs(page.layers, l);   // v43.19: grupo + multiselección vinculada (_mpLink)
       // AnimClock.applyPathOffset mueve tanto el objeto suelto como, si forma
       // parte de un grupo, a TODOS sus compañeros — con o sin orientación
       // automática (bug corregido en v38.06: sin orientación automática,
@@ -15974,6 +15995,37 @@ function _edViewerMpTick() {
 
   if (_mpUpdated) edUpdateViewer();
   _edViewerMpRaf = requestAnimationFrame(_edViewerMpTick);
+}
+// v43.19 — Un paso del visor para una animación (o el recorrido de su conjunto) en modo «antes / después de trayectoria».
+// l = capa que se atiende; ldr = la animación líder del conjunto (la que gobierna el recorrido). Todo sale de AnimClock.seqEval(t),
+// t = ms desde que se llegó a la hoja (l._seqT0, fijado en _edStartPageAnims): fotograma, opacidad (aparición/desvanecimiento) y posición.
+// Devuelve true si algo ha cambiado y hay que repintar.
+function _edViewerSeqStep(page, l, ldr, now, vpw, vph) {
+  if (l._seqDone) return false;                       // todo terminado y ya pintado: nada que hacer hasta volver a entrar en la hoja
+  const sp = AnimClock.seqParams(l, ldr);
+  if (!sp) return false;
+  if (l._seqT0 == null) l._seqT0 = now;
+  const r = AnimClock.seqEval(sp, now - l._seqT0);
+  let upd = false;
+  // fotograma: este motor es el ÚNICO que lo gobierna (se anula el temporizador propio de la animación, como en el modo sincronizado)
+  const fs = (l._animFrames && l._animFrames.length) ? l._animFrames : ((l._frames && l._frames.length) ? l._frames : null);
+  if (fs && l._oc) {
+    if (l._timer) { clearTimeout(l._timer); l._timer = null; }
+    l._playing = false;
+    if (r.frame !== l._fIdx) { l._fIdx = r.frame; AnimProc.blit(fs[r.frame], l._oc); upd = true; }
+  }
+  const want = (r.fade == null) ? null : r.fade * (l.opacity ?? 1);
+  if (want !== (l._animFadeOpacity == null ? null : l._animFadeOpacity)) { l._animFadeOpacity = want; upd = true; }
+  if (l === ldr) {
+    if (r.pathStopped) l._pathStopped = true; else delete l._pathStopped;
+    const rel = _edPathPositionAt(l._motionPath, l._motionPathClosed || false, r.relT, vpw, vph);
+    if (rel) {
+      const ang = l._motionPathOrient ? _edPathOrientDelta(l._motionPath, l._motionPathClosed || false, r.relT, vpw, vph) : null;
+      if (AnimClock.applyPathOffset(page.layers, l, AnimClock.mpMemberIdxs(page.layers, l), rel, ang, vpw, vph)) upd = true;
+    }
+  }
+  if (r.done) l._seqDone = true;
+  return upd;
 }
 function _edViewerMpTickStart() {
   if (!_edViewerMpRaf) _edViewerMpRaf = requestAnimationFrame(_edViewerMpTick);
@@ -16000,7 +16052,37 @@ function _edMpPreviewTick() {
   const _ph  = _po === 'vertical' ? ED_PAGE_H : ED_PAGE_W;
   const _tot  = _edPathArcLengthPx(_edMotionPathPts, _edMotionPathClosed, _pw, _ph);
   // Duración del ciclo: primero desde los frames vivos, luego desde el valor guardado
-  const _cycleDurMs = _edGetCycleDurationMs(la) || la._motionCyclesDur || 0;
+  const _cycleDurMs = _edMpCycleDurMs(la) || la._motionCyclesDur || 0;
+  // v43.19 — «Ejecutar antes / después de trayectoria»: la vista previa reproduce la secuencia (sin temporizadores). Mismo cálculo que el visor.
+  if (la._motionAnimOrder === 'before' || la._motionAnimOrder === 'after') {
+    const _sqL = _edMpIsAnim(la) ? la : _edMpLeader(la);
+    const _sqP = _sqL ? AnimClock.seqParams(_sqL, la, { noTimers: true, anyPath: true }) : null;
+    if (_sqP) {
+      _sqP.Tp = Math.max(1, _edMotionPathCycles * (_cycleDurMs || _sqP.C || 1));   // los ciclos «×» que se están editando, no los guardados
+      const _sqR = AnimClock.seqEval(_sqP, now - la._pathStartTime);
+      const _sqFs = (_sqL._animFrames && _sqL._animFrames.length) ? _sqL._animFrames : ((_sqL._frames && _sqL._frames.length) ? _sqL._frames : null);
+      if (_sqFs && _sqL._oc) {
+        if (_sqL._timer) { clearTimeout(_sqL._timer); _sqL._timer = null; }
+        _sqL._playing = false;
+        if (_sqR.frame !== _sqL._fIdx) { _sqL._fIdx = _sqR.frame; AnimProc.blit(_sqFs[_sqR.frame], _sqL._oc); }
+      }
+      _sqL._animFadeOpacity = (_sqR.fade == null) ? null : _sqR.fade * (_sqL.opacity ?? 1);
+      const _sqRel = _edPathPositionAt(_edMotionPathPts, _edMotionPathClosed, _sqR.relT, _pw, _ph);
+      if (_sqRel) {
+        const _sqAng = la._motionPathOrient ? _edPathOrientDelta(_edMotionPathPts, _edMotionPathClosed, _sqR.relT, _pw, _ph) : null;
+        AnimClock.applyPathOffset(edLayers, la, _edMpSetIdxs(la), _sqRel, _sqAng, _pw, _ph);
+      }
+      _edMpPreviewActive = true;
+      edRedraw();
+      if (_sqR.done) {
+        _edMotionPathPlaying = false; _edMpPreviewRaf = null;
+        const _sqBtn = $('mpb-play'); if (_sqBtn) _sqBtn.textContent = '▶';
+        return;
+      }
+      _edMpPreviewRaf = requestAnimationFrame(_edMpPreviewTick);
+      return;
+    }
+  }
   const _rawT = (_cycleDurMs > 0 && _edMotionPathCycles > 0)
     ? ((now - la._pathStartTime) / 1000) / (_edMotionPathCycles * _cycleDurMs / 1000)
     : ((now - la._pathStartTime) / 1000 * _edMotionPathSpeed) / _tot;
@@ -16082,9 +16164,7 @@ function _edMpPreviewTick() {
     const _mpvAngleDeg = la._motionPathOrient
       ? _edPathOrientDelta(_edMotionPathPts, _edMotionPathClosed, relT, _pw, _ph)
       : null;
-    const _mpvGidxs = la.groupId
-      ? edLayers.reduce((acc,l2,i2) => { if (l2 && l2.groupId===la.groupId) acc.push(i2); return acc; }, [])
-      : null;
+    const _mpvGidxs = _edMpSetIdxs(la);   // v43.19: grupo y/o multiselección que se está editando
     // AnimClock.applyPathOffset: misma función que usa el visor y el lector —
     // mueve el objeto suelto o, si forma parte de un grupo, a TODOS sus
     // compañeros (con o sin orientación automática).
@@ -16112,6 +16192,8 @@ function _edMpPreviewStop() {
     delete la._pathCurX; delete la._pathCurY; delete la._pathCurRotDeg; delete la._pathStartTime;
     // Detener animación y volver al frame 0
     if (typeof la.stopAnim === 'function') la.stopAnim();
+    { const _pvLd = _edMpLeader(la);   // v43.19: la animación del conjunto (si no es la propia capa) también vuelve a su primer fotograma
+      if (_pvLd && _pvLd !== la && typeof _pvLd.stopAnim === 'function') _pvLd.stopAnim(); }
     // Limpiar capas fill/pencil/watercolor vinculadas
     const _psUid = la._uid || la._fillLayerId;
     if (_psUid) {
@@ -16175,7 +16257,7 @@ function _edCarryMotionPath(src, dst) {
   if (src._motionPathEnd)        dst._motionPathEnd   = src._motionPathEnd;
   if (src._motionPathAccel)      dst._motionPathAccel = src._motionPathAccel;
   if (src._motionPathDelay)      dst._motionPathDelay = src._motionPathDelay;
-  if (src._motionAnimOnce)       dst._motionAnimOnce  = true;
+  if (src._motionAnimOnce)       dst._motionAnimOnce  = true; if(src._motionAnimOrder)dst._motionAnimOrder=src._motionAnimOrder; if(src._mpLink)dst._mpLink=src._mpLink;
   if (src._motionPathOrient)     dst._motionPathOrient = src._motionPathOrient;
   return dst;
 }
@@ -16376,15 +16458,77 @@ function _edMpBlinkStop() {
 // sitios de la trayectoria; centralizada aquí para no repetirla.
 function _edMpLiveCenter(la) {
   if (!la) return { x: 0.5, y: 0.5 };
-  if (la.groupId) {
-    const _gm = _edGroupMemberIdxs(la.groupId).map(i => edLayers[i]).filter(Boolean);
-    if (!_gm.length) return { x: la.x, y: la.y };
-    return {
-      x: _gm.reduce((a,m)=>a+(m.x||0.5),0) / _gm.length,
-      y: _gm.reduce((a,m)=>a+(m.y||0.5),0) / _gm.length,
-    };
+  // v43.19 — el centro es el del CONJUNTO (grupo y/o multiselección vinculada): mientras se edita, el conjunto fijado al abrir
+  // (_edMotionPathSet); fuera de la edición, el de la capa (AnimClock.mpMemberIdxs: groupId + _mpLink).
+  const _gm = (_edMotionPathMode && _edMotionPathSet.length > 1 && _edMotionPathSet.includes(la))
+    ? _edMotionPathSet.filter(m => edLayers.includes(m))
+    : AnimClock.mpMemberIdxs(edLayers, la).map(i => edLayers[i]).filter(Boolean);
+  if (_gm.length < 2) return { x: la.x, y: la.y };
+  return {
+    x: _gm.reduce((a,m)=>a+(m.x||0.5),0) / _gm.length,
+    y: _gm.reduce((a,m)=>a+(m.y||0.5),0) / _gm.length,
+  };
+}
+// v43.19 — Conjunto de capas al que afecta la trayectoria que se abre desde la capa idx. Con una multiselección activa que
+// incluye a idx, TODA la multiselección (con sus grupos enteros: un grupo se mueve siempre entero); si no, el conjunto de la
+// propia capa (su grupo y/o su vínculo _mpLink de una multiselección anterior). Ver AnimClock.mpMemberIdxs.
+function _edMpComputeSet(idx) {
+  const la = edLayers[idx]; if (!la) return [];
+  const multi = edActiveTool === 'multiselect' && Array.isArray(edMultiSel) && edMultiSel.length >= 2 && edMultiSel.includes(idx);
+  let idxs;
+  if (multi) {
+    const set = new Set(edMultiSel.filter(i => edLayers[i])), gids = new Set();
+    set.forEach(i => { const g = edLayers[i].groupId; if (g) gids.add(g); });
+    if (gids.size) edLayers.forEach((m, i) => { if (m && m.groupId && gids.has(m.groupId)) set.add(i); });
+    idxs = Array.from(set).sort((a, b) => a - b);
+  } else {
+    idxs = AnimClock.mpMemberIdxs(edLayers, la);
+    if (!idxs.length) idxs = [idx];
   }
-  return { x: la.x, y: la.y };
+  return idxs.map(i => edLayers[i]);
+}
+// Índices (en edLayers, ascendentes) de lo que mueve la trayectoria en edición, o null si va suelta. Al previsualizar y al guardar.
+function _edMpSetIdxs(la) {
+  const set = (_edMotionPathMode && _edMotionPathSet.length > 1 && _edMotionPathSet.includes(la)) ? _edMotionPathSet : null;
+  const idxs = set ? set.map(m => edLayers.indexOf(m)).filter(i => i >= 0).sort((a, b) => a - b) : AnimClock.mpMemberIdxs(edLayers, la);
+  return idxs.length > 1 ? idxs : null;
+}
+// v43.19 — La animación que gobierna el tiempo del conjunto de la capa (la primera por índice; la propia capa si es una animación suelta),
+// o null si no hay ninguna. Ver AnimClock.mpLeader.
+function _edMpLeader(la) {
+  if (!la) return null;
+  if (_edMotionPathMode && _edMotionPathSet.length > 1 && _edMotionPathSet.includes(la)) return _edMotionPathSet.find(m => m && _edMpIsAnim(m)) || null;
+  return AnimClock.mpLeader(edLayers, la, _edMpIsAnim);
+}
+// v43.19 — Borra la trayectoria del resto de su CONJUNTO (grupo y/o multiselección vinculada) menos de la propia capa, que borra cada
+// manejador con su lista de siempre. Hay que llamarla ANTES de borrar el groupId/_mpLink de la propia capa (de ahí sale el conjunto).
+function _edMpClearSetOthers(la) {
+  if (!la) return;
+  AnimClock.mpMemberIdxs(edLayers, la).forEach(i => {
+    const m = edLayers[i]; if (!m || m === la) return;
+    delete m._motionPath; delete m._motionPathClosed; delete m._motionSpeed; delete m._motionCycles; delete m._motionPathEnd;
+    delete m._motionPathAccel; delete m._motionPathDelay; delete m._motionAnimOnce; delete m._motionAnimOrder; delete m._mpLink;
+    delete m._motionPathOrient; delete m._pathCurRotDeg; delete m._pathCurX; delete m._pathCurY; delete m._pathStartTime; delete m._pathStopped;
+  });
+}
+// v43.19 — Las COPIAS (duplicar un grupo) estrenan identificador de vínculo de multiselección: si no, una copia colocada en la misma hoja
+// compartiría _mpLink con los originales y se movería junto a ellos. Una misma identidad antigua → una misma identidad nueva (las copias
+// que ya iban vinculadas entre sí siguen vinculadas entre sí).
+function _edMpRemapLinks(copies) {
+  const map = new Map();
+  (copies || []).forEach(m => {
+    if (!m || !m._mpLink) return;
+    if (!map.has(m._mpLink)) map.set(m._mpLink, _edGenUid('k'));
+    m._mpLink = map.get(m._mpLink);
+  });
+}
+// Duración (ms) de un ciclo de la animación que marca el ritmo de la trayectoria de la capa: la suya o, si es un objeto de un
+// conjunto con animación, la de esa animación (los ciclos «×» de la trayectoria se miden en ciclos de ELLA).
+function _edMpCycleDurMs(la) {
+  const d = la ? _edGetCycleDurationMs(la) : 0;
+  if (d > 0) return d;
+  const ld = _edMpLeader(la);
+  return ld ? _edGetCycleDurationMs(ld) : 0;
 }
 
 // Inicia el modo dibujo de trayectoria para la capa idx
@@ -16392,6 +16536,7 @@ function _edStartMotionPath(idx) {
   const la = edLayers[idx]; if (!la) return;
   _edMotionPathMode    = true;
   _edMotionPathTarget  = idx;
+  _edMotionPathSet     = _edMpComputeSet(idx);   // v43.19: grupo y/o multiselección
   // Cargar el path existente si lo hay — solo se borra con el botón 🗑
   // v41.58 — pinOrigin: una trayectoria guardada con el primer punto desplazado (bug del
   // ajuste a guías de versiones anteriores) se carga ya con el primer punto en el origen,
@@ -16428,14 +16573,14 @@ function _edStartMotionPath(idx) {
   bar.style.top = (_edCanvasTop + 8) + 'px';
   bar.style.display = 'flex';
   // Mostrar control correcto según tipo de capa
-  const _isAnim = _edIsAnimLayer(la);
+  const _isAnim = _edIsAnimLayer(la) || !!_edMpLeader(la);   // v43.19: o un conjunto que lleva una animación
   const _swrap = $('mpb-speed-wrap'); if (_swrap) _swrap.style.display = _isAnim ? 'none' : 'inline-flex';
   const _cwrap = $('mpb-cycles-wrap'); if (_cwrap) _cwrap.style.display = _isAnim ? 'inline-flex' : 'none';
   const sp = $('mpb-speed'); if (sp) sp.value = _edMotionPathSpeed;
   const sv = $('mpb-speed-val'); if (sv) sv.value = _edMotionPathSpeed;
   const cp = $('mpb-cycles'); if (cp) cp.value = _edMotionPathCycles;
   _edInitSliderBubbles($('mpb-cycles-wrap'));  // inicializar burbuja del slider
-  const _cDurMs = _edGetCycleDurationMs(la);
+  const _cDurMs = _edMpCycleDurMs(la);
   const cdv = $('mpb-cycles-dur');
   if (cdv) cdv.textContent = (_cDurMs > 0) ? '≈' + (_edMotionPathCycles * _cDurMs / 1000).toFixed(1) + 's' : '';
   const pb = $('mpb-play'); if (pb) pb.textContent = '▶'; // asegurar estado inicial
@@ -16466,22 +16611,32 @@ function _mpbehClose() {
 
 // ── Temporizador de la trayectoria (_motionPathDelay, en segundos) ─────────────
 // Espera desde que se ACCEDE a la hoja (visor del editor / lector externo) hasta
-// que la trayectoria empieza a reproducirse. Solo se aplica a objetos que NO son
-// animación: en las animaciones manda el temporizador de inicio del editor de
-// animaciones (_gcpStartDelay), que la trayectoria ya sigue (_startDelayTimer en
-// el visor, _animStartAt en el lector). Solo retrasa el PRIMER arranque tras
+// que la trayectoria empieza a reproducirse. Solo retrasa el PRIMER arranque tras
 // entrar en la hoja: los reinicios del propio recorrido (modo "Reiniciar") no
 // vuelven a esperar.
+//  · Objeto que NO es animación (suelto, o en un conjunto sin ninguna): _edMpDelayMs.
+//  · v43.19 — ANIMACIÓN (suelta, o la primera de su conjunto: ver AnimClock.mpLeader): el temporizador también se ofrece. Como animación
+//    y recorrido van atados, en «continuamente» y «una sola vez» arrancan JUNTOS cuando se han cumplido el temporizador de inicio de la
+//    animación (_gcpStartDelay, el de _startDelayTimer) y éste: a la hora MAYOR de los dos. En «antes / después de trayectoria» van
+//    separados y cada uno a su hora (AnimClock.seqEval). Los demás miembros de su conjunto siguen a la animación (no cuentan aparte).
 // `layers` (opcional) = capas de la hoja, para detectar si el objeto forma parte
-// de un grupo que contiene una animación (el grupo sigue entonces el temporizador
-// de la animación, no este).
+// de un conjunto (grupo o multiselección vinculada) que contiene una animación.
 function _edMpDelayMs(l, layers) {
   if (!l || !l._motionPath || l._motionPath.length < 2) return 0;
   if (_edMpIsAnim(l)) return 0;
   const sec = +l._motionPathDelay;
   if (!(sec > 0)) return 0;
-  if (l.groupId && layers && layers.some(m => m && m.groupId === l.groupId && _edMpIsAnim(m))) return 0;
+  if (layers) {
+    const _ix = AnimClock.mpMemberIdxs(layers, l);
+    if (_ix.some(i => layers[i] && layers[i] !== l && _edMpIsAnim(layers[i]))) return 0;
+  }
   return Math.round(sec * 1000);
+}
+// v43.19 — Temporizador (ms) de una trayectoria cuyo líder es una animación (ver el bloque de arriba).
+function _edMpAnimTimerMs(l) {
+  if (!l || !l._motionPath || l._motionPath.length < 2) return 0;
+  const sec = +l._motionPathDelay;
+  return sec > 0 ? Math.round(sec * 1000) : 0;
 }
 // ¿Es una animación a efectos del Temporizador? _edIsAnimLayer (GIF, o imagen con
 // datos GCP/frames) + las claves de una animación aún sin frames cargados (carga
@@ -16489,29 +16644,30 @@ function _edMpDelayMs(l, layers) {
 function _edMpIsAnim(l) {
   return _edIsAnimLayer(l) || !!(l && l.type === 'image' && (l.animKey || l._pngFramesKey || l._apngIdbKey || l._apngSrc || l._animDeferred));
 }
-// ¿Se ofrece el Temporizador en el modal para esta capa? No si es una animación
-// ni si forma parte de un grupo que contiene alguna.
+// ¿Se ofrece el Temporizador en el modal? Desde v43.19 SIEMPRE: también para animaciones (y para conjuntos con una).
 function _edMpTimerAvailable(la) {
-  if (!la || _edMpIsAnim(la)) return false;
-  if (la.groupId) return !_edGroupMemberIdxs(la.groupId).some(i => _edMpIsAnim(edLayers[i]));
-  return true;
+  return !!la;
 }
-// v42.21 — ¿Se ofrece «Animación» (Ejecutar continuamente / Ejecutar una sola vez) en el modal? Sí cuando el objeto de la
-// trayectoria es una animación o forma parte de un grupo que contiene alguna (la animación del grupo lleva también la
-// trayectoria). Es justo el complementario del Temporizador (_edMpTimerAvailable): uno u otro, nunca los dos.
+// v42.21 — ¿Se ofrece «Animación» (continuamente / una sola vez / antes / después de trayectoria) en el modal? Sí cuando el objeto de la
+// trayectoria es una animación o forma parte de un conjunto (grupo o multiselección vinculada) que contiene alguna (la animación del
+// conjunto lleva también la trayectoria). El conjunto es el de la edición en curso (_edMotionPathSet) o, si no se está editando, el de la capa.
 function _edMpAnimAvailable(la) {
   if (!la) return false;
   if (_edMpIsAnim(la)) return true;
-  if (la.groupId) return _edGroupMemberIdxs(la.groupId).some(i => _edMpIsAnim(edLayers[i]));
-  return false;
+  const _set = (_edMotionPathMode && _edMotionPathSet.length > 1 && _edMotionPathSet.includes(la))
+    ? _edMotionPathSet : AnimClock.mpMemberIdxs(edLayers, la).map(i => edLayers[i]);
+  return _set.some(m => m && _edMpIsAnim(m));
 }
 // Valor pendiente de «Animación → Ejecutar una sola vez» (_motionAnimOnce) mientras el modal está abierto; solo se
 // vuelca a la capa al pulsar "Guardar". Dos casillas excluyentes: siempre hay exactamente una marcada.
-let _mpbehAnimOnce = false;
+// v43.19: cuatro casillas excluyentes — 'loop' (continuamente), 'once' (una sola vez), 'before' / 'after' (ejecutar antes / después de trayectoria).
+let _mpbehAnimMode = 'loop';
 function _mpbehAnimSync() {
-  const lo = document.getElementById('mpbeh-anim-loop'), on = document.getElementById('mpbeh-anim-once');
-  if (lo) { lo.checked = !_mpbehAnimOnce; const lb = lo.closest('label'); if (lb) lb.classList.toggle('active', !_mpbehAnimOnce); }
-  if (on) { on.checked = _mpbehAnimOnce;  const lb = on.closest('label'); if (lb) lb.classList.toggle('active', _mpbehAnimOnce); }
+  [['loop', 'mpbeh-anim-loop'], ['once', 'mpbeh-anim-once'], ['before', 'mpbeh-anim-before'], ['after', 'mpbeh-anim-after']].forEach(([m, id]) => {
+    const el = document.getElementById(id); if (!el) return;
+    el.checked = (_mpbehAnimMode === m);
+    const lb = el.closest('label'); if (lb) lb.classList.toggle('active', _mpbehAnimMode === m);
+  });
 }
 // Valor pendiente (segundos) del Temporizador mientras el modal está abierto;
 // solo se vuelca a la capa al pulsar "Guardar".
@@ -16545,34 +16701,51 @@ function _edEndMotionPath(save) {
         la._motionSpeed      = _edMotionPathSpeed;
         la._motionCycles     = _edMotionPathCycles;
         // Guardar duración de ciclo ahora que los frames están cargados
-        const _cDurNow = _edGetCycleDurationMs(la);
+        // (v43.19: la de la animación del conjunto si el objeto no lo es)
+        const _cDurNow = _edMpCycleDurMs(la);
         if (_cDurNow > 0) la._motionCyclesDur = _cDurNow;
       } else {
         delete la._motionPath; delete la._motionPathClosed; delete la._motionSpeed;
-        delete la._motionCycles; delete la._motionPathEnd; delete la._motionPathAccel; delete la._motionPathDelay; delete la._motionAnimOnce;
+        delete la._motionCycles; delete la._motionPathEnd; delete la._motionPathAccel; delete la._motionPathDelay; delete la._motionAnimOnce; delete la._motionAnimOrder; delete la._mpLink;
         delete la._motionPathOrient; delete la._pathCurRotDeg;
         delete la._pathCurX; delete la._pathCurY; delete la._pathStartTime; delete la._pathStopped;
       }
-      edPushHistory();
-      // Propagar trayectoria a todos los miembros del grupo si es un grupo
-      if (la.groupId) {
-        const _gidProp = la.groupId;
-        const _idxsProp = _edGroupMemberIdxs(_gidProp);
+      // v43.19 — Propagar la trayectoria a TODO el conjunto: el grupo (como siempre) y/o la multiselección desde la que se abrió
+      // («como si fuera un grupo»: todos comparten trayectoria, ciclos, temporizador y comportamiento, y se mueven a la vez).
+      // Las capas de una multiselección que no forman un grupo se vinculan con un identificador _mpLink común (ver
+      // AnimClock.mpMemberIdxs): sin agrupar de verdad, así que la selección, el movimiento y el borrado siguen igual que antes.
+      const _setL = (_edMotionPathSet.length > 1 && _edMotionPathSet.includes(la))
+        ? _edMotionPathSet.filter(m => edLayers.includes(m))
+        : AnimClock.mpMemberIdxs(edLayers, la).map(i => edLayers[i]).filter(Boolean);
+      if (_setL.length > 1) {
+        // Un grupo y nada más (todos con el mismo groupId y sin más capas en él) no necesita vínculo. En otro caso se reutiliza el
+        // identificador si el conjunto es EXACTAMENTE el de un vínculo ya existente; si no, uno nuevo (así lo que ya no se
+        // selecciona deja de moverse con ellos).
+        const _g0 = _setL[0].groupId;
+        const _oneGroup = !!_g0 && _setL.every(m => m.groupId === _g0) && edLayers.filter(m => m && m.groupId === _g0).length === _setL.length;
+        let _link = null;
+        if (_edMotionPathPts.length >= 2 && !_oneGroup) {
+          const _l0 = _setL[0]._mpLink;
+          const _same = !!_l0 && _setL.every(m => m._mpLink === _l0) && edLayers.filter(m => m && m._mpLink === _l0).length === _setL.length;
+          _link = _same ? _l0 : _edGenUid('k');
+        }
         const _pathProp = la._motionPath ? _edCopyMotionPathPts(la._motionPath) : null;
-        _idxsProp.forEach(i => {
-          const _m = edLayers[i]; if (!_m || _m === la) return;
+        _setL.forEach(_m => {
+          if (_link) _m._mpLink = _link; else delete _m._mpLink;
+          if (_m === la) return;
           if (_pathProp) {
-            _m._motionPath       = _pathProp;
+            _m._motionPath       = _edCopyMotionPathPts(_pathProp);
             _m._motionPathClosed = la._motionPathClosed || false;
             _m._motionSpeed      = la._motionSpeed || 100;
             if (la._motionPathEnd)    _m._motionPathEnd    = la._motionPathEnd;    else delete _m._motionPathEnd;
             if (la._motionPathAccel)  _m._motionPathAccel  = la._motionPathAccel;  else delete _m._motionPathAccel;
             if (la._motionPathDelay)  _m._motionPathDelay  = la._motionPathDelay;  else delete _m._motionPathDelay;
             if (la._motionAnimOnce)    _m._motionAnimOnce   = true;                   else delete _m._motionAnimOnce;
+            if (la._motionAnimOrder)  _m._motionAnimOrder  = la._motionAnimOrder;  else delete _m._motionAnimOrder;
             if (la._motionPathOrient) _m._motionPathOrient = la._motionPathOrient; else delete _m._motionPathOrient;
             // _motionCycles/_motionCyclesDur: si la (el objeto cuya trayectoria se
             // acaba de editar) es una animación sincronizada por ciclos, el resto
-            // del grupo debe usar la MISMA duración de ciclo — si no, cada miembro
+            // del conjunto debe usar la MISMA duración de ciclo — si no, cada miembro
             // calcula su progreso por la trayectoria con una fórmula distinta
             // (velocidad en px/s unos, ciclos de animación otro) y acaban en
             // puntos distintos del mismo camino con el tiempo, rompiendo el grupo.
@@ -16580,12 +16753,14 @@ function _edEndMotionPath(save) {
             if (la._motionCyclesDur) _m._motionCyclesDur = la._motionCyclesDur; else delete _m._motionCyclesDur;
           } else {
             delete _m._motionPath; delete _m._motionPathClosed; delete _m._motionSpeed;
-            delete _m._motionCycles; delete _m._motionPathEnd; delete _m._motionPathAccel; delete _m._motionPathDelay; delete _m._motionAnimOnce;
+            delete _m._motionCycles; delete _m._motionPathEnd; delete _m._motionPathAccel; delete _m._motionPathDelay; delete _m._motionAnimOnce; delete _m._motionAnimOrder;
             delete _m._motionPathOrient; delete _m._pathCurRotDeg;
             delete _m._pathCurX; delete _m._pathCurY; delete _m._pathStartTime; delete _m._pathStopped;
           }
         });
       }
+      // La instantánea del historial se toma YA con todo el conjunto cambiado (antes se tomaba antes de propagar al grupo).
+      edPushHistory();
     }
   } else if (!save && _edMotionPathTarget >= 0) {
     // Cancelar (✕): restaurar la rotación que tenía el objeto al entrar
@@ -16600,6 +16775,7 @@ function _edEndMotionPath(save) {
   $('editorShell')?.classList.remove('mp-active');
   _edMotionPathMode    = false;
   _edMotionPathTarget  = -1;
+  _edMotionPathSet     = [];
   _edMotionPathPts     = [];
   _edMotionPathRaw     = [];
   _edMotionPathDrawing = false;
@@ -16714,13 +16890,11 @@ function _edDrawMotionPath(pts, closed, editing, layerIdx) {
   let bx, by;
   if (editing) {
     bx = _edMotionPathOrigX; by = _edMotionPathOrigY;
-  } else if (_la && _la.groupId) {
-    const _gmbrs = _edGroupMemberIdxs(_la.groupId).map(i => edLayers[i]).filter(Boolean);
-    const _gxs = _gmbrs.map(m => m.x || 0.5), _gys = _gmbrs.map(m => m.y || 0.5);
-    bx = (_gxs.reduce((a,b)=>a+b,0) / _gxs.length);
-    by = (_gys.reduce((a,b)=>a+b,0) / _gys.length);
+  } else if (_la) {
+    const _c = _edMpLiveCenter(_la);   // v43.19: centro del conjunto (grupo y/o multiselección vinculada)
+    bx = _c.x; by = _c.y;
   } else {
-    bx = _la ? _la.x : 0; by = _la ? _la.y : 0;
+    bx = 0; by = 0;
   }
   // Convertir coords relativas → absolutas de workspace
   const toWs = p => ({ x: mx + (bx + p.x) * pw, y: my + (by + p.y) * ph });
@@ -21394,7 +21568,7 @@ function _vsSerLayer(l) {
     if (l._motionPathEnd)   _s._motionPathEnd   = l._motionPathEnd;
     if (l._motionPathAccel) _s._motionPathAccel = l._motionPathAccel;
     if (l._motionPathDelay) _s._motionPathDelay = l._motionPathDelay;
-    if (l._motionAnimOnce) _s._motionAnimOnce = true;
+    if (l._motionAnimOnce) _s._motionAnimOnce = true; if(l._motionAnimOrder)_s._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_s._mpLink=l._mpLink;
     if (l._motionPathOrient) _s._motionPathOrient = true;
     if (l._motionCycles != null) _s._motionCycles = l._motionCycles;
     if (l._motionCyclesDur) _s._motionCyclesDur = l._motionCyclesDur;
@@ -21422,7 +21596,7 @@ function _vsSerLayer(l) {
     if (l._motionPathEnd)   _s._motionPathEnd   = l._motionPathEnd;
     if (l._motionPathAccel) _s._motionPathAccel = l._motionPathAccel;
     if (l._motionPathDelay) _s._motionPathDelay = l._motionPathDelay;
-    if (l._motionAnimOnce) _s._motionAnimOnce = true;
+    if (l._motionAnimOnce) _s._motionAnimOnce = true; if(l._motionAnimOrder)_s._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_s._mpLink=l._mpLink;
     if (l._motionPathOrient) _s._motionPathOrient = true;
     if (l._motionCycles != null) _s._motionCycles = l._motionCycles;
     if (l._motionCyclesDur) _s._motionCyclesDur = l._motionCyclesDur;
@@ -31640,7 +31814,8 @@ function edRenderOptionsPanel(mode){
     });
     $('pp-del-path')?.addEventListener('click',()=>{
       const _pla=edLayers[edSelectedIdx]; if(!_pla) return;
-      edPushHistory(); delete _pla._motionPath; delete _pla._motionPathClosed; delete _pla._motionSpeed; delete _pla._motionCycles; delete _pla._motionPathEnd; delete _pla._motionPathAccel; delete _pla._motionPathDelay; delete _pla._motionAnimOnce; delete _pla._motionPathOrient; delete _pla._pathCurRotDeg; delete _pla._pathCurX; delete _pla._pathCurY; delete _pla._pathStartTime; delete _pla._pathStopped;
+      _edMpClearSetOthers(_pla);
+      edPushHistory(); delete _pla._motionPath; delete _pla._motionPathClosed; delete _pla._motionSpeed; delete _pla._motionCycles; delete _pla._motionPathEnd; delete _pla._motionPathAccel; delete _pla._motionPathDelay; delete _pla._motionAnimOnce; delete _pla._motionAnimOrder; delete _pla._mpLink; delete _pla._motionPathOrient; delete _pla._pathCurRotDeg; delete _pla._pathCurX; delete _pla._pathCurY; delete _pla._pathStartTime; delete _pla._pathStopped;
       edRenderOptionsPanel('text-props');
     });
     $('pp-path-speed')?.addEventListener('input',(ev)=>{
@@ -31653,6 +31828,12 @@ function edRenderOptionsPanel(mode){
         _pla._motionSpeed=+ev.target.value;
         if(_psv) _psv.textContent=ev.target.value+'px/s';
       }
+      // v43.19: el ritmo vale para todo el conjunto vinculado (multiselección con trayectoria), como en un grupo
+      AnimClock.mpMemberIdxs(edLayers, _pla).forEach(i => {
+        const _m = edLayers[i]; if (!_m || _m === _pla) return;
+        _m._motionCycles = _pla._motionCycles; _m._motionSpeed = _pla._motionSpeed;
+        if (_pla._motionCyclesDur) _m._motionCyclesDur = _pla._motionCyclesDur;
+      });
     });
     $('pp-path-speed')?.addEventListener('change',()=>edPushHistory());
     $('pp-ok-bottom')?.addEventListener('click',()=>{ edCloseOptionsPanel(); _edResetCameraToFit(); });
@@ -31857,10 +32038,11 @@ function edRenderOptionsPanel(mode){
       });
       $('pp-grp-del-path')?.addEventListener('click', () => {
         const _idxsGrp = _edGroupMemberIdxs(gid);
+        if (_idxsGrp.length) _edMpClearSetOthers(edLayers[_idxsGrp[0]]);   // v43.19: y el resto de su multiselección vinculada
         edPushHistory();
         _idxsGrp.forEach(i => {
           const _m = edLayers[i]; if (!_m) return;
-          delete _m._motionPath; delete _m._motionPathClosed; delete _m._motionSpeed; delete _m._motionCycles; delete _m._motionPathEnd; delete _m._motionPathAccel; delete _m._motionPathDelay; delete _m._motionAnimOnce; delete _m._motionPathOrient; delete _m._pathCurRotDeg; delete _m._pathCurX; delete _m._pathCurY; delete _m._pathStartTime; delete _m._pathStopped;
+          delete _m._motionPath; delete _m._motionPathClosed; delete _m._motionSpeed; delete _m._motionCycles; delete _m._motionPathEnd; delete _m._motionPathAccel; delete _m._motionPathDelay; delete _m._motionAnimOnce; delete _m._motionAnimOrder; delete _m._mpLink; delete _m._motionPathOrient; delete _m._pathCurRotDeg; delete _m._pathCurX; delete _m._pathCurY; delete _m._pathStartTime; delete _m._pathStopped;
         });
         edRenderOptionsPanel('props');
       });
@@ -32317,7 +32499,8 @@ function edRenderOptionsPanel(mode){
     });
     $('pp-del-path')?.addEventListener('click', () => {
       const _pla = edLayers[edSelectedIdx]; if (!_pla) return;
-      delete _pla._motionPath; delete _pla._motionPathClosed; delete _pla._motionSpeed; delete _pla._motionCycles; delete _pla._motionPathEnd; delete _pla._motionPathAccel; delete _pla._motionPathDelay; delete _pla._motionAnimOnce; delete _pla._motionPathOrient; delete _pla._pathCurRotDeg; delete _pla._pathCurX; delete _pla._pathCurY; delete _pla._pathStartTime; delete _pla._pathStopped;
+      _edMpClearSetOthers(_pla);
+      delete _pla._motionPath; delete _pla._motionPathClosed; delete _pla._motionSpeed; delete _pla._motionCycles; delete _pla._motionPathEnd; delete _pla._motionPathAccel; delete _pla._motionPathDelay; delete _pla._motionAnimOnce; delete _pla._motionAnimOrder; delete _pla._mpLink; delete _pla._motionPathOrient; delete _pla._pathCurRotDeg; delete _pla._pathCurX; delete _pla._pathCurY; delete _pla._pathStartTime; delete _pla._pathStopped;
       edPushHistory();
       edRenderOptionsPanel('props');
     });
@@ -32325,6 +32508,8 @@ function edRenderOptionsPanel(mode){
       const _pla = edLayers[edSelectedIdx]; if (!_pla) return;
       _pla._motionSpeed = +ev.target.value;
       const _psv = $('pp-path-speed-val'); if (_psv) _psv.textContent = _pla._motionSpeed + 'px/s';
+      // v43.19: el ritmo vale para todo el conjunto vinculado (multiselección con trayectoria), como en un grupo
+      AnimClock.mpMemberIdxs(edLayers, _pla).forEach(i => { const _m = edLayers[i]; if (_m && _m !== _pla) _m._motionSpeed = _pla._motionSpeed; });
     });
     $('pp-path-speed')?.addEventListener('change', () => { edPushHistory(); });
 
@@ -40146,7 +40331,7 @@ function _edSerLayerCore(l, skipCompress){
     if(l._motionPathEnd)   _g._motionPathEnd   = l._motionPathEnd;
     if(l._motionPathAccel) _g._motionPathAccel = l._motionPathAccel;
     if(l._motionPathDelay) _g._motionPathDelay = l._motionPathDelay;
-    if(l._motionAnimOnce)_g._motionAnimOnce=true;
+    if(l._motionAnimOnce)_g._motionAnimOnce=true; if(l._motionAnimOrder)_g._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_g._mpLink=l._mpLink;
     if(l._motionPathOrient) _g._motionPathOrient = true;
     if(l._motionCycles!=null) _g._motionCycles=l._motionCycles;
     if(l._motionCyclesDur) _g._motionCyclesDur=l._motionCyclesDur;
@@ -40214,7 +40399,7 @@ function _edSerLayerCore(l, skipCompress){
     if(l._motionPathEnd)   _r._motionPathEnd   = l._motionPathEnd;
     if(l._motionPathAccel) _r._motionPathAccel = l._motionPathAccel;
     if(l._motionPathDelay) _r._motionPathDelay = l._motionPathDelay;
-    if(l._motionAnimOnce)_r._motionAnimOnce=true;
+    if(l._motionAnimOnce)_r._motionAnimOnce=true; if(l._motionAnimOrder)_r._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_r._mpLink=l._mpLink;
     if(l._motionPathOrient) _r._motionPathOrient = true;
     if(l._motionCycles!=null) _r._motionCycles=l._motionCycles;
     if(l._motionCyclesDur) _r._motionCyclesDur=l._motionCyclesDur;
@@ -40243,7 +40428,7 @@ function _edSerLayerCore(l, skipCompress){
     if(l._motionPathEnd)  _o._motionPathEnd  =l._motionPathEnd;
     if(l._motionPathAccel)_o._motionPathAccel=l._motionPathAccel;
     if(l._motionPathDelay)_o._motionPathDelay=l._motionPathDelay;
-    if(l._motionAnimOnce)_o._motionAnimOnce=true;
+    if(l._motionAnimOnce)_o._motionAnimOnce=true; if(l._motionAnimOrder)_o._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_o._mpLink=l._mpLink;
     if(l._motionPathOrient)_o._motionPathOrient=true;
     if(l._motionCycles!=null)_o._motionCycles=l._motionCycles;
     if(l._motionCyclesDur)_o._motionCyclesDur=l._motionCyclesDur;
@@ -40324,7 +40509,7 @@ function _edSerLayerCore(l, skipCompress){
     if(l._motionPathEnd)  _bobj._motionPathEnd  =l._motionPathEnd;
     if(l._motionPathAccel)_bobj._motionPathAccel=l._motionPathAccel;
     if(l._motionPathDelay)_bobj._motionPathDelay=l._motionPathDelay;
-    if(l._motionAnimOnce)_bobj._motionAnimOnce=true;
+    if(l._motionAnimOnce)_bobj._motionAnimOnce=true; if(l._motionAnimOrder)_bobj._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_bobj._mpLink=l._mpLink;
     if(l._motionPathOrient)_bobj._motionPathOrient=true;
     if(l._motionCycles!=null)_bobj._motionCycles=l._motionCycles;
     if(l._motionCyclesDur)_bobj._motionCyclesDur=l._motionCyclesDur;
@@ -40341,10 +40526,10 @@ function _edSerLayerCore(l, skipCompress){
     if(l.opacity !== undefined) _po.opacity=l.opacity;
     return _po;
   }
-  if(l.type==='draw'){const _o={type:'draw', dataUrl:l.toDataUrl()}; if(l.groupId)_o.groupId=l.groupId; if(l.locked)_o.locked=true; if(l.hidden)_o.hidden=true; if(l._uid)_o._uid=l._uid; if(l._fillLayerId)_o._fillLayerId=l._fillLayerId; if(l.name)_o.name=l.name; if(l.opacity!==undefined)_o.opacity=l.opacity; if(l._motionPath&&l._motionPath.length>=2)_o._motionPath=_edCopyMotionPathPts(l._motionPath); if(l._motionPathClosed)_o._motionPathClosed=true; if(l._motionSpeed!=null)_o._motionSpeed=l._motionSpeed; if(l._motionPathEnd)_o._motionPathEnd=l._motionPathEnd; if(l._motionPathAccel)_o._motionPathAccel=l._motionPathAccel; if(l._motionPathDelay)_o._motionPathDelay=l._motionPathDelay; if(l._motionAnimOnce)_o._motionAnimOnce=true; if(l._motionPathOrient)_o._motionPathOrient=true; if(l._motionCycles!=null)_o._motionCycles=l._motionCycles; if(l._motionCyclesDur)_o._motionCyclesDur=l._motionCyclesDur; return _o;}
+  if(l.type==='draw'){const _o={type:'draw', dataUrl:l.toDataUrl()}; if(l.groupId)_o.groupId=l.groupId; if(l.locked)_o.locked=true; if(l.hidden)_o.hidden=true; if(l._uid)_o._uid=l._uid; if(l._fillLayerId)_o._fillLayerId=l._fillLayerId; if(l.name)_o.name=l.name; if(l.opacity!==undefined)_o.opacity=l.opacity; if(l._motionPath&&l._motionPath.length>=2)_o._motionPath=_edCopyMotionPathPts(l._motionPath); if(l._motionPathClosed)_o._motionPathClosed=true; if(l._motionSpeed!=null)_o._motionSpeed=l._motionSpeed; if(l._motionPathEnd)_o._motionPathEnd=l._motionPathEnd; if(l._motionPathAccel)_o._motionPathAccel=l._motionPathAccel; if(l._motionPathDelay)_o._motionPathDelay=l._motionPathDelay; if(l._motionAnimOnce)_o._motionAnimOnce=true; if(l._motionAnimOrder)_o._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_o._mpLink=l._mpLink; if(l._motionPathOrient)_o._motionPathOrient=true; if(l._motionCycles!=null)_o._motionCycles=l._motionCycles; if(l._motionCyclesDur)_o._motionCyclesDur=l._motionCyclesDur; return _o;}
   if(l.type==='stroke'){const _o={type:'stroke', dataUrl:l.toDataUrl(),
     x:l.x, y:l.y, width:l.width, height:l.height, rotation:l.rotation||0, opacity:l.opacity,
-    color:l.color||'#000000', lineWidth:l.lineWidth??3}; if(l.groupId)_o.groupId=l.groupId; if(l.locked)_o.locked=true; if(l.hidden)_o.hidden=true; if(l._uid)_o._uid=l._uid; if(l._fillLayerId)_o._fillLayerId=l._fillLayerId; if(l._pencilLayerId)_o._pencilLayerId=l._pencilLayerId; if(l._watercolorLayerId)_o._watercolorLayerId=l._watercolorLayerId; if(l._oilLayerId)_o._oilLayerId=l._oilLayerId; if(l.name)_o.name=l.name; if(l._motionPath&&l._motionPath.length>=2)_o._motionPath=_edCopyMotionPathPts(l._motionPath); if(l._motionPathClosed)_o._motionPathClosed=true; if(l._motionSpeed!=null)_o._motionSpeed=l._motionSpeed; if(l._motionPathEnd)_o._motionPathEnd=l._motionPathEnd; if(l._motionPathAccel)_o._motionPathAccel=l._motionPathAccel; if(l._motionPathDelay)_o._motionPathDelay=l._motionPathDelay; if(l._motionAnimOnce)_o._motionAnimOnce=true; if(l._motionPathOrient)_o._motionPathOrient=true; if(l._motionCycles!=null)_o._motionCycles=l._motionCycles; if(l._motionCyclesDur)_o._motionCyclesDur=l._motionCyclesDur; return _o;}
+    color:l.color||'#000000', lineWidth:l.lineWidth??3}; if(l.groupId)_o.groupId=l.groupId; if(l.locked)_o.locked=true; if(l.hidden)_o.hidden=true; if(l._uid)_o._uid=l._uid; if(l._fillLayerId)_o._fillLayerId=l._fillLayerId; if(l._pencilLayerId)_o._pencilLayerId=l._pencilLayerId; if(l._watercolorLayerId)_o._watercolorLayerId=l._watercolorLayerId; if(l._oilLayerId)_o._oilLayerId=l._oilLayerId; if(l.name)_o.name=l.name; if(l._motionPath&&l._motionPath.length>=2)_o._motionPath=_edCopyMotionPathPts(l._motionPath); if(l._motionPathClosed)_o._motionPathClosed=true; if(l._motionSpeed!=null)_o._motionSpeed=l._motionSpeed; if(l._motionPathEnd)_o._motionPathEnd=l._motionPathEnd; if(l._motionPathAccel)_o._motionPathAccel=l._motionPathAccel; if(l._motionPathDelay)_o._motionPathDelay=l._motionPathDelay; if(l._motionAnimOnce)_o._motionAnimOnce=true; if(l._motionAnimOrder)_o._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_o._mpLink=l._mpLink; if(l._motionPathOrient)_o._motionPathOrient=true; if(l._motionCycles!=null)_o._motionCycles=l._motionCycles; if(l._motionCyclesDur)_o._motionCyclesDur=l._motionCyclesDur; return _o;}
   if(l.type==='shape'){
     const _sobj={type:'shape', shape:l.shape, x:l.x, y:l.y,
       width:l.width, height:l.height, rotation:l.rotation||0,
@@ -40383,7 +40568,7 @@ function _edSerLayerCore(l, skipCompress){
     if(l._motionPathEnd)  _sobj._motionPathEnd  =l._motionPathEnd;
     if(l._motionPathAccel)_sobj._motionPathAccel=l._motionPathAccel;
     if(l._motionPathDelay)_sobj._motionPathDelay=l._motionPathDelay;
-    if(l._motionAnimOnce)_sobj._motionAnimOnce=true;
+    if(l._motionAnimOnce)_sobj._motionAnimOnce=true; if(l._motionAnimOrder)_sobj._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_sobj._mpLink=l._mpLink;
     if(l._motionPathOrient)_sobj._motionPathOrient=true;
     return _sobj;
   }
@@ -40439,7 +40624,7 @@ function _edSerLayerCore(l, skipCompress){
     if(l._motionPathEnd)  _lobj._motionPathEnd  =l._motionPathEnd;
     if(l._motionPathAccel)_lobj._motionPathAccel=l._motionPathAccel;
     if(l._motionPathDelay)_lobj._motionPathDelay=l._motionPathDelay;
-    if(l._motionAnimOnce)_lobj._motionAnimOnce=true;
+    if(l._motionAnimOnce)_lobj._motionAnimOnce=true; if(l._motionAnimOrder)_lobj._motionAnimOrder=l._motionAnimOrder; if(l._mpLink)_lobj._mpLink=l._mpLink;
     if(l._motionPathOrient)_lobj._motionPathOrient=true;
     return _lobj;
   }
@@ -40572,7 +40757,7 @@ function _edDeserLayerCore(d, pageOrientation, light){
     if(d._motionPathEnd)       dl._motionPathEnd    = d._motionPathEnd;
     if(d._motionPathAccel)     dl._motionPathAccel  = d._motionPathAccel;
     if(d._motionPathDelay)     dl._motionPathDelay  = d._motionPathDelay;
-    if(d._motionAnimOnce)     dl._motionAnimOnce  = true;
+    if(d._motionAnimOnce)     dl._motionAnimOnce  = true; if(d._motionAnimOrder)dl._motionAnimOrder=d._motionAnimOrder; if(d._mpLink)dl._mpLink=d._mpLink;
     if(d._motionPathOrient)    dl._motionPathOrient = d._motionPathOrient;
     if(d._motionCycles!=null)      dl._motionCycles     = d._motionCycles;
     if(d._motionCyclesDur)         dl._motionCyclesDur  = d._motionCyclesDur;
@@ -40609,7 +40794,7 @@ function _edDeserLayerCore(d, pageOrientation, light){
     if(d._motionPathEnd)       sl._motionPathEnd    = d._motionPathEnd;
     if(d._motionPathAccel)     sl._motionPathAccel  = d._motionPathAccel;
     if(d._motionPathDelay)     sl._motionPathDelay  = d._motionPathDelay;
-    if(d._motionAnimOnce)     sl._motionAnimOnce  = true;
+    if(d._motionAnimOnce)     sl._motionAnimOnce  = true; if(d._motionAnimOrder)sl._motionAnimOrder=d._motionAnimOrder; if(d._mpLink)sl._mpLink=d._mpLink;
     if(d._motionPathOrient)    sl._motionPathOrient = d._motionPathOrient;
     if(d._motionCycles!=null)      sl._motionCycles     = d._motionCycles;
     if(d._motionCyclesDur)         sl._motionCyclesDur  = d._motionCyclesDur;
@@ -40631,7 +40816,7 @@ function _edDeserLayerCore(d, pageOrientation, light){
     if(d._motionPathEnd)         l._motionPathEnd    = d._motionPathEnd;
     if(d._motionPathAccel)       l._motionPathAccel  = d._motionPathAccel;
     if(d._motionPathDelay)       l._motionPathDelay  = d._motionPathDelay;
-    if(d._motionAnimOnce)       l._motionAnimOnce  = true;
+    if(d._motionAnimOnce)       l._motionAnimOnce  = true; if(d._motionAnimOrder)l._motionAnimOrder=d._motionAnimOrder; if(d._mpLink)l._mpLink=d._mpLink;
     if(d._motionPathOrient)      l._motionPathOrient = d._motionPathOrient;
     if(d._motionCycles!=null)        l._motionCycles     = d._motionCycles;
     if(d._motionCyclesDur)           l._motionCyclesDur  = d._motionCyclesDur;
@@ -40661,7 +40846,7 @@ function _edDeserLayerCore(d, pageOrientation, light){
     if(d._motionPathEnd)         l._motionPathEnd    = d._motionPathEnd;
     if(d._motionPathAccel)       l._motionPathAccel  = d._motionPathAccel;
     if(d._motionPathDelay)       l._motionPathDelay  = d._motionPathDelay;
-    if(d._motionAnimOnce)       l._motionAnimOnce  = true;
+    if(d._motionAnimOnce)       l._motionAnimOnce  = true; if(d._motionAnimOrder)l._motionAnimOrder=d._motionAnimOrder; if(d._mpLink)l._mpLink=d._mpLink;
     if(d._motionPathOrient)      l._motionPathOrient = d._motionPathOrient;
     if(d._motionCycles!=null)        l._motionCycles     = d._motionCycles;
     if(d._motionCyclesDur)           l._motionCyclesDur  = d._motionCyclesDur;
@@ -40707,7 +40892,7 @@ function _edDeserLayerCore(d, pageOrientation, light){
     if(d._motionPathEnd)         l._motionPathEnd    = d._motionPathEnd;
     if(d._motionPathAccel)       l._motionPathAccel  = d._motionPathAccel;
     if(d._motionPathDelay)       l._motionPathDelay  = d._motionPathDelay;
-    if(d._motionAnimOnce)       l._motionAnimOnce  = true;
+    if(d._motionAnimOnce)       l._motionAnimOnce  = true; if(d._motionAnimOrder)l._motionAnimOrder=d._motionAnimOrder; if(d._mpLink)l._mpLink=d._mpLink;
     if(d._motionPathOrient)      l._motionPathOrient = d._motionPathOrient;
     if(d._motionCycles!=null)        l._motionCycles     = d._motionCycles;
     if(d._motionCyclesDur)           l._motionCyclesDur  = d._motionCyclesDur;
@@ -40749,7 +40934,7 @@ function _edDeserLayerCore(d, pageOrientation, light){
     if(d._motionPathEnd)          l._motionPathEnd    = d._motionPathEnd;
     if(d._motionPathAccel)        l._motionPathAccel  = d._motionPathAccel;
     if(d._motionPathDelay)        l._motionPathDelay  = d._motionPathDelay;
-    if(d._motionAnimOnce)        l._motionAnimOnce  = true;
+    if(d._motionAnimOnce)        l._motionAnimOnce  = true; if(d._motionAnimOrder)l._motionAnimOrder=d._motionAnimOrder; if(d._mpLink)l._mpLink=d._mpLink;
     if(d._motionPathOrient)       l._motionPathOrient = d._motionPathOrient;
     if(d._motionCycles!=null)         l._motionCycles     = d._motionCycles;
     if(d._motionCyclesDur)            l._motionCyclesDur  = d._motionCyclesDur;
@@ -42965,6 +43150,7 @@ function _edResetPageAnims(pageIdx) {
 const _edDeferredLoadPromises = {};
 
 // Arrancar animaciones de una hoja desde frame 0 — llamar al entrar a cada hoja del visor
+let _edEntryAt = 0;   // v43.19: instante (Date.now) de la última llegada a una hoja del visor — origen de los temporizadores (_edStartPageAnims)
 function _edStartPageAnims(pageIdx) {
   try { _edVwTrim(pageIdx); } catch (e) {}   // v42.56: ventana de memoria de los desenfoques precalculados (la hoja y sus contiguas)
   try { _edVwCvArrive(); } catch (e) {}      // v43.03: y la de los lienzos pesados de las hojas (ver «MEMORIA DE LAS HOJAS EN EL VISOR»)
@@ -42991,9 +43177,12 @@ function _edStartPageAnims(pageIdx) {
   // arrancan a la vez. Las animaciones siguen su propio temporizador (_startDelayTimer).
   {
     const _tmrNow = Date.now();
+    _edEntryAt = _tmrNow;
     page.layers.forEach(l => {
       const _dMs = _edMpDelayMs(l, page.layers);
       if (_dMs > 0) l._pathStartTime = _tmrNow + _dMs;
+      // v43.19: instante de llegada a la hoja (origen del tiempo de la secuencia antes/después) y secuencia por empezar
+      if (l._motionPath) { l._seqT0 = _tmrNow; delete l._seqDone; }
     });
   }
 
@@ -43053,15 +43242,23 @@ function _edStartPageAnims(pageIdx) {
       // Cancelar timers pendientes del ciclo anterior
       if (l._startDelayTimer) { clearTimeout(l._startDelayTimer); l._startDelayTimer = null; }
       if (l._restartTimer)    { clearTimeout(l._restartTimer);    l._restartTimer    = null; }
-      const _startMs = (l._gcpStartDelay || 0) * 1000;
+      const _startMsRaw = (l._gcpStartDelay || 0) * 1000;
+      // v43.19 — «antes / después de trayectoria»: el temporizador de inicio lo resuelve AnimClock.seqEval (y su aparición gradual),
+      // no un setTimeout: la animación se monta ya y el visor la mantiene en su fotograma según la secuencia.
+      const _ldrSq = AnimClock.mpLeader(page.layers, l, _edMpIsAnim);
+      const _startMs = (_ldrSq && AnimClock.seqMode(_ldrSq)) ? 0 : _startMsRaw;
       // Invisibilidad antes del inicio: opacity 0 durante el delay
-      if (_startMs > 0 && l._gcpInvisBeforeStart) l._animFadeOpacity = 0;
+      if (_startMsRaw > 0 && l._gcpInvisBeforeStart) l._animFadeOpacity = 0;
       const _doStart = () => {
         try {
         l._startDelayTimer = null;
         l._playing = true;
         // Resetear la trayectoria para que arranque sincronizado con la animación
-        delete l._pathStartTime;
+        // v43.19 — Temporizador de la trayectoria de una animación (_motionPathDelay): animación y recorrido arrancan JUNTOS cuando se
+        // cumplen los dos temporizadores, a la hora MAYOR (el de inicio de la animación ya ha pasado al llegar aquí): si el de la
+        // trayectoria aún no ha llegado, _pathStartTime queda en el futuro y el objeto espera en su punto de salida.
+        { const _dT = _edMpAnimTimerMs(l), _due = _edEntryAt + _dT;
+          if (_dT > 0 && _due > Date.now()) l._pathStartTime = _due; else delete l._pathStartTime; }
         delete l._pathStopped;
         delete l._mpInvisTriggered; // permitir que "Invisibilidad → Al final" pueda dispararse de nuevo
         // Fade in si gcpInvisBeforeStart (transición rápida pero gradual —
@@ -45944,7 +46141,7 @@ function EditorView_init(){
   $('mpb-cycles')?.addEventListener('input', (e) => {
     _edMotionPathCycles = Math.max(1, Math.round(parseFloat(e.target.value) || 1));
     const _pla2 = edLayers[_edMotionPathTarget];
-    const _cDur2 = _pla2 ? _edGetCycleDurationMs(_pla2) : 0;
+    const _cDur2 = _pla2 ? _edMpCycleDurMs(_pla2) : 0;
     const _cdv2 = $('mpb-cycles-dur');
     if (_cdv2) _cdv2.textContent = _cDur2 > 0 ? '≈' + (_edMotionPathCycles * _cDur2 / 1000).toFixed(1) + 's' : '';
     if (_edMotionPathPlaying) { const _pla3 = edLayers[_edMotionPathTarget]; if (_pla3) _pla3._pathStartTime = Date.now(); }
@@ -45978,7 +46175,7 @@ function EditorView_init(){
     document.querySelectorAll('[data-mpbeh-orient]').forEach(b => {
       b.classList.toggle('active', b.dataset.mpbehOrient === _curOrient);
     });
-    // Temporizador: solo para objetos que no son animación (ver _edMpTimerAvailable)
+    // Temporizador (v43.19: también para animaciones y conjuntos con una; ver _edMpTimerAvailable)
     const _tmrSec = $('mpbeh-timer-section');
     if (_tmrSec) {
       const _tmrOk = _edMpTimerAvailable(_mla);
@@ -45995,8 +46192,10 @@ function EditorView_init(){
       _aniSec.style.display = _aniOk ? '' : 'none';
       if (!_aniOk) _aniSec.classList.remove('open');
     }
-    _mpbehAnimOnce = !!(_mla && _mla._motionAnimOnce);
+    _mpbehAnimMode = (_mla && _mla._motionAnimOrder === 'before') ? 'before' : (_mla && _mla._motionAnimOrder === 'after') ? 'after'
+                   : (_mla && _mla._motionAnimOnce) ? 'once' : 'loop';
     _mpbehAnimSync();
+    { const _th = $('mpbeh-timer-anim-hint'); if (_th) _th.style.display = (_edMpAnimAvailable(_mla)) ? '' : 'none'; }
     _modal.classList.add('open');
   });
 
@@ -46024,24 +46223,32 @@ function EditorView_init(){
         _mbLa._motionPathOrient = _orientVal;
         // Al desactivar orientación, limpiar el giro que pudiera seguir visible
         if (!_orientVal) delete _mbLa._pathCurRotDeg;
-        // Temporizador (0 = sin espera → se borra el campo). Si la sección no se
-        // ofrece (animación / grupo con animación) no se toca el valor existente.
+        // Temporizador (0 = sin espera → se borra el campo). Desde v43.19 la sección se ofrece siempre.
         const _tmrOn  = _edMpTimerAvailable(_mbLa);
         const _tmrSec = _mpbehTimerVal > 0 ? _mpbehTimerVal : 0;
         if (_tmrOn) { if (_tmrSec > 0) _mbLa._motionPathDelay = _tmrSec; else delete _mbLa._motionPathDelay; }
         // Animación (v42.21): «Ejecutar una sola vez» = _motionAnimOnce true; «continuamente» (como siempre) = campo
-        // ausente. Si la sección no se ofrece (objeto que no es animación ni grupo con una) no se toca el valor existente.
+        // ausente. v43.19: «antes / después de trayectoria» = _motionAnimOrder 'before' | 'after' (excluyente con «una sola vez»).
+        // Si la sección no se ofrece (objeto que no es animación ni conjunto con una) no se toca el valor existente.
         const _aniOn = _edMpAnimAvailable(_mbLa);
-        if (_aniOn) { if (_mpbehAnimOnce) _mbLa._motionAnimOnce = true; else delete _mbLa._motionAnimOnce; }
-        if (_mbLa.groupId) {
-          _edGroupMemberIdxs(_mbLa.groupId).forEach(i => {
+        if (_aniOn) {
+          if (_mpbehAnimMode === 'once') _mbLa._motionAnimOnce = true; else delete _mbLa._motionAnimOnce;
+          if (_mpbehAnimMode === 'before' || _mpbehAnimMode === 'after') _mbLa._motionAnimOrder = _mpbehAnimMode; else delete _mbLa._motionAnimOrder;
+        }
+        // v43.19: el comportamiento vale para TODO el conjunto (grupo y/o multiselección), no solo para el grupo
+        const _mbSet = _edMpSetIdxs(_mbLa);
+        if (_mbSet) {
+          _mbSet.forEach(i => {
             const _gm = edLayers[i];
             if (_gm) {
               _gm._motionPathEnd = _endVal; _gm._motionPathAccel = _accelVal;
               _gm._motionPathOrient = _orientVal;
               if (!_orientVal) delete _gm._pathCurRotDeg;
               if (_tmrOn) { if (_tmrSec > 0) _gm._motionPathDelay = _tmrSec; else delete _gm._motionPathDelay; }
-              if (_aniOn) { if (_mpbehAnimOnce) _gm._motionAnimOnce = true; else delete _gm._motionAnimOnce; }
+              if (_aniOn) {
+                if (_mpbehAnimMode === 'once') _gm._motionAnimOnce = true; else delete _gm._motionAnimOnce;
+                if (_mpbehAnimMode === 'before' || _mpbehAnimMode === 'after') _gm._motionAnimOrder = _mpbehAnimMode; else delete _gm._motionAnimOrder;
+              }
             }
           });
         }
@@ -46098,10 +46305,13 @@ function EditorView_init(){
       document.querySelectorAll('#edMpBehaviourModal .mpbeh-section').forEach(s => s.classList.remove('open'));
       if (!_isOpen) _sec.classList.add('open');
     });
-    // «Animación»: dos casillas excluyentes — «Ejecutar continuamente» (predeterminada, como funciona hoy) y «Ejecutar
-    // una sola vez». Tocar la que ya está marcada la deja marcada (nunca quedan las dos vacías): _mpbehAnimSync reescribe ambas.
-    $('mpbeh-anim-loop')?.addEventListener('change', () => { _mpbehAnimOnce = false; _mpbehAnimSync(); });
-    $('mpbeh-anim-once')?.addEventListener('change', () => { _mpbehAnimOnce = true;  _mpbehAnimSync(); });
+    // «Animación»: casillas excluyentes — «Ejecutar continuamente» (predeterminada, como funciona hoy), «Ejecutar una sola vez»
+    // y (v43.19) «Ejecutar antes / después de trayectoria». Tocar la que ya está marcada la deja marcada (nunca quedan todas
+    // vacías): _mpbehAnimSync reescribe las cuatro.
+    $('mpbeh-anim-loop')?.addEventListener('change',   () => { _mpbehAnimMode = 'loop';   _mpbehAnimSync(); });
+    $('mpbeh-anim-once')?.addEventListener('change',   () => { _mpbehAnimMode = 'once';   _mpbehAnimSync(); });
+    $('mpbeh-anim-before')?.addEventListener('change', () => { _mpbehAnimMode = 'before'; _mpbehAnimSync(); });
+    $('mpbeh-anim-after')?.addEventListener('change',  () => { _mpbehAnimMode = 'after';  _mpbehAnimSync(); });
 
     // Temporizador: slider 0–60 s (paso 0,5) + campo numérico (décimas al teclear;
     // el número escrito manda aunque supere el tope del slider) — mismo criterio
@@ -49730,6 +49940,7 @@ function _bibRenderPanel(panel) {
 
         // Paso 3: actualizar sub-capas con nuevas referencias y nuevos UIDs propios
         _grpLas.forEach(la => {
+          delete la._mpLink;   // v43.19: una plantilla de la biblioteca no arrastra vínculos de multiselección (el grupo ya los une)
           if (la.type === 'fill' || la.type === 'pencil' || la.type === 'watercolor'||la.type==='oil') {
             if (la._drawLayerId && _uidRemap.has(la._drawLayerId)) {
               la._drawLayerId = _uidRemap.get(la._drawLayerId);
@@ -49758,6 +49969,7 @@ function _bibRenderPanel(panel) {
         if (!newLayer) { edToast(I18n.t('ed_errInsertObject')); return; }
         _adaptLayerOrientation(newLayer);
         delete newLayer._fusionId;
+        delete newLayer._mpLink;   // v43.19: ver arriba (grupo de la biblioteca)
         // Helper: restaurar una sub-capa del grupo desde el entry de biblioteca
         function _bibRestoreGroupLayer(entryData, LayerClass, prefix, newUid) {
           if (!entryData || !entryData.dataUrl) return;

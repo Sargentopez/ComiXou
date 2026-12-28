@@ -1046,6 +1046,10 @@ const TRANSLATIONS = {
     gcp_pathAnimLoop:       "Ejecutar continuamente",
     gcp_pathAnimOnce:       "Ejecutar una sola vez",
     gcp_pathAnimHint:       "Con «una sola vez» la animación se reproduce una vez y se queda en su último fotograma; la trayectoria sigue ejecutándose",
+    gcp_pathAnimBefore:     "Ejecutar antes de trayectoria",
+    gcp_pathAnimAfter:      "Ejecutar después de trayectoria",
+    gcp_pathAnimSeqHint:    "«Antes»: primero la animación y luego la trayectoria, con la animación en su último fotograma. «Después»: primero la trayectoria, con la animación en su primer fotograma, y luego la animación. Solo se ejecutan a la vez si los temporizadores lo exigen",
+    gcp_pathTimerAnimHint:  "Con una animación: animación y trayectoria arrancan juntas cuando se cumplen este temporizador y el de la animación. Con «antes / después de trayectoria», cada una va a su hora",
     gcp_saveBehavior:       "Guardar ✓",
 
     // Editor general — modales proyecto/guardado/atajos/ayuda/camara (Trozo D)
@@ -2742,6 +2746,10 @@ const TRANSLATIONS = {
     gcp_pathAnimLoop:       "Run continuously",
     gcp_pathAnimOnce:       "Run only once",
     gcp_pathAnimHint:       "With “only once” the animation plays once and stays on its last frame; the path keeps running",
+    gcp_pathAnimBefore:     "Run before path",
+    gcp_pathAnimAfter:      "Run after path",
+    gcp_pathAnimSeqHint:    "“Before”: the animation plays first, then the path, with the animation on its last frame. “After”: the path runs first, with the animation on its first frame, then the animation plays. They only overlap when the timers require it",
+    gcp_pathTimerAnimHint:  "With an animation: animation and path start together once this timer and the animation's timer have both elapsed. With “before / after path”, each one runs at its own time",
     gcp_saveBehavior:       "Save ✓",
 
     // General editor — project/save/shortcuts/help/camera modals (Chunk D)

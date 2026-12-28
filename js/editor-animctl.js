@@ -57,6 +57,11 @@
    v42.21 — «Animación → Ejecutar una sola vez» (_motionAnimOnce, modal Comportamiento de la trayectoria): en modo sincronizado la
    animación cuenta sus ciclos de forma acumulada y se queda en su último fotograma mientras la trayectoria sigue (AnimClock.mpSyncFrame
    con animOnce + AnimClock.onceWarpRawT para las pausas T). Reflejado aquí en syncState y evaluate, igual que en el visor y el lector.
+   v43.19 — Trayectorias: (1) el CONJUNTO de una trayectoria es el grupo y/o la multiselección vinculada (_mpLink): AnimClock.mpMemberIdxs;
+   con una animación en el conjunto, ella (la líder, AnimClock.mpLeader) lleva el tiempo y mueve a todos; (2) el Temporizador de la
+   trayectoria (_motionPathDelay) también vale para animaciones: animación y recorrido atados arrancan a la hora MAYOR de ese y el de
+   inicio de la animación (syncState); (3) «Ejecutar antes / después de trayectoria» (_motionAnimOrder): AnimClock.seqEval, la misma
+   función pura que usan el visor y el lector (evaluate, rama «sq»).
    ============================================================ */
 
 const EdAnimCtl = (() => {
@@ -169,7 +174,7 @@ const EdAnimCtl = (() => {
         pe = RD > 0 ? KC : u;                       // con reinicio pendiente la trayectoria se congela
       }
     }
-    return { idx, fade, pe };
+    return { idx, fade, pe, j };
   }
 
   // ── Trayectoria SINCRONIZADA con la animación (ciclos): el recorrido dirige el fotograma ──
@@ -177,14 +182,15 @@ const EdAnimCtl = (() => {
   // Devuelve { idx, fade, e, totalMs }: e = ms del recorrido en este ciclo (ya acotado en el congelado).
   function syncState(l, P, G, t) {
     const S = P ? P.S : 0;
+    const S0 = Math.max(S, _pos(l._motionPathDelay) * 1000);   // v43.19: animación y recorrido atados arrancan a la hora mayor de los dos temporizadores
     const totalMs = G.cycles * G.cycleDurMs;        // rawT = 1
     const pathEnd = l._motionPathEnd || 'restart';
     const RD = P ? P.RD : 0;
     // En modo «Detener» con reinicio automático: al terminar el recorrido todo queda congelado RD ms y vuelve a empezar.
     const frozen = pathEnd === 'stop' && RD > 0;
     let x = 0, j = 0, e = 0;
-    if (t >= S) {
-      x = t - S;
+    if (t >= S0) {
+      x = t - S0;
       if (frozen) { const Pd = totalMs + RD; j = Math.floor(x / Pd); x -= j * Pd; }
       e = frozen ? Math.min(x, totalMs) : x;
     }
@@ -249,18 +255,37 @@ const EdAnimCtl = (() => {
     const store = (opts && opts.store) || null;
     const map = new Map();
     const owners = [];
+    const isAnimFn = (typeof _edMpIsAnim === 'function') ? _edMpIsAnim : (m => !!frameSource(m, ov));
     for (let i = 0; i < layers.length; i++) {
       const l = layers[i];
       if (!l) continue;
       const hasPath = !!(l._motionPath && l._motionPath.length >= 2);
       const fs = frameSource(l, ov);
       if (!hasPath && !fs) continue;
+      // v43.19 — conjunto con una animación: la líder lleva el tiempo y mueve a todos (igual que el visor y el lector); los miembros
+      // que no son animación no se evalúan por su cuenta. «sq» = parámetros de la secuencia «antes / después» (o null).
+      let sq = null;
+      if (hasPath) {
+        const ldr = AnimClock.mpLeader(layers, l, isAnimFn);
+        if (ldr && ldr !== l && !isAnimFn(l)) continue;
+        if (ldr && AnimClock.seqMode(ldr)) sq = { p: AnimClock.seqParams(l, ldr), isLead: l === ldr };
+      }
       const st = { idx: null, fade: null, px: null, py: null, rot: null, oc: null };
       map.set(l, st);
       const P = fs ? animParams(l, fs) : null;
+      if (sq && sq.p && P && !(sq.p.nF > 0)) { sq.p.nF = P.n; sq.p.cum = P.cum; sq.p.C = P.C; }   // fotogramas leídos aparte (hoja contigua)
       if (!hasPath) {
         const a = animState(P, t);
         st.idx = a.idx; st.fade = a.fade;
+      } else if (sq && sq.p) {
+        const r = AnimClock.seqEval(sq.p, t);
+        if (fs) { st.idx = r.frame; st.fade = r.fade; }
+        if (sq.isLead) {
+          const closedQ = l._motionPathClosed || false;
+          const relQ = AnimClock.pathPositionAt(l._motionPath, closedQ, r.relT, pw, ph);
+          const angQ = l._motionPathOrient ? AnimClock.pathOrientDelta(l._motionPath, closedQ, r.relT, pw, ph) : null;
+          if (relQ) owners.push({ l, i, rel: relQ, ang: angQ });
+        }
       } else {
         const closed = l._motionPathClosed || false;
         // Misma regla que _edViewerMpTick: ciclos guardados → recorrido sincronizado con la animación.
@@ -288,12 +313,14 @@ const EdAnimCtl = (() => {
           let pe;
           if (P) {
             const a = animState(P, t);
-            st.idx = a.idx; st.fade = a.fade; pe = a.pe;
+            st.idx = a.idx; st.fade = a.fade;
+            // v43.19: el recorrido arranca a la hora mayor de S y del temporizador de la trayectoria (solo la primera vez: los reinicios no esperan)
+            pe = (a.j === 0) ? Math.max(0, a.pe - Math.max(0, _pos(l._motionPathDelay) * 1000 - P.S)) : a.pe;
           } else {
             // Sin fotogramas cargados: una animación aún sin montar espera su retardo de inicio; un objeto
             // normal espera su «Temporizador» (_motionPathDelay), ver _edMpDelayMs.
             const isAnim = (typeof _edMpIsAnim === 'function') && _edMpIsAnim(l);
-            const start = isAnim ? (l.type === 'image' ? _pos(l._gcpStartDelay) * 1000 : 0)
+            const start = isAnim ? Math.max(l.type === 'image' ? _pos(l._gcpStartDelay) * 1000 : 0, (typeof _edMpAnimTimerMs === 'function') ? _edMpAnimTimerMs(l) : 0)
                                  : ((typeof _edMpDelayMs === 'function') ? _edMpDelayMs(l, layers) : 0);
             pe = Math.max(0, t - start);
           }
@@ -314,9 +341,7 @@ const EdAnimCtl = (() => {
         : {});
       owners.forEach(o => {
         const l = o.l;
-        const gidx = l.groupId
-          ? layers.reduce((acc, l2, i2) => { if (l2 && l2.groupId === l.groupId) acc.push(i2); return acc; }, [])
-          : null;
+        const gidx = AnimClock.mpMemberIdxs(layers, l);   // v43.19: grupo + multiselección vinculada (_mpLink)
         AnimClock.applyPathOffset(proxies, proxies[o.i], gidx, o.rel, o.ang, pw, ph);
       });
       proxies.forEach((p, i) => {

@@ -4553,7 +4553,7 @@ function _layerPathRotDeg(la) {
 function _animTickOne(layer, now){
   let panelChanged = false;
   if (layer._animReady && layer._animFrames && layer._animFrames.length > 1) {
-    const _animMpSync = layer._motionPath && layer._motionCycles != null;
+    const _animMpSync = layer._motionPath && (layer._motionCycles != null || AnimClock.seqMode(layer));   // v43.19: o en secuencia «antes / después»
     // Actualizar fade activo (fade-in / fade-out)
     if (layer._animFadeStart != null) {
       const _fp = Math.min((now - layer._animFadeStart) / (layer._animFadeDur || 300), 1);
@@ -4689,6 +4689,42 @@ function _animTickOne(layer, now){
   return panelChanged;
 }
 
+// v43.19 — Un paso del lector para una animación (o el recorrido de su conjunto) en modo «antes / después de trayectoria»: réplica de
+// _edViewerSeqStep (editor.js) — mantener sincronizadas. Todo sale de AnimClock.seqEval(t), t = ms desde que se llegó a la hoja
+// (layer._seqT0, lo fija _resetPanelAnims). layer = capa que se atiende; ldr = la animación líder del conjunto. true = hay que repintar.
+function _rSeqStep(panel, pi, layer, ldr, now) {
+  if (layer._seqDone) return false;                   // todo terminado y ya pintado
+  const sp = AnimClock.seqParams(layer, ldr);
+  if (!sp) return false;
+  if (layer._seqT0 == null) layer._seqT0 = now;
+  const r = AnimClock.seqEval(sp, now - layer._seqT0);
+  let upd = false;
+  if (layer._gifReady && layer._gifFrames && layer._gifOc && r.frame !== layer._gifIdx) {
+    layer._gifIdx = r.frame;
+    layer._gifOc.getContext('2d').putImageData(layer._gifFrames[r.frame].imageData, 0, 0);
+    upd = true;
+  }
+  if (layer._animReady && layer._animFrames && layer._animOc && r.frame !== layer._animIdx) {
+    layer._animIdx = r.frame;
+    AnimProc.blit(layer._animFrames[r.frame], layer._animOc);
+    upd = true;
+  }
+  const want = (r.fade == null) ? null : r.fade * (layer.opacity !== undefined ? layer.opacity : 1);
+  if (want !== (layer._animFadeOpacity == null ? null : layer._animFadeOpacity)) { layer._animFadeOpacity = want; upd = true; }
+  if (layer === ldr) {
+    if (r.pathStopped) layer._pathStopped = true; else delete layer._pathStopped;
+    const { pw, ph } = _panelDims(pi);
+    const closed = layer._motionPathClosed || false;
+    const pos = _pathPositionAt(layer._motionPath, closed, r.relT, pw, ph);
+    if (pos) {
+      const ang = layer._motionPathOrient ? _pathOrientDelta(layer._motionPath, closed, r.relT, pw, ph) : null;
+      if (AnimClock.applyPathOffset(panel.layers, layer, AnimClock.mpMemberIdxs(panel.layers, layer), pos, ang, pw, ph)) upd = true;
+    }
+  }
+  if (r.done) layer._seqDone = true;
+  return upd;
+}
+
 // ── Animación GIF en el reproductor ─────────────────────────────────────────
 function _readerGifTick() {
   const now = Date.now();
@@ -4774,10 +4810,17 @@ function _rMpSyncFrame(rawT, cycles, totalF, stopAtEnd, repeatCnt, pathEnd, circ
         // La trayectoria arranca de cero cada vez que _resetPanelAnims es llamado al
         // navegar a ese panel.
         if (pi !== RS.idx) return;
+        // v43.19 — conjunto (grupo / multiselección vinculada) con una animación: la animación LÍDER lleva el tiempo y mueve a todo el
+        // conjunto; los miembros que no son animación no se mueven por su cuenta (antes arrancaban solos y se pisaban con la animación).
+        // «Ejecutar antes / después de trayectoria»: AnimClock.seqEval (réplica de _edViewerSeqStep, editor.js).
+        const _ldrR = AnimClock.mpLeader(panel.layers, layer, _rMpIsAnim);
+        if (_ldrR && _ldrR !== layer && !_rMpIsAnim(layer)) return;
+        if (_ldrR && AnimClock.seqMode(_ldrR)) { if (_rSeqStep(panel, pi, layer, _ldrR, now)) panelChanged = true; return; }
         if (!layer._pathStartTime) {
           // Esperar al temporizador de inicio junto con la animación
           if (layer._animStartAt && now < layer._animStartAt) return;
-          layer._pathStartTime = now;
+          // v43.19: y al temporizador de la trayectoria de la animación (_pathDueAt): arrancan juntas a la hora MAYOR de los dos
+          layer._pathStartTime = Math.max(now, layer._pathDueAt || 0);
         }
         // Congelar trayectoria durante el periodo de espera del reinicio.
         // _animRestartAt indica que la animación está esperando para reiniciarse;
@@ -4891,9 +4934,7 @@ function _rMpSyncFrame(rawT, cycles, totalF, stopAtEnd, repeatCnt, pathEnd, circ
             const _mpAngleDegR = layer._motionPathOrient
               ? _pathOrientDelta(layer._motionPath, _mpClosed, _mpRelT, _mpPw, _mpPh)
               : null;
-            const _mpGidxsR = layer.groupId
-              ? (panel.layers||[]).reduce((acc,l2,i2)=>{ if (l2 && l2.groupId===layer.groupId) acc.push(i2); return acc; }, [])
-              : null;
+            const _mpGidxsR = AnimClock.mpMemberIdxs(panel.layers, layer);   // v43.19: grupo + multiselección vinculada (_mpLink)
             // AnimClock.applyPathOffset: misma función que usa el visor interno
             // y el editor de trayectorias — mueve el objeto suelto o, si forma
             // parte de un grupo, a TODOS sus compañeros (con o sin orientación
@@ -7419,8 +7460,16 @@ function _rMpDelayMs(layer, layers) {
   if (_rMpIsAnim(layer)) return 0;
   const sec = +layer._motionPathDelay;
   if (!(sec > 0)) return 0;
-  if (layer.groupId && layers && layers.some(m => m && m.groupId === layer.groupId && _rMpIsAnim(m))) return 0;
+  // v43.19: el conjunto es el grupo y/o la multiselección vinculada (_mpLink); con una animación manda ella (ver _rMpAnimTimerMs)
+  if (layers) { const _ix = AnimClock.mpMemberIdxs(layers, layer); if (_ix.some(i => layers[i] && layers[i] !== layer && _rMpIsAnim(layers[i]))) return 0; }
   return Math.round(sec * 1000);
+}
+// v43.19 — Temporizador (ms) de la trayectoria de una ANIMACIÓN (o de la líder de su conjunto): en «continuamente» / «una sola vez»
+// animación y recorrido arrancan JUNTOS a la hora mayor de este y el de inicio de la animación (réplica de _edMpAnimTimerMs, editor.js).
+function _rMpAnimTimerMs(layer) {
+  if (!layer || !layer._motionPath || layer._motionPath.length < 2) return 0;
+  const sec = +layer._motionPathDelay;
+  return sec > 0 ? Math.round(sec * 1000) : 0;
 }
 
 function _resetPanelAnims(idx) {
@@ -7430,7 +7479,11 @@ function _resetPanelAnims(idx) {
   // alguna de sus contiguas, que asoman al deslizar, tiene animaciones).
   if (_plVisibleAnimated(idx)) _ensureGifLoop();
   _plActivateSeqs(panel); // v41.78: las animaciones nativas de la hoja a la que se llega empiezan a decodificar por delante de la reproducción
+  const _seqNow = Date.now();   // v43.19: instante de llegada a la hoja = origen del tiempo de «antes / después de trayectoria»
   (panel.layers || []).forEach(layer => {
+    const _seqLd = layer._motionPath ? AnimClock.mpLeader(panel.layers, layer, _rMpIsAnim) : null;
+    const _isSeq = !!(_seqLd && AnimClock.seqMode(_seqLd));
+    if (layer._motionPath) { layer._seqT0 = _seqNow; delete layer._seqDone; }
     if (layer._gifReady) {
       layer._gifIdx      = 0;
       layer._gifLastTick = Date.now(); // iniciar tick desde ahora
@@ -7464,7 +7517,9 @@ function _resetPanelAnims(idx) {
       layer._animFadeStart   = null;
       layer._animFadeDir     = null;
       // Temporizador de inicio: si _gcpStartDelay > 0, no arrancar hasta que pase el tiempo
-      const _initDelay = (layer._gcpStartDelay || 0) * 1000;
+      // v43.19: en «antes / después» el retardo de inicio (y la aparición gradual) los resuelve AnimClock.seqEval, no _animStartAt
+      const _initDelay = _isSeq ? 0 : (layer._gcpStartDelay || 0) * 1000;
+      if (_isSeq && (layer._gcpStartDelay || 0) > 0 && layer._gcpInvisBeforeStart) layer._animFadeOpacity = 0;
       if (_initDelay > 0) {
         layer._animLastTick = null;           // no empezar aún
         layer._animStartAt  = Date.now() + _initDelay;
@@ -7480,12 +7535,16 @@ function _resetPanelAnims(idx) {
     }
     // Trayectoria: reiniciar — si hay delay de inicio, el path espera junto a la animación
     if (layer._motionPath && layer._motionPath.length >= 2) {
-      const _hasDelay = (layer._gcpStartDelay || 0) > 0;
+      const _hasDelay = !_isSeq && (layer._gcpStartDelay || 0) > 0;
       // Temporizador de la trayectoria (objetos que no son animación): _pathStartTime queda
       // en el FUTURO (ahora + espera) y _readerGifTick mantiene el objeto en su punto de
       // salida hasta entonces. Una sola Date.now() por capa; los miembros de un grupo
       // comparten el mismo valor de espera → arrancan a la vez (salvo el redondeo de ms).
-      layer._pathStartTime = _hasDelay ? null : Date.now() + _rMpDelayMs(layer, panel.layers);
+      // v43.19 — animación con temporizador de trayectoria: _pathDueAt = la hora a la que puede arrancar (si además tiene retardo de
+      // inicio, _readerGifTick espera a las dos: toma la mayor); sin retardo de inicio, _pathStartTime ya queda en esa hora.
+      const _dueMs = _rMpIsAnim(layer) ? _rMpAnimTimerMs(layer) : 0;
+      layer._pathDueAt = _dueMs > 0 ? _seqNow + _dueMs : 0;
+      layer._pathStartTime = _hasDelay ? null : Date.now() + _rMpDelayMs(layer, panel.layers) + (layer._pathDueAt ? Math.max(0, layer._pathDueAt - Date.now()) : 0);
       delete layer._pathStopped;
       delete layer._mpInvisTriggered; // permitir que "Invisibilidad → Al final" pueda dispararse de nuevo
       layer._pathCurX = layer.x || 0.5;
@@ -7523,7 +7582,7 @@ function _rAnimGateArm(idx) {
   RS._animGate = null;
   const panel = RS.panels[idx];
   if (panel && idx === RS.idx && !panel.isCredits && typeof AnimClock !== 'undefined' && AnimClock.finiteRemainingMs) {
-    const now = Date.now(), d = _panelDims(idx), c = { now, pw: d.pw, ph: d.ph };
+    const now = Date.now(), d = _panelDims(idx), c = { now, pw: d.pw, ph: d.ph, layers: panel.layers };   // v43.19: layers → conjuntos con animación
     let ms = 0;
     (panel.layers || []).forEach(l => {
       if (!l || l.hidden) return;   // una capa oculta no se ve: lo suyo no se espera

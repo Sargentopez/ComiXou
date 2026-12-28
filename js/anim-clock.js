@@ -517,6 +517,176 @@ const AnimClock = (() => {
     return true;
   }
 
+  // ── v43.19 — Conjunto de una trayectoria: grupo (groupId) + vínculo de multiselección (_mpLink) ───────────────────────
+  // Petición de Alberto (2026-12-28): una trayectoria añadida con una multiselección debe afectar a TODOS sus componentes «como
+  // si fuera un grupo». Sin agrupar de verdad (eso cambiaría cómo se selecciona, mueve o borra lo que él ha seleccionado), las capas
+  // de esa multiselección comparten un identificador _mpLink que escribe el editor al guardar la trayectoria (y que se copia al
+  // duplicar/pegar, ver _edMpRemapLinks en editor.js). El «conjunto» de una capa = ella + todo lo que comparte con ella groupId
+  // o _mpLink, con cierre transitivo (un grupo dentro de una multiselección se mueve entero). Es la ÚNICA definición: el visor, el
+  // lector, el control de animaciones y el editor la usan, y por eso el resultado es el mismo en los tres motores.
+  // Devuelve los índices (ascendentes, incluida l) o [] si l va suelta — el mismo contrato que el memberIdxs de applyPathOffset.
+  function mpMemberIdxs(layers, l) {
+    if (!layers || !l) return [];
+    if (!l.groupId && !l._mpLink) return [];
+    const gids = new Set(), lks = new Set(), out = new Set();
+    if (l.groupId) gids.add(l.groupId);
+    if (l._mpLink) lks.add(l._mpLink);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (let i = 0; i < layers.length; i++) {
+        const m = layers[i];
+        if (!m || out.has(i)) continue;
+        if ((m.groupId && gids.has(m.groupId)) || (m._mpLink && lks.has(m._mpLink))) {
+          out.add(i); grew = true;
+          if (m.groupId) gids.add(m.groupId);
+          if (m._mpLink) lks.add(m._mpLink);
+        }
+      }
+    }
+    return Array.from(out).sort((a, b) => a - b);
+  }
+  // Capa que GOBIERNA el tiempo de un conjunto con animación: la primera animación (por índice) del conjunto de l, o l misma si es
+  // una animación suelta; null si en su conjunto no hay ninguna. isAnim: el predicado propio de cada motor (_edMpIsAnim / _rMpIsAnim).
+  // Los miembros que no son animación no se mueven por su cuenta: los mueve la líder con applyPathOffset (todo el conjunto a la vez),
+  // así el temporizador de inicio de la animación, el de la trayectoria y el orden antes/después valen para todos por igual.
+  function mpLeader(layers, l, isAnim) {
+    if (!l) return null;
+    const idxs = mpMemberIdxs(layers, l);
+    if (!idxs.length) return isAnim(l) ? l : null;
+    for (let k = 0; k < idxs.length; k++) { const m = layers[idxs[k]]; if (m && isAnim(m)) return m; }
+    return null;
+  }
+
+  // ── v43.19 — Secuencia animación ⇄ trayectoria: «Ejecutar antes de trayectoria» / «Ejecutar después de trayectoria» ──────
+  // Petición de Alberto (2026-12-28), opciones de «Animación» del comportamiento de la trayectoria (campo _motionAnimOrder):
+  //  · 'before' («antes»): se ejecuta la animación y DESPUÉS la trayectoria, con la animación quieta en su ÚLTIMO fotograma.
+  //  · 'after' («después»): se ejecuta la trayectoria con la animación quieta en su PRIMER fotograma y DESPUÉS la animación.
+  // Los temporizadores se cuentan desde que se llega a la hoja: el de la animación (_gcpStartDelay, S) y el de la trayectoria
+  // (_motionPathDelay, D). Sin temporizador, lo segundo arranca cuando acaba lo primero. CON temporizador puede haber conflicto: en
+  // «antes», la trayectoria programada para empezar cuando la animación aún no ha terminado (D < fin de la animación); en «después», la
+  // animación programada para empezar antes de que acabe la trayectoria (S < fin de la trayectoria). Solo en esos casos se solapan,
+  // para que se cumplan TODOS los temporizadores. Todo es función pura del instante t (ms desde que se llega a la hoja): la usan el
+  // visor, el lector, la vista previa del editor y el control de animaciones (editor-animctl.js), y por eso coinciden.
+  // Decisiones de diseño (documentadas en la nota de la versión): una animación con repeticiones infinitas cuenta UNA pasada (si no
+  // el segundo paso no llegaría nunca); en «después», «Reiniciar» cuenta como «Detener» (se recorre una vez y se queda al final) y
+  // «Rebobinar» es ida y vuelta; en la secuencia la animación y el recorrido no van atados, así que no se aplican las pausas por
+  // fotograma (T) al recorrido; «reiniciar tras N s» (_gcpRestartDelay) repite la secuencia entera cuando termina.
+  const SEQ_FADE_IN_MS = 300, SEQ_FADE_OUT_MS = 150;     // los mismos fundidos que usan el visor y el lector (_doStart / _animTickOne)
+  // Modo de la capa ('before' | 'after') o null: sin trayectoria o con el comportamiento de siempre (continuo / una sola vez).
+  // anyPath: no exige la trayectoria guardada en la capa (la vista previa del editor trabaja con la que se está dibujando).
+  function seqMode(l, anyPath) {
+    return (l && (anyPath || (l._motionPath && l._motionPath.length >= 2)) && (l._motionAnimOrder === 'before' || l._motionAnimOrder === 'after'))
+      ? l._motionAnimOrder : null;
+  }
+  // Parámetros de seqEval. l = la animación (fotogramas, repeticiones, retardo de inicio, invisibilidad…); lead = la capa que gobierna
+  // el recorrido del conjunto (ciclos, duración de ciclo, fin, aceleración, temporizador) — la misma l salvo en un conjunto con varias
+  // animaciones. opts.noTimers: sin temporizadores ni reinicio (vista previa del editor de trayectorias). null si no hay modo.
+  function seqParams(l, lead, opts) {
+    lead = lead || l;
+    const mode = seqMode(lead, !!(opts && opts.anyPath));
+    if (!mode || !l) return null;
+    const pos = v => (v > 0 ? v : 0);
+    const noT = !!(opts && opts.noTimers);
+    const nF  = layerTotalFrames(l);
+    const cum = nF > 0 ? layerCumTimeMs(l, nF) : null;
+    const C   = cum ? cum[nF] : pos(+l._motionCyclesDur);
+    const nFl = layerTotalFrames(lead);
+    const Cl  = nFl > 0 ? layerCumTimeMs(lead, nFl)[nFl] : (pos(+lead._motionCyclesDur) || C);
+    const cycles = Math.max(1, +lead._motionCycles || 1);
+    return {
+      mode, nF, cum, C, holds: l._gcpFrameHolds || null,
+      S: noT ? 0 : pos(+l._gcpStartDelay) * 1000,
+      D: noT ? 0 : pos(+lead._motionPathDelay) * 1000,
+      RD: noT ? 0 : pos(+l._gcpRestartDelay) * 1000,
+      stopAtEnd: !!l._gcpStopAtEnd, R: Math.max(0, Math.ceil(+l._gcpRepeatCount || 0)), circ: !!l._gcpCircularEnd,
+      invB: !!l._gcpInvisBeforeStart, invE: !!l._gcpInvisAtEnd, grad: l._gcpInvisGradual !== false,
+      Tp: Math.max(1, cycles * (Cl || C)),                 // ms de UN recorrido de la trayectoria
+      pathEnd: lead._motionPathEnd || 'restart', accel: lead._motionPathAccel || 'none'
+    };
+  }
+  // Instantes (ms) de la secuencia con los temporizadores S y D dados: { startA, endA, startP, endP } (endP/endA = Infinity si no acaba).
+  function seqTimes(p, S, D) {
+    const dA = p.C > 0 ? (p.stopAtEnd ? 1 : Math.max(1, p.R)) * p.C : 0;     // reproducción de la animación (infinita = 1 pasada)
+    let startA, endA, startP, endP;
+    if (p.mode === 'after') {
+      startP = D;
+      endP   = startP + (p.pathEnd === 'rewind' ? 2 : 1) * p.Tp;               // un recorrido (rebobinar = ida y vuelta)
+      startA = S > 0 ? S : endP;                                               // con temporizador: a su hora, aunque solape
+      endA   = startA + dA;
+    } else {
+      startA = S;
+      endA   = startA + dA;
+      startP = D > 0 ? D : endA;                                               // con temporizador: a su hora, aunque solape
+      endP   = p.pathEnd === 'stop' ? startP + p.Tp : Infinity;                // «Reiniciar» y «Rebobinar» no acaban nunca
+    }
+    return { startA, endA, startP, endP };
+  }
+  // Estado de la secuencia en el instante t (ms desde que se llega a la hoja):
+  //   frame       fotograma de la animación
+  //   fade        factor de opacidad relativa (null = la natural, 0 = invisible, 0..1 = aparición/desvanecimiento)
+  //   relT        fracción de la trayectoria (0..1, con aceleración) — 0 mientras no ha empezado
+  //   pathStarted / pathStopped / animPhase (0 espera · 1 reproduciendo · 2 terminada) / done (todo acabado) / run (0 = primera vez)
+  function seqEval(p, t) {
+    let tt = t > 0 ? t : 0, S = p.S, D = p.D, run = 0;
+    let T = seqTimes(p, S, D);
+    const E1 = Math.max(T.endA, T.endP);
+    if (p.RD > 0 && isFinite(E1) && tt >= E1 + p.RD) {
+      // Reinicio automático: vuelve a empezar la secuencia SIN el temporizador de la trayectoria; el de la animación solo se repite
+      // si es «invisible hasta el inicio» (el mismo criterio que el reinicio de una animación suelta, ver animParams → SD2).
+      S = (p.invB && p.S > 0) ? p.S : 0; D = 0;
+      T = seqTimes(p, S, D);
+      const per = Math.max(T.endA, T.endP) + p.RD, x = tt - (E1 + p.RD);
+      run = 1 + Math.floor(x / per);
+      tt = x % per;
+    }
+    // — fotograma —
+    let frame = 0;
+    if (p.nF > 0) {
+      if (tt >= T.endA) frame = (p.circ && !p.stopAtEnd && p.R > 0) ? 0 : p.nF - 1;
+      else if (tt >= T.startA && p.cum && p.C > 0)
+        frame = Math.min(Math.floor(frameProgressAt(p.cum, p.nF, (tt - T.startA) % p.C, p.holds)), p.nF - 1);
+    }
+    // — opacidad: invisible hasta el inicio (solo con retardo) y desvanecimiento al final (solo con repeticiones finitas) —
+    let fade = null;
+    if (p.invB && S > 0) {
+      if (tt < T.startA) fade = 0;
+      else if (p.grad && tt - T.startA < SEQ_FADE_IN_MS) fade = (tt - T.startA) / SEQ_FADE_IN_MS;
+    }
+    if (p.invE && p.R > 0 && tt >= T.endA) fade = p.grad ? Math.max(0, 1 - (tt - T.endA) / SEQ_FADE_OUT_MS) : 0;
+    // — trayectoria —
+    let relT = 0, pathStopped = false;
+    const pathStarted = tt >= T.startP;
+    if (pathStarted) {
+      const x = (tt - T.startP) / p.Tp;
+      if (p.mode === 'after') {
+        const rw = p.pathEnd === 'rewind', lim = rw ? 2 : 1;
+        pathStopped = x >= lim;
+        relT = pathPhaseAt(Math.min(x, lim), rw ? 'rewind' : 'stop', p.accel, false, null).relT;
+      } else {
+        const ph = pathPhaseAt(x, p.pathEnd, p.accel, false, null);
+        relT = ph.relT; pathStopped = !!ph.justStopped;
+      }
+    }
+    const E = Math.max(T.endA, T.endP);
+    return {
+      frame, fade, relT, pathStarted, pathStopped,
+      animPhase: tt < T.startA ? 0 : (tt < T.endA ? 1 : 2),
+      done: !(p.RD > 0) && isFinite(E) && tt >= E, run, T, tt
+    };
+  }
+  // ms (desde que se llega a la hoja) hasta que TERMINA lo que tiene final en la secuencia, 0 = nada que esperar (lo usa el bloqueo
+  // de avance del lector). Como en el resto de casos: lo que se reinicia solo no bloquea, y un recorrido que reinicia o rebobina en
+  // «antes» no acaba (solo cuenta el final de la animación).
+  function seqGateEndMs(p) {
+    if (!p || p.RD > 0) return 0;
+    const T = seqTimes(p, p.S, p.D);
+    let e = 0;
+    if (p.C > 0 && isFinite(T.endA)) e = Math.max(e, T.endA);
+    if (isFinite(T.endP)) e = Math.max(e, T.endP);
+    return e;
+  }
+
   // ── v42.90 — Bloqueo de avance del lector: ¿cuánto falta para que TERMINE lo que anima una capa? ──────────────────────
   // Petición de Alberto: durante la lectura se pasaban hojas antes de que sus animaciones se hubieran reproducido; si la hoja tiene
   // animaciones que NO son infinitas, no se debe poder avanzar hasta que acaben (reader/reader.js, _rAnimGateArm). Esta función decide,
@@ -555,6 +725,16 @@ const AnimClock = (() => {
     const pathEnd   = la._motionPathEnd || 'restart';
     let end = 0;
 
+    // v43.19 — «Ejecutar antes / después de trayectoria»: el final lo da la secuencia (AnimClock.seqEval); el estado que lee es el
+    // instante al que se llegó a la hoja (_seqT0, lo fija _resetPanelAnims). Un miembro que no es animación de un conjunto con
+    // animación no cuenta por su cuenta: lo mueve la animación líder (ver mpLeader).
+    if (hasPath && !frameAnim && ctx && ctx.layers && mpLeader(ctx.layers, la, m => layerTotalFrames(m) > 0)) return 0;
+    if (frameAnim && seqMode(la) && la._seqT0 != null) {
+      const sp = seqParams(la, la);
+      const left = sp ? seqGateEndMs(sp) - (now - la._seqT0) : 0;
+      return left > 0 ? left : 0;
+    }
+
     // — Animación de fotogramas libre (no gobernada por una trayectoria sincronizada) —
     if (frameAnim && !sync && (stopAtEnd || rep > 0)) {
       if (rd > 0) return 0;                          // al terminar vuelve a empezar sola (y arrastra la trayectoria): no acaba nunca
@@ -582,7 +762,8 @@ const AnimClock = (() => {
       if (durMs > 0) {
         // Arranque: _pathStartTime (puede estar en el futuro: temporizador de la trayectoria) o, mientras vale null, el retardo de
         // inicio de la animación (_animStartAt) o ya.
-        const startAt = (la._pathStartTime != null) ? la._pathStartTime : (la._animStartAt || now);
+        // v43.19: con temporizador de la trayectoria de la animación (_pathDueAt) arrancan juntas a la hora mayor de los dos
+        const startAt = (la._pathStartTime != null) ? la._pathStartTime : Math.max(la._animStartAt || now, la._pathDueAt || 0);
         end = Math.max(end, startAt + durMs - now);
       }
     }
@@ -592,7 +773,8 @@ const AnimClock = (() => {
   return {
     bezierSampleClosed, pinOrigin, pathPositionAt, pathTangentDeg, pathOrientDelta, pathArcLengthPx,
     easeT, layerCumTimeMs, getCycleDurationMs, layerTotalFrames, frameProgressAt,
-    applyHoldFreeze, mpSyncFrame, animOnceCap, onceWarpRawT, pathPhaseAt, applyPathOffset, finiteRemainingMs
+    applyHoldFreeze, mpSyncFrame, animOnceCap, onceWarpRawT, pathPhaseAt, applyPathOffset, finiteRemainingMs,
+    mpMemberIdxs, mpLeader, seqMode, seqParams, seqTimes, seqEval, seqGateEndMs
   };
 })();
 

@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v43.18</footer>
+    <footer class="app-version">v43.19</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -1041,10 +1041,13 @@ Router.register('editor', {
             </div>
           </div>
 
-          <!-- Sección: Animación (v42.21) — solo cuando el objeto de la trayectoria es una animación (o el grupo
-               contiene una): dos casillas excluyentes. «Ejecutar continuamente» = como siempre (predeterminada);
-               «Ejecutar una sola vez» = la animación se reproduce una vez, se queda en su último fotograma y la
-               trayectoria sigue ejecutándose. El JS la muestra/oculta al abrir el modal (_edMpAnimAvailable). -->
+          <!-- Sección: Animación (v42.21) — solo cuando el objeto de la trayectoria es una animación (o el conjunto
+               —grupo o multiselección— contiene una): casillas excluyentes. «Ejecutar continuamente» = como siempre
+               (predeterminada); «Ejecutar una sola vez» = la animación se reproduce una vez, se queda en su último
+               fotograma y la trayectoria sigue ejecutándose. v43.19: «Ejecutar antes de trayectoria» (primero la animación y
+               luego la trayectoria con la animación en su último fotograma) y «Ejecutar después de trayectoria» (primero la
+               trayectoria con la animación en su primer fotograma y luego la animación). El JS la muestra/oculta al abrir
+               el modal (_edMpAnimAvailable). -->
           <div class="mpbeh-section" id="mpbeh-anim-section" style="margin-top:10px;display:none">
             <button class="mpbeh-header" id="mpbeh-anim-toggle">
               <span class="mpbeh-header-label" data-i18n="gcp_pathAnimation">Animación</span>
@@ -1053,14 +1056,16 @@ Router.register('editor', {
             <div class="mpbeh-options" id="mpbeh-anim-options">
               <label class="mpbeh-check active"><input type="checkbox" id="mpbeh-anim-loop" checked><span data-i18n="gcp_pathAnimLoop">Ejecutar continuamente</span></label>
               <label class="mpbeh-check"><input type="checkbox" id="mpbeh-anim-once"><span data-i18n="gcp_pathAnimOnce">Ejecutar una sola vez</span></label>
+              <label class="mpbeh-check"><input type="checkbox" id="mpbeh-anim-before"><span data-i18n="gcp_pathAnimBefore">Ejecutar antes de trayectoria</span></label>
+              <label class="mpbeh-check"><input type="checkbox" id="mpbeh-anim-after"><span data-i18n="gcp_pathAnimAfter">Ejecutar después de trayectoria</span></label>
+              <div class="mpbeh-timer-hint mpbeh-anim-hint" data-i18n="gcp_pathAnimSeqHint">«Antes»: primero la animación y luego la trayectoria, con la animación en su último fotograma. «Después»: primero la trayectoria, con la animación en su primer fotograma, y luego la animación. Solo se ejecutan a la vez si los temporizadores lo exigen</div>
               <div class="mpbeh-timer-hint mpbeh-anim-hint" data-i18n="gcp_pathAnimHint">Con «una sola vez» la animación se reproduce una vez y se queda en su último fotograma; la trayectoria sigue ejecutándose</div>
             </div>
           </div>
 
           <!-- Sección: Temporizador — espera desde que se accede a la hoja hasta que
-               empieza la trayectoria. Solo para objetos que NO son animación (en las
-               animaciones manda el temporizador del editor de animaciones, que la
-               trayectoria ya sigue): el JS oculta esta sección en ese caso. -->
+               empieza la trayectoria. v43.19: también para animaciones (y conjuntos con una): sin «antes/después»,
+               animación y trayectoria arrancan juntas cuando se cumplen este temporizador y el de la animación. -->
           <div class="mpbeh-section" id="mpbeh-timer-section" style="margin-top:10px">
             <button class="mpbeh-header" id="mpbeh-timer-toggle">
               <span class="mpbeh-header-label" data-i18n="gcp_pathTimer">Temporizador</span>
@@ -1068,6 +1073,7 @@ Router.register('editor', {
             </button>
             <div class="mpbeh-options" id="mpbeh-timer-options">
               <div class="mpbeh-timer-hint" data-i18n="gcp_pathTimerHint">Tiempo desde que se accede a la hoja hasta que empieza la trayectoria</div>
+              <div class="mpbeh-timer-hint mpbeh-anim-hint" id="mpbeh-timer-anim-hint" data-i18n="gcp_pathTimerAnimHint" style="display:none">Con una animación: animación y trayectoria arrancan juntas cuando se cumplen este temporizador y el de la animación. Con «antes / después de trayectoria», cada una va a su hora</div>
               <div class="mpbeh-timer-row">
                 <div class="ed-slider-wrap">
                   <input type="range" id="mpbeh-timer-slider" min="0" max="60" step="0.5" value="0" data-suffix="s">
