@@ -4040,7 +4040,7 @@ function _plOnReady(panel) {
     // sus datos — textos revelados según el sentido, animaciones desde el principio y primer dibujado.
     RS.textStep = _plArrivalTextStep(panel, RS._arrDir);
     RS.fadeAlpha = 0;
-    _resetPanelAnims(pi);
+    _rArmPanel(pi);   // v43.27: en modo desplazamiento, cuando además esté quieta; en modo fijo, ya (como siempre)
     if (scroll) { scroll.activate(pi); _updateContainerTouchAction(); }
     else _resizeCanvas();
     _render();
@@ -4746,6 +4746,7 @@ function _readerGifTick() {
     // trayectorias y sus fotogramas se arman al quedar lista (_plOnReady → _resetPanelAnims). Antes el hilo bloqueado por la
     // decodificación síncrona lo ocultaba; con decodificación fuera del hilo principal el reloj corre mientras carga y adelantaba la trayectoria.
     if (panel._st && panel._st !== 'ready') return;
+    if (panel._unarmed) return;   // v43.27: hoja aparcada (llegada sin armar): se ve en su estado inicial y nada corre hasta que se arme (_rArmPanel)
     let panelChanged = _lateDirty;
     (panel.layers || []).forEach(layer => {
       // GIF importado (el ticker se suspende si el motion path con ciclos controla el frame)
@@ -5525,11 +5526,13 @@ function _startScrollReader() {
       // resetea la hoja que se abandona, así que si se vuelve a visitar más
       // tarde aparece de nuevo a tamaño normal (pedido explícito de Alberto).
       _rzReset(_canvases[_prevSI]);
+      _rParkPanel(_prevSI, RS.textStep);   // v43.27: la hoja que se deja vuelve a su estado inicial y se repinta así (al asomar de nuevo no enseña el final de su visita anterior)
       _prevSI = si;
       RS.idx  = si;
       _activateCanvas(si);
       _updateContainerTouchAction();
-      _resetPanelAnims(si); // reiniciar animaciones al llegar a un nuevo panel
+      _rParkPanel(si); _rAnimGateArm(si);   // v43.27: la nueva queda aparcada (y con el bloqueo de avance ya puesto si tiene animaciones con final)…
+      _rArmPanel(si);       // …y se arma —una sola hora para todos sus temporizadores— cuando está lista y el deslizamiento ha quedado quieto
       const np    = RS.panels[si];
       const ntxts = np?.texts || [];
       const isSeq = (np?.text_mode || 'sequential') === 'sequential';
@@ -7479,6 +7482,7 @@ function _resetPanelAnims(idx) {
   // alguna de sus contiguas, que asoman al deslizar, tiene animaciones).
   if (_plVisibleAnimated(idx)) _ensureGifLoop();
   _plActivateSeqs(panel); // v41.78: las animaciones nativas de la hoja a la que se llega empiezan a decodificar por delante de la reproducción
+  panel._unarmed = false;  // v43.27: la hoja queda armada (ver _rParkPanel / _rArmPanel); todo lo de abajo cuenta desde UNA misma hora (_seqNow)
   const _seqNow = Date.now();   // v43.19: instante de llegada a la hoja = origen del tiempo de «antes / después de trayectoria»
   (panel.layers || []).forEach(layer => {
     const _seqLd = layer._motionPath ? AnimClock.mpLeader(panel.layers, layer, _rMpIsAnim) : null;
@@ -7486,7 +7490,7 @@ function _resetPanelAnims(idx) {
     if (layer._motionPath) { layer._seqT0 = _seqNow; delete layer._seqDone; }
     if (layer._gifReady) {
       layer._gifIdx      = 0;
-      layer._gifLastTick = Date.now(); // iniciar tick desde ahora
+      layer._gifLastTick = _seqNow; // iniciar tick desde ahora
       if (layer._gifOc && layer._gifFrames && layer._gifFrames.length) {
         layer._gifOc.getContext('2d').putImageData(layer._gifFrames[0].imageData, 0, 0);
       }
@@ -7522,11 +7526,11 @@ function _resetPanelAnims(idx) {
       if (_isSeq && (layer._gcpStartDelay || 0) > 0 && layer._gcpInvisBeforeStart) layer._animFadeOpacity = 0;
       if (_initDelay > 0) {
         layer._animLastTick = null;           // no empezar aún
-        layer._animStartAt  = Date.now() + _initDelay;
+        layer._animStartAt  = _seqNow + _initDelay;
         // Invisibilidad antes del inicio
         if (layer._gcpInvisBeforeStart) { layer._animFadeOpacity = 0; }
       } else {
-        layer._animLastTick = Date.now();     // iniciar tick desde ahora
+        layer._animLastTick = _seqNow;     // iniciar tick desde ahora
         layer._animStartAt  = null;
       }
       if (layer._animOc && layer._animFrames.length) {
@@ -7538,13 +7542,13 @@ function _resetPanelAnims(idx) {
       const _hasDelay = !_isSeq && (layer._gcpStartDelay || 0) > 0;
       // Temporizador de la trayectoria (objetos que no son animación): _pathStartTime queda
       // en el FUTURO (ahora + espera) y _readerGifTick mantiene el objeto en su punto de
-      // salida hasta entonces. Una sola Date.now() por capa; los miembros de un grupo
+      // salida hasta entonces. Una sola _seqNow por capa; los miembros de un grupo
       // comparten el mismo valor de espera → arrancan a la vez (salvo el redondeo de ms).
       // v43.19 — animación con temporizador de trayectoria: _pathDueAt = la hora a la que puede arrancar (si además tiene retardo de
       // inicio, _readerGifTick espera a las dos: toma la mayor); sin retardo de inicio, _pathStartTime ya queda en esa hora.
       const _dueMs = _rMpIsAnim(layer) ? _rMpAnimTimerMs(layer) : 0;
       layer._pathDueAt = _dueMs > 0 ? _seqNow + _dueMs : 0;
-      layer._pathStartTime = _hasDelay ? null : Date.now() + _rMpDelayMs(layer, panel.layers) + (layer._pathDueAt ? Math.max(0, layer._pathDueAt - Date.now()) : 0);
+      layer._pathStartTime = _hasDelay ? null : _seqNow + _rMpDelayMs(layer, panel.layers) + (layer._pathDueAt ? Math.max(0, layer._pathDueAt - _seqNow) : 0);
       delete layer._pathStopped;
       delete layer._mpInvisTriggered; // permitir que "Invisibilidad → Al final" pueda dispararse de nuevo
       layer._pathCurX = layer.x || 0.5;
@@ -7553,6 +7557,78 @@ function _resetPanelAnims(idx) {
     }
   });
   _rAnimGateArm(idx); // v42.90: ¿tiene la hoja animaciones con final? Entonces no se avanza hasta que terminen
+}
+
+// ── v43.27 · Llegada a una hoja en modo desplazamiento: se arma cuando está lista y QUIETA, con una sola hora ──────────────────
+// Petición de Alberto: «al cambiarse rápidamente de hojas los temporizadores deben funcionar bien, hacia delante y hacia atrás […] debe haber
+// salvaguardias que impidan cargar una hoja antes de que todo esté sincronizado». Medido con Playwright (pruebas-v43-27/s3, s5):
+//   · al deslizar de vuelta a una hoja ya visitada, asomaba con el estado FINAL de su visita anterior (último fotograma, objeto al final del
+//     recorrido) y se reiniciaba a mitad del gesto, al cruzar la mitad de la pantalla;
+//   · los temporizadores empezaban a contar al cruzar la mitad (con la hoja aún deslizándose) y una hoja que se cruzaba al pasar de largo en un
+//     deslizamiento rápido también los armaba.
+// Ahora: la hoja que se deja vuelve a su estado inicial («aparcada»: fotograma 0, trayectoria en su punto de salida, nada corriendo); la hoja a la que se
+// llega se aparca y se ARMA (_resetPanelAnims, una sola Date.now() para todos sus temporizadores) solo cuando está lista Y el deslizamiento ha quedado quieto.
+// Si antes llega otra hoja, la anterior no arranca nada (gana la última). En modo fijo no hay deslizamiento: se arma al llegar, como siempre.
+const _RD_ARM_MAX_MS = 5000;   // tope de espera para armar una hoja (un dedo perdido o un scroll que no termina no la dejan parada)
+function _rParkPanel(idx, textStep) {
+  const panel = RS.panels[idx];
+  if (!panel) return;
+  const t = Date.now();
+  // Lo que se VE de la hoja (fotograma, posición, opacidad): si no cambia al aparcar no hay que repintar nada.
+  const sig = () => (panel.layers || []).map(l => l ? [l._gifIdx | 0, l._animIdx | 0, l._animFadeOpacity, l._pathCurX == null ? (l.x || 0.5) : l._pathCurX, l._pathCurY == null ? (l.y || 0.5) : l._pathCurY, l._pathCurRotDeg, l._pathStopped ? 1 : 0, l._mpInvisTriggered ? 1 : 0].join(',') : '').join('|');
+  const before = sig();
+  panel._unarmed = true;   // _readerGifTick no la anima hasta que se arme
+  (panel.layers || []).forEach(layer => {
+    if (!layer) return;
+    if (layer._motionPath) { layer._seqT0 = t; delete layer._seqDone; }
+    if (layer._gifReady) {
+      layer._gifIdx = 0; layer._gifLastTick = 0;
+      if (layer._gifOc && layer._gifFrames && layer._gifFrames.length) layer._gifOc.getContext('2d').putImageData(layer._gifFrames[0].imageData, 0, 0);
+    }
+    if (layer._animReady && layer._animFrames) {
+      layer._animIdx = 0; layer._animPlayCount = 0; layer._animStopped = false; layer._animRestartAt = null;
+      layer._animFadeOpacity = null; layer._animFadeStart = null; layer._animFadeDir = null;
+      layer._animLastTick = null; layer._animStartAt = null;
+      if ((layer._gcpStartDelay || 0) > 0 && layer._gcpInvisBeforeStart) layer._animFadeOpacity = 0;   // aspecto inicial (invisible hasta que arranque), como al armarla
+      if (layer._animOc && layer._animFrames.length) AnimProc.blit(layer._animFrames[0], layer._animOc);
+    }
+    if (layer._motionPath && layer._motionPath.length >= 2) {
+      layer._pathStartTime = null; layer._pathDueAt = 0;
+      delete layer._pathStopped; delete layer._mpInvisTriggered;
+      layer._pathCurX = layer.x || 0.5; layer._pathCurY = layer.y || 0.5;
+      delete layer._pathCurRotDeg;
+    }
+  });
+  // En modo desplazamiento cada hoja es SU lienzo y el reloj solo repinta lo que cambia (y no repinta las aparcadas): una hoja que se deja con
+  // lo visto al final de su visita seguiría enseñándolo al asomar. Se repinta una vez, ya en su estado inicial y con el mismo paso de texto que
+  // tenía (textStep; la hoja a la que se llega no lo lleva: la pinta quien llama).
+  if (RS._scroll && textStep != null && panel._scrollCtx && !panel.isCredits && (!panel._st || panel._st === 'ready') && sig() !== before) _plRenderSlide(idx, textStep);
+}
+// ¿Ha quedado el desplazamiento quieto sobre una hoja? Ningún dedo apoyado, ≥ 80 ms sin eventos de scroll y la posición cuadrada sobre una hoja (ajuste magnético acabado).
+function _rScrollSettled() {
+  if (_PL.ptrDown > 0) return false;
+  if (performance.now() - _PL.lastScroll < 80) return false;
+  const c = document.getElementById('scrollReader');
+  if (!c) return true;
+  const isH = RS.navMode === 'horizontal', size = isH ? c.clientWidth : c.clientHeight;
+  if (!size) return true;
+  const pos = (isH ? c.scrollLeft : c.scrollTop) / size;
+  return Math.abs(pos - Math.round(pos)) < 0.02;
+}
+// Arma la hoja idx (la actual) cuando proceda: en modo fijo, ya; en modo desplazamiento, cuando esté lista y quieta. La última llamada manda.
+function _rArmPanel(idx) {
+  if (!RS._scroll) { _resetPanelAnims(idx); return; }
+  const panel = RS.panels[idx];
+  if (!panel) return;
+  panel._unarmed = true;
+  const tok = RS._armTok = (RS._armTok | 0) + 1, t0 = performance.now();
+  const step = () => {
+    if (tok !== RS._armTok || RS.idx !== idx || RS.panels[idx] !== panel) return;   // llegó otra hoja (o esta se soltó): esta llegada ya no arranca nada
+    if (panel._st && panel._st !== 'ready') return;                                  // sigue cargando: _plOnReady la arma al quedar lista
+    if (performance.now() - t0 < _RD_ARM_MAX_MS && !_rScrollSettled()) { setTimeout(step, 40); return; }
+    _resetPanelAnims(idx);
+  };
+  step();
 }
 
 // ── v42.90 · Una hoja con animaciones que TIENEN FINAL no se puede pasar hasta que terminan ─────────────────────────────────

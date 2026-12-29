@@ -15919,6 +15919,8 @@ function _edViewerMpTick() {
   if (!page) { _edViewerMpRaf = requestAnimationFrame(_edViewerMpTick); return; }
   // v42.56: la hoja visible está preparando su desenfoque (no se ve todavía): las trayectorias no corren hasta que se vea, para que empiecen desde el principio
   if (_edVwHeld.size && _edVwHeld.has(page)) { _edViewerMpRaf = requestAnimationFrame(_edViewerMpTick); return; }
+  // v43.27: la llegada a esta hoja aún no está armada (carga diferida, desenfoque o desplazamiento sin terminar): nada se mueve hasta que se arme, con la hora de la llegada
+  if (_edArrCur && !_edArrCur.armed && _edArrCur.idx === edViewerIdx) { _edViewerMpRaf = requestAnimationFrame(_edViewerMpTick); return; }
 
   const now = Date.now();
   // Dimensiones del lienzo para la página visible en el viewer
@@ -43312,7 +43314,43 @@ function _edOpenViewerScroll(navMode) {
     }, 80);
   }
 
+  // v43.27 — la hoja que se DEJA vuelve a su estado inicial (_edResetPageAnims) y se REPINTA UNA VEZ así. En modo desplazamiento cada hoja es SU lienzo y el
+  // ticker (_edViewerMpTick) solo repinta la visible: sin esto, al volver a asomar esa hoja seguía enseñando el fotograma y la posición de cuando se salió de ella
+  // (a mitad de animación o al final de su recorrido) hasta cruzar la mitad de la pantalla, donde saltaba al inicio. Mismo procedimiento que _vsHiWindow para
+  // pintar una hoja que no es la visible; solo si la hoja tiene algo que se mueva (en una hoja estática no cambia nada).
+  function _vsParkLeft(j) {
+    _edResetPageAnims(j);
+    const pg = edPages[j];
+    if (!pg || !_canvases[j]) return;
+    const dyn = (pg.layers || []).some(l => l && (l._motionPath || l._animReady || l._playing || l._pngFrames || l._apngSrc || l._gcpProc || (l.type === 'gif' && l._ready)));
+    if (!dyn) return;
+    const _cnt = $('viewerCounter'), _cntTxt = _cnt ? _cnt.textContent : null;
+    const _ci = edViewerIdx, _cs = edViewerTextStep, _cc = edViewerCanvas, _cx = edViewerCtx;
+    try { edViewerIdx = j; _activateCanvas(j); edUpdateViewer(); }   // con su mismo paso de texto (edViewerTextStep sigue siendo el suyo)
+    finally {
+      edViewerIdx = _ci; edViewerTextStep = _cs; edViewerCanvas = _cc; edViewerCtx = _cx;
+      if (_cnt && _cntTxt != null) _cnt.textContent = _cntTxt;
+    }
+  }
+
   _edVsHiFn = _vsHiWindow;   // v43.03: ver _edVwCvAfterPrefetch (al adelantar una hoja contigua puede tocarle subir a HD)
+
+  // v43.27 — ¿ha quedado el desplazamiento QUIETO sobre una hoja? (lo consulta _edArrStep: una hoja que se cruza al deslizar, o a la que aún se arrastra con el
+  // dedo puesto, no arranca nada). Quieto = ningún dedo apoyado, ≥80 ms sin eventos de scroll y la posición cuadrada sobre una hoja (el ajuste magnético ha terminado).
+  let _vsLastScrollAt = 0, _vsFingers = 0;
+  sc.addEventListener('scroll', () => { _vsLastScrollAt = performance.now(); }, { passive: true });
+  sc.addEventListener('touchstart', () => { _vsFingers++; }, { passive: true });
+  const _vsFingerUp = () => { _vsFingers = Math.max(0, _vsFingers - 1); _vsLastScrollAt = performance.now(); };
+  sc.addEventListener('touchend', _vsFingerUp, { passive: true });
+  sc.addEventListener('touchcancel', _vsFingerUp, { passive: true });
+  _edVsSettledFn = () => {
+    if (_vsFingers > 0) return false;
+    if (performance.now() - _vsLastScrollAt < 80) return false;
+    const size = isH ? sc.clientWidth : sc.clientHeight;
+    if (!size) return true;
+    const pos = (isH ? sc.scrollLeft : sc.scrollTop) / size;
+    return Math.abs(pos - Math.round(pos)) < 0.02;
+  };
 
   // ── Scroll nativo: detectar llegada a nuevo slide ──
   let _prevSI = 0, _scrollRaf = null, _settling = false;
@@ -43357,7 +43395,7 @@ function _edOpenViewerScroll(navMode) {
         }
       }
       const goingBack = si < _prevSI;
-      _edResetPageAnims(_prevSI);   // parar animaciones de la hoja que se deja
+      _vsParkLeft(_prevSI);         // parar animaciones de la hoja que se deja y repintarla en su estado inicial (v43.27: al asomar de nuevo no enseña dónde se quedó)
       _prevSI      = si;
       edViewerIdx  = si;
       _edVsCur     = si;   // v42.43: ventana de lienzos HD
@@ -43545,7 +43583,7 @@ function _edResetPageAnims(pageIdx) {
   if (!page) return;
   page.layers.forEach(function(l) {
     if (l.type === 'gif' && l._ready) { l.stopAnim(); }
-    if (l.type === 'image' && (l._pngFrames || l._apngSrc || l._gcpProc)) { l.stopAnim(); }
+    if (l.type === 'image' && (l._pngFrames || l._apngSrc || l._gcpProc || l._animReady || l._playing || l._startDelayTimer || l._timer || l._restartTimer)) { l.stopAnim(); }   // v43.27: también la que solo tiene fotogramas en memoria o temporizadores vivos
     // Resetear trayectoria: al salir de una hoja, limpiar tiempos para que al volver
     // la trayectoria empiece desde el principio.
     if (l._motionPath && l._motionPath.length >= 2) {
@@ -43564,9 +43602,33 @@ function _edResetPageAnims(pageIdx) {
 // vuelo). Ver _edStartPageAnims, arreglo v38.14.
 const _edDeferredLoadPromises = {};
 
+// ── v43.27 · LLEGADA A UNA HOJA DEL VISOR: una sola, con una sola hora ─────────────────────────────────────────────────────────
+// Petición de Alberto: «al cambiarse rápidamente de hojas los temporizadores deben funcionar bien, hacia delante y hacia atrás; ahora es fácil
+// desincronizar las animaciones […] debe haber salvaguardias que impidan cargar una hoja antes de que todo esté sincronizado».
+// Medido con Playwright (pruebas-v43-27/s1_visor_rapido.js) antes de tocar nada, con la carga de las animaciones de la hoja alargada:
+//   · la carga diferida de una hoja que YA no se veía terminaba y volvía a «llegar» a ella: arrancaba sus animaciones en segundo plano y movía el
+//     origen de los temporizadores (_edEntryAt, global) de la hoja que sí se veía → su animación y su trayectoria dejaban de arrancar a la vez;
+//   · mientras una hoja terminaba de cargar el ticker ya movía las trayectorias de sus animaciones (aún sin temporizador de inicio armado) y, al
+//     montarse la animación, saltaban al principio (reinicio visible);
+//   · cada llegada cuenta su propio _edEntryAt y se lo pisaba otra; el temporizador de la trayectoria de una animación lo leía al DISPARAR, no al llegar.
+// Ahora cada llegada es un objeto (arr) con su número; solo la última manda:
+//   1) se espera a que la hoja esté lista: animaciones de carga diferida (tope _ED_ARR_MAX_MS), desenfoque precalculado (v42.56) y, en modo
+//      desplazamiento, que el desplazamiento haya quedado QUIETO sobre la hoja (una hoja que se cruza al pasar de largo no arranca nada);
+//   2) se ARMA una sola vez, con una única Date.now() para todos los temporizadores (_edArrArm);
+//   3) cualquier espera que termine cuando la llegada ya no es la vigente (otra hoja, visor cerrado, otra llegada a la misma hoja) se ignora.
+// Mientras la hoja no está armada se ve (en su estado inicial) pero nada corre: el ticker de trayectorias no la mueve.
+let _edArrTok = 0;           // número de la última llegada
+let _edArrCur = null;        // la llegada vigente: { idx, tok, sess, armed, t0, capped }
+const _ED_ARR_MAX_MS = 10000;   // tope de espera de una hoja que no acaba de quedar lista (una carga que no llega no la deja sin arrancar para siempre)
+let _edVsSettledFn = null;   // modo desplazamiento: ¿ha quedado el desplazamiento quieto sobre una hoja? (la define _edOpenViewerScroll)
+function _edArrLive(arr) {
+  return !!arr && _edArrCur === arr && arr.sess === _edVwSess && edViewerIdx === arr.idx && !!$('editorViewer')?.classList.contains('open');
+}
+
 // Arrancar animaciones de una hoja desde frame 0 — llamar al entrar a cada hoja del visor
-let _edEntryAt = 0;   // v43.19: instante (Date.now) de la última llegada a una hoja del visor — origen de los temporizadores (_edStartPageAnims)
+let _edEntryAt = 0;   // v43.19: instante (Date.now) de la última llegada armada — origen de los temporizadores (ver _edArrArm)
 function _edStartPageAnims(pageIdx) {
+  const arr = _edArrCur = { idx: pageIdx, tok: ++_edArrTok, sess: _edVwSess, armed: false, t0: performance.now(), capped: false };
   try { _edVwTrim(pageIdx); } catch (e) {}   // v42.56: ventana de memoria de los desenfoques precalculados (la hoja y sus contiguas)
   try { _edVwCvArrive(); } catch (e) {}      // v43.03: y la de los lienzos pesados de las hojas (ver «MEMORIA DE LAS HOJAS EN EL VISOR»)
   // v42.10 — llegada a la hoja visible del visor: giro nativo de la pantalla y espera de animaciones hasta que el usuario gira
@@ -43583,67 +43645,48 @@ function _edStartPageAnims(pageIdx) {
   _edViewerMpTickStart();
   const page = edPages[pageIdx];
   if (!page) return;
-  // Temporizador de la trayectoria (_motionPathDelay, objetos que NO son animación):
-  // se arma AQUÍ, al acceder a la hoja y antes de cualquier salida temprana por carga
-  // diferida (si la hoja aún se está montando, la re-entrada de más abajo vuelve a
-  // armarlo con el instante real en que la hoja queda lista). _pathStartTime queda en
-  // el futuro y _edViewerMpTick mantiene el objeto en su punto de salida hasta
-  // entonces; una sola Date.now() para todas las capas → los miembros de un grupo
-  // arrancan a la vez. Las animaciones siguen su propio temporizador (_startDelayTimer).
-  {
-    const _tmrNow = Date.now();
-    _edEntryAt = _tmrNow;
-    page.layers.forEach(l => {
-      const _dMs = _edMpDelayMs(l, page.layers);
-      if (_dMs > 0) l._pathStartTime = _tmrNow + _dMs;
-      // v43.19: instante de llegada a la hoja (origen del tiempo de la secuencia antes/después) y secuencia por empezar
-      if (l._motionPath) { l._seqT0 = _tmrNow; delete l._seqDone; }
-    });
-  }
+  _edArrStep(arr, page);
+}
 
-  // BUG CORREGIDO (v38.14 — Alberto: el temporizador de inicio no se respeta
-  // si se navega muy rápido entre hojas, "no da tiempo a montarse
-  // correctamente"). Causa: _edLoadPageAnims marca _animDeferred=false en
-  // cuanto EMPIEZA a cargar (antes de que la lectura real de IndexedDB
-  // termine). Si el usuario salía y volvía a entrar en la misma hoja
-  // mientras esa carga seguía en vuelo, la re-entrada veía _animDeferred ya
-  // en false, se saltaba por completo el "if (_hasDeferredAnims)" de abajo,
-  // y pasaba directo al montaje real de la capa — con _apngSrc/_pngFrames
-  // todavía sin llegar, esa comprobación fallaba y la re-entrada no montaba
-  // nada. El montaje real solo acababa ocurriendo cuando la carga ORIGINAL
-  // (ya abandonada) terminaba por su cuenta, con lo que el temporizador de
-  // inicio arrancaba en un instante que ya no correspondía a cuándo el
-  // usuario había entrado de verdad. Arreglo, siguiendo tu propia idea: si
-  // ya hay una carga en curso para esta hoja, esperar a que termine (que
-  // "todo esté listo") antes de decidir nada, en vez de fiarse de
-  // _animDeferred.
-  if (_edDeferredLoadPromises[pageIdx]) {
-    _edDeferredLoadPromises[pageIdx].then(() => _edStartPageAnims(pageIdx));
-    return;
-  }
-  // Si la página tiene layers diferidos (lazy loading), cargarlos de IDB primero.
-  // Esto permite que el visor reproduzca animaciones en páginas no visitadas en el editor.
-  const _hasDeferredAnims = page.layers.some(l => l && l.type === 'image' && l._animDeferred);
-  if (_hasDeferredAnims) {
-    _edDeferredLoadPromises[pageIdx] = _edLoadPageAnims(pageIdx).then(() => {
-      delete _edDeferredLoadPromises[pageIdx];
-      _edStartPageAnims(pageIdx);
-    });
-    return;
-  }
-  // v42.56 — el desenfoque, listo antes de ver la hoja y de arrancar sus animaciones (ver «DESENFOQUE LISTO ANTES DE VER LA HOJA»).
-  // Sin nada desenfocado no hay espera (null). Con él, la hoja no se pinta ni se anima hasta que su caché esté preparada; entonces se
-  // vuelve a entrar aquí (igual que con la carga diferida de arriba) y esta vez sigue de largo.
-  {
-    const _vwS = _edVwSess, _vwP = _edVwStart(pageIdx);
-    if (_vwP) {
-      _edDeferredLoadPromises[pageIdx] = _vwP.then(() => {
-        delete _edDeferredLoadPromises[pageIdx];
-        if (_vwS === _edVwSess && edViewerIdx === pageIdx && $('editorViewer')?.classList.contains('open')) _edStartPageAnims(pageIdx);
-      });
-      return;
+// Espera, si hace falta, a que la hoja esté lista y a la vista; cuando lo está, la arma (_edArrArm). Se vuelve a llamar sola al terminar cada espera.
+function _edArrStep(arr, page) {
+  const pageIdx = arr.idx;
+  const again = () => { if (_edArrLive(arr)) _edArrStep(arr, page); };
+  const waited = performance.now() - arr.t0;
+  if (waited > _ED_ARR_MAX_MS) arr.capped = true;   // se arma con lo que haya: mejor tarde y completa que nunca
+  if (!arr.capped) {
+    // 1) animaciones de carga diferida (v38.14: una re-entrada con la carga en vuelo espera a la MISMA carga, no la repite)
+    let lp = _edDeferredLoadPromises[pageIdx];
+    if (!lp && page.layers.some(l => l && l.type === 'image' && l._animDeferred)) {
+      lp = _edDeferredLoadPromises[pageIdx] = _edLoadPageAnims(pageIdx).catch(() => {}).then(() => { delete _edDeferredLoadPromises[pageIdx]; });
     }
+    if (lp) { _edVwWait(lp, _ED_ARR_MAX_MS - waited).then(again); return; }
+    // 2) v42.56 — el desenfoque, listo antes de ver la hoja y de arrancar sus animaciones (ver «DESENFOQUE LISTO ANTES DE VER LA HOJA»)
+    const vp = _edVwStart(pageIdx);
+    if (vp) { vp.then(again); return; }
+    if (_edVwHeld.has(page)) { setTimeout(again, 40); return; }   // otra preparación de esta misma hoja sigue en marcha: se espera a que acabe
+    // 3) modo desplazamiento: la hoja debe haber quedado quieta (las que se cruzan al deslizar no arrancan nada)
+    if (_viewerScrollMode && _edVsSettledFn && !_edVsSettledFn()) { setTimeout(again, 40); return; }
   }
+  _edArrArm(arr, page);
+}
+
+// La hoja está lista y a la vista: se arman TODOS sus temporizadores con la misma hora y arrancan sus animaciones.
+function _edArrArm(arr, page) {
+  if (_edArrCur !== arr) return;
+  arr.armed = true;
+  // v43.27 — UNA sola hora para toda la hoja: todo lo que se cuenta desde la llegada (temporizadores de inicio y de trayectoria, secuencias antes/después)
+  // se arma aquí, cuando la hoja está lista y a la vista, nunca antes (ver «LLEGADA A UNA HOJA DEL VISOR»).
+  const _tmrNow = Date.now();
+  const _arrAt = _tmrNow;
+  _edEntryAt = _tmrNow;
+  page.layers.forEach(l => {
+    const _dMs = _edMpDelayMs(l, page.layers);
+    if (_dMs > 0) l._pathStartTime = _tmrNow + _dMs;
+    // v43.19: instante de llegada a la hoja (origen del tiempo de la secuencia antes/después) y secuencia por empezar
+    if (l._motionPath) { l._seqT0 = _tmrNow; delete l._seqDone; }
+  });
+
   page.layers.forEach(function(l) {
     try {
     if (l.type === 'gif' && l._ready) {
@@ -43666,13 +43709,14 @@ function _edStartPageAnims(pageIdx) {
       if (_startMsRaw > 0 && l._gcpInvisBeforeStart) l._animFadeOpacity = 0;
       const _doStart = () => {
         try {
+        if (_edArrCur !== arr) return;   // v43.27: la llegada que lo armó ya no es la vigente (hoja abandonada o llegada nueva): no arranca nada
         l._startDelayTimer = null;
         l._playing = true;
         // Resetear la trayectoria para que arranque sincronizado con la animación
         // v43.19 — Temporizador de la trayectoria de una animación (_motionPathDelay): animación y recorrido arrancan JUNTOS cuando se
         // cumplen los dos temporizadores, a la hora MAYOR (el de inicio de la animación ya ha pasado al llegar aquí): si el de la
         // trayectoria aún no ha llegado, _pathStartTime queda en el futuro y el objeto espera en su punto de salida.
-        { const _dT = _edMpAnimTimerMs(l), _due = _edEntryAt + _dT;
+        { const _dT = _edMpAnimTimerMs(l), _due = _arrAt + _dT;   // v43.27: hora de ESTA llegada (antes, _edEntryAt global: otra llegada podía moverla)
           if (_dT > 0 && _due > Date.now()) l._pathStartTime = _due; else delete l._pathStartTime; }
         delete l._pathStopped;
         delete l._mpInvisTriggered; // permitir que "Invisibilidad → Al final" pueda dispararse de nuevo
@@ -43716,6 +43760,7 @@ function _edStartPageAnims(pageIdx) {
     } catch(e) { console.warn('[_edStartPageAnims] fallo al montar una capa, se continúa con el resto:', e); }
   });
 }
+
 
 // ── Bloqueo de navegación de autor (visor interno) ──────────────────────
 // Mismo sistema que el lector externo (reader/reader.js: _panelHasNavButton/
@@ -43928,6 +43973,7 @@ function edCloseViewer(){
   try { _edVwReset(); } catch (e) {}              // v42.56: y el estado del precalentado (un precalentado en curso se abandona)
   try { _edVwCvReset(); } catch (e) {}            // v43.03: y los lienzos pesados que reconstruyó el visor (hasta ahora se quedaban cargados: ver «MEMORIA DE LAS HOJAS EN EL VISOR»)
   _edVsHiFn = null;
+  _edVsSettledFn = null; _edArrCur = null;   // v43.27: ninguna llegada pendiente sobrevive al visor
   // Limpiar modo scroll si estaba activo
   _viewerScrollMode = false;
   const sc = $('viewerScroll');
