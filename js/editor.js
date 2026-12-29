@@ -39296,6 +39296,52 @@ function _edGroupSlotCost(sortedIdxs){
   return { top, between, cost: top ? costTop : costBottom };
 }
 
+/* ── v43.23 — Desagrupar un grupo con trayectoria: los objetos la conservan y siguen reproduciéndose a la vez ──
+   Petición de Alberto (2026-12-28): «que los grupos funcionen igual que las multiselecciones». Al salir de una multiselección los objetos
+   conservan su trayectoria y siguen sincronizados (v43.22), ahora como objetos sueltos; al desagrupar, igual. Lo que se reproduce a la vez
+   es el «conjunto» de AnimClock.mpMemberIdxs (groupId + vínculo _mpLink, con cierre): sin groupId, para que lo que iba junto siga siendo UN
+   solo conjunto hace falta el vínculo _mpLink que ya escribe una trayectoria aplicada a una multiselección. El visor, el lector y el control
+   de animaciones lo mueven todo junto (con orientación automática, como un cuerpo rígido; con el tiempo de la animación líder y los
+   temporizadores del conjunto), exactamente igual que antes. Para EDITAR siguen siendo independientes (v43.20: _edMpGroupIdxs ignora el
+   vínculo). Los miembros que solo se movían por ir en el grupo (sin trayectoria propia) reciben copia de la del conjunto (_edCarryMotionPath),
+   como al aplicársela a una multiselección. Un grupo sin trayectoria no cambia nada. Son dos pasos porque el conjunto hay que leerlo ANTES
+   de borrar el groupId y vincularlo DESPUÉS. */
+function _edUngroupPlan(gid){
+  const first = edLayers.findIndex(l => l && l.groupId === gid);
+  if(first < 0) return null;
+  const members = edLayers.filter(l => l && l.groupId === gid);
+  const idxs = AnimClock.mpMemberIdxs(edLayers, edLayers[first]);          // grupo + vínculos, con cierre (incluye a todo el grupo)
+  const set = idxs.length ? idxs.map(i => edLayers[i]) : members;
+  const hasPath = m => !!(m && m._motionPath && m._motionPath.length >= 2);
+  const ldr = AnimClock.mpLeader(edLayers, edLayers[first], _edMpIsAnim);   // la animación que lleva el tiempo del conjunto, si la hay
+  const src = (hasPath(ldr) ? ldr : null) || set.find(hasPath) || null;
+  return src ? { members, set, src } : null;                                // sin trayectoria en el conjunto no hay nada que conservar
+}
+function _edUngroupKeepPlayback(plan){
+  if(!plan) return;
+  const { members, set, src } = plan;
+  // Sin trayectoria propia (solo se movían por ir en el grupo): copia de la del conjunto; el vínculo se decide abajo, en un solo sitio.
+  members.forEach(m => {
+    if(m === src || (m._motionPath && m._motionPath.length >= 2)) return;
+    const lk = m._mpLink;
+    _edCarryMotionPath(src, m);
+    if(lk) m._mpLink = lk; else delete m._mpLink;
+  });
+  // ¿Sigue siendo UN solo conjunto sin el groupId? Si ya iban vinculados (una multiselección anterior) sí, y no se toca nada.
+  const seen = new Set(); let comps = 0;
+  set.forEach(l => {
+    if(seen.has(l)) return;
+    comps++;
+    const ix = AnimClock.mpMemberIdxs(edLayers, l);
+    (ix.length ? ix.map(i => edLayers[i]) : [l]).forEach(m => seen.add(m));
+  });
+  if(comps <= 1) return;
+  // Un solo vínculo ya en uso por el conjunto → se reutiliza; si no (grupo puro, o varios vínculos unidos solo por el grupo) → uno nuevo para todo.
+  const keys = new Set(set.map(l => l._mpLink).filter(Boolean));
+  const link = keys.size === 1 ? Array.from(keys)[0] : _edGenUid('k');
+  set.forEach(l => { l._mpLink = link; });
+}
+
 /* ── Desagrupar: elimina groupId de todos los miembros del grupo activo ── */
 function edUngroupSelected(){
   // Puede llamarse con un objeto seleccionado (edSelectedIdx) o con multiselección
@@ -39307,7 +39353,10 @@ function edUngroupSelected(){
   }
   if(!gid) return;
   edPushHistory();
+  let _ugPlan = null;
+  try { _ugPlan = _edUngroupPlan(gid); } catch(e) { console.warn('[desagrupar] conjunto de reproducción', e); }   // v43.23: ANTES de quitar el groupId
   edLayers.forEach(l => { if(l && l.groupId === gid) delete l.groupId; });
+  try { _edUngroupKeepPlayback(_ugPlan); } catch(e) { console.warn('[desagrupar] conservar la sincronía', e); }    // v43.23: conserva trayectoria y sincronía
   edSelectedIdx = -1; _msClear();
   // Restaurar herramienta previa si estaba en modo grupo silencioso
   if(window._edGroupSilentTool !== undefined){
@@ -41919,10 +41968,20 @@ async function _cxLoadPagesExternalFonts(pages) {
 // el nombre de la fuente. Lo pasa quien abre el buscador en el 3.er parámetro:
 // { sample, bold, italic } (negrita/cursiva solo cuando hay texto de muestra).
 let _cxFontCatalogCache = null;
+// v43.24 — ORDEN ALFABÉTICO (petición de Alberto): el worker entrega el catálogo en el orden que le dé Google, que no es el alfabético. Se ordena
+// aquí una sola vez al recibirlo: sin distinguir mayúsculas ni acentos y con los números por su valor («M PLUS 1» antes que «M PLUS 2»).
+let _cxFontCollator = null;
+try { _cxFontCollator = new Intl.Collator('en', { sensitivity: 'base', numeric: true }); } catch (_e) { _cxFontCollator = null; }
+function _cxFontSort(list) {
+  const nm = f => String(f.family);
+  const cmp = _cxFontCollator ? (a, b) => _cxFontCollator.compare(nm(a), nm(b))
+    : (a, b) => { const x = nm(a).toLowerCase(), y = nm(b).toLowerCase(); return x < y ? -1 : x > y ? 1 : 0; };
+  return (Array.isArray(list) ? list : []).filter(f => f && f.family).slice().sort(cmp);
+}
 async function _cxGetFontCatalog() {
   if (_cxFontCatalogCache) return _cxFontCatalogCache;
   const data = await SupabaseClient.fetchFontCatalog();
-  _cxFontCatalogCache = (data && data.fonts) || [];
+  _cxFontCatalogCache = _cxFontSort(data && data.fonts);
   return _cxFontCatalogCache;
 }
 
@@ -42009,10 +42068,10 @@ function _cxOpenFontSearch(onPick, onCancel, opts) {
     <div class="mc-modal-box" style="width:min(440px,92vw);display:flex;flex-direction:column;padding-bottom:14px">
       <h3 class="mc-modal-title"><span class="mc-modal-title-text">${I18n.t('ed_fontSearchTitle')}</span></h3>
       <div class="mc-field" style="padding:0 20px">
-        <input type="text" id="cxFontSearchInput" placeholder="${I18n.t('ed_fontSearchPlaceholder')}" style="width:100%;box-sizing:border-box;padding:9px 12px;border:2px solid var(--gray-300);border-radius:8px;font-family:inherit;font-size:.9rem">
+        <input type="text" id="cxFontSearchInput" placeholder="${I18n.t('ed_fontSearchPlaceholder')}" role="combobox" aria-expanded="true" aria-controls="cxFontSearchResults" aria-autocomplete="list" aria-label="${I18n.t('ed_fontSearchPlaceholder')}" autocomplete="off" style="width:100%;box-sizing:border-box;padding:9px 12px;border:2px solid var(--gray-300);border-radius:8px;font-family:inherit;font-size:.9rem">
       </div>
       <div id="cxFontSearchCats" style="display:flex;gap:6px;flex-wrap:wrap;padding:8px 20px 0"></div>
-      <div id="cxFontSearchResults" style="overflow-y:auto;flex:1;min-height:110px;margin:8px 20px 0;display:flex;flex-direction:column;gap:2px;touch-action:pan-y"></div>
+      <div id="cxFontSearchResults" role="listbox" aria-label="${I18n.t('ed_fontSearchTitle')}" style="overflow-y:auto;flex:1;min-height:110px;margin:8px 20px 0;display:flex;flex-direction:column;gap:2px;touch-action:pan-y"></div>
       <div id="cxFontSearchFoot">
       <div id="cxFontSearchPreview" style="display:flex;align-items:center;gap:10px;min-height:44px;margin:8px 20px 0;padding:6px 12px;border:2px solid var(--gray-300);border-radius:10px;box-sizing:border-box">
         <div id="cxFontSearchPreviewText" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:1.02rem;line-height:1.25;padding:3px 0;color:var(--gray-500)">${I18n.t('ed_fontSearchChooseHint')}</div>
@@ -42038,8 +42097,15 @@ function _cxOpenFontSearch(onPick, onCancel, opts) {
   let _catalog = [];
   let _picked = false;
   let _currentPreviewFamily = null; // para ignorar respuestas de una carga vieja si se elige otra fuente antes de que termine
+  // v43.24 — lista por tandas y teclado (ver «TECLADO» más abajo)
+  let _matches = [];                // TODAS las coincidencias (ya filtradas y en orden alfabético); en pantalla solo las _shownN primeras
+  let _shownN = 0;
+  const PAGE = 60;                  // filas por tanda (antes 60 en total y se acababa la lista)
+  const KEY_LOAD_MS = 300;          // con el teclado, la descarga de la muestra espera a que dejes de moverte
+  let _loadTimer = null;
+  const _keyAc = new AbortController();   // escucha de teclado del cuadro; se retira al cerrarlo
 
-  const close = () => ov.remove();
+  const close = () => { _keyAc.abort(); clearTimeout(_loadTimer); ov.remove(); };
   ov.querySelector('#cxFontSearchCancel').addEventListener('click', () => { close(); if (!_picked) onCancel?.(); });
   useBtn.addEventListener('click', () => {
     if (useBtn.disabled || !_currentPreviewFamily) return;
@@ -42093,40 +42159,73 @@ function _cxOpenFontSearch(onPick, onCancel, opts) {
   // (box-shadow inset), nunca con borde/padding/peso de letra — marcar una fila
   // no puede mover nada de la lista (el salto de scroll ya se arregló dos veces).
   function _setRowSel(row, on) {
+    if (row.dataset.sel !== undefined && (row.dataset.sel === '1') === on) return;   // v43.24: sin cambio no se toca nada (con el teclado se marca una fila por pulsación, en listas de cientos)
     row.dataset.sel = on ? '1' : '';
+    row.setAttribute('aria-selected', on ? 'true' : 'false');
     row.style.background = on ? 'var(--gray-100)' : 'transparent';
     row.style.boxShadow = on ? 'inset 0 0 0 2px var(--black)' : 'none';
   }
+  // v43.24: la fila marcada es la «activa» del buscador para los lectores de pantalla (aria-activedescendant; el foco real se queda en el buscador)
+  function _syncActive() {
+    const sel = resultsEl.querySelector('[data-sel="1"]');
+    if (sel) input.setAttribute('aria-activedescendant', sel.id); else input.removeAttribute('aria-activedescendant');
+  }
   function _markSelectedRow() {
     resultsEl.querySelectorAll('button').forEach(b => _setRowSel(b, b.textContent === _currentPreviewFamily));
+    _syncActive();
   }
 
-  function renderResults() {
-    const q = input.value.trim().toLowerCase();
-    let matches = _catalog.filter(f => (!_cat || f.category === _cat) && (!q || f.family.toLowerCase().includes(q)));
-    resultsEl.innerHTML = '';
-    if (!matches.length) {
-      resultsEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--gray-500);font-size:.85rem">${I18n.t('ed_fontSearchNoResults')}</div>`;
-      return;
-    }
-    const shown = matches.slice(0, 60);
-    shown.forEach(f => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.textContent = f.family;
-      row.style.cssText = 'text-align:left;padding:9px 10px;border:none;border-radius:6px;background:transparent;font-family:inherit;font-size:.92rem;cursor:pointer';
-      row.addEventListener('mouseenter', () => row.style.background = 'var(--gray-100)');
-      row.addEventListener('mouseleave', () => row.style.background = row.dataset.sel === '1' ? 'var(--gray-100)' : 'transparent');
-      if (f.family === _currentPreviewFamily) _setRowSel(row, true); // tras filtrar/buscar, la elegida sigue marcada
-      _makeTapSafe(row, () => showPreview(f.family));
-      resultsEl.appendChild(row);
-    });
-    if (matches.length > shown.length) {
+  // v43.24 — la lista sigue el ORDEN ALFABÉTICO del catálogo (se ordena una vez en _cxGetFontCatalog) y ya no se acaba en 60 filas: se pintan por tandas
+  // de PAGE; al acercarte al final con el scroll, o al llegar con las flechas a las últimas pintadas, se pintan las siguientes. Todo el catálogo queda
+  // al alcance sin pintar de golpe más de mil botones con sus escuchas (justo lo que el tope de 60 evitaba, sobre todo en el móvil).
+  function _makeRow(f, i) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.id = 'cxFontOpt' + i;                 // v43.24: lista (listbox) con opciones (option): lo que lee aria-activedescendant del buscador
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', 'false');
+    row.tabIndex = -1;                        // las filas no son paradas del Tab (serían cientos): se recorren con las flechas
+    row.textContent = f.family;
+    row.style.cssText = 'text-align:left;padding:9px 10px;border:none;border-radius:6px;background:transparent;font-family:inherit;font-size:.92rem;cursor:pointer';
+    row.addEventListener('mouseenter', () => row.style.background = 'var(--gray-100)');
+    row.addEventListener('mouseleave', () => row.style.background = row.dataset.sel === '1' ? 'var(--gray-100)' : 'transparent');
+    if (f.family === _currentPreviewFamily) _setRowSel(row, true); // tras filtrar/buscar, la elegida sigue marcada
+    _makeTapSafe(row, () => showPreview(f.family));
+    return row;
+  }
+  // Pinta filas hasta que haya al menos `upTo` (sin pasar del total) y deja al final el aviso «N+ resultados…» solo mientras quede algo por pintar.
+  function _appendRows(upTo) {
+    resultsEl.querySelector('[data-more="1"]')?.remove();
+    const end = Math.min(_matches.length, upTo);
+    const frag = document.createDocumentFragment();
+    for (let i = _shownN; i < end; i++) frag.appendChild(_makeRow(_matches[i], i));
+    resultsEl.appendChild(frag);
+    _shownN = Math.max(_shownN, end);
+    if (_shownN < _matches.length) {
       const more = document.createElement('div');
+      more.dataset.more = '1';
       more.style.cssText = 'padding:8px 10px;color:var(--gray-500);font-size:.78rem;text-align:center';
-      more.textContent = I18n.t('ed_fontSearchTooMany', { n: shown.length });
+      more.textContent = I18n.t('ed_fontSearchTooMany', { n: _shownN });
       resultsEl.appendChild(more);
     }
+    _syncActive();
+  }
+  // ¿Queda poco por debajo del scroll (o la lista ni siquiera llena el cuadro)? → otra tanda. Lo llama el scroll de la lista y renderResults.
+  function _fillList() {
+    for (let k = 0; k < 40 && _shownN < _matches.length && resultsEl.scrollHeight - resultsEl.scrollTop - resultsEl.clientHeight < 300; k++) _appendRows(_shownN + PAGE);
+  }
+  function renderResults() {
+    const q = input.value.trim().toLowerCase();
+    _matches = _catalog.filter(f => (!_cat || f.category === _cat) && (!q || f.family.toLowerCase().includes(q)));
+    resultsEl.innerHTML = '';
+    _shownN = 0;
+    if (!_matches.length) {
+      resultsEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--gray-500);font-size:.85rem">${I18n.t('ed_fontSearchNoResults')}</div>`;
+      _syncActive();
+      return;
+    }
+    _appendRows(PAGE);
+    _fillList();
   }
 
   // La lista de resultados y la vista previa conviven siempre en la misma
@@ -42137,7 +42236,11 @@ function _cxOpenFontSearch(onPick, onCancel, opts) {
   // incluso sin nada elegido) — rellenarla con el nombre de la fuente no
   // cambia ninguna altura, así que no hay ningún reajuste de layout que
   // pueda desplazar la lista mientras se está viendo con scroll.
-  async function showPreview(family) {
+  //
+  // v43.24 — showPreview se parte en dos: _previewSelect (lo inmediato: marcar la fila y avisar «descargando») y _previewLoad (la descarga y la
+  // muestra). Con el ratón o el dedo van juntas (showPreview, como siempre); con el teclado la descarga espera KEY_LOAD_MS a que dejes de pulsar,
+  // para que mantener una flecha pulsada no pida al worker una fuente por cada fila que pasa (cada una se descarga y se guarda la primera vez).
+  function _previewSelect(family) {
     _currentPreviewFamily = family;
     _markSelectedRow();
     useBtn.disabled = true; useBtn.style.opacity = '.45'; useBtn.style.cursor = 'default';
@@ -42145,6 +42248,13 @@ function _cxOpenFontSearch(onPick, onCancel, opts) {
     previewText.style.fontFamily = 'inherit';
     previewText.style.fontWeight = 'normal'; previewText.style.fontStyle = 'normal'; // el aviso/error nunca hereda la negrita/cursiva de la muestra anterior
     previewText.textContent = I18n.t('ed_fontSearchDownloading');
+  }
+  function showPreview(family) {
+    clearTimeout(_loadTimer); _loadTimer = null;
+    _previewSelect(family);
+    return _previewLoad(family);
+  }
+  async function _previewLoad(family) {
     try {
       // Puede que ya esté cacheada de antes (otro usuario/obra la trajo ya) —
       // fetchGoogleFont es idempotente en el worker, así que llamarla de
@@ -42177,6 +42287,59 @@ function _cxOpenFontSearch(onPick, onCancel, opts) {
   }
 
   input.addEventListener('input', renderResults);
+  resultsEl.addEventListener('scroll', _fillList, { passive: true });   // v43.24: al bajar con el scroll se pintan más filas
+
+  // ── v43.24 — TECLADO (PC) ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  // Petición de Alberto: «que puedan ir seleccionándose con las flechas del teclado en PC a la vez que va desplazándose la lista». Patrón estándar
+  // (WAI-ARIA Authoring Practices, combobox con lista): el foco real se queda en el buscador y la fila activa se indica con aria-activedescendant;
+  // ↓ / ↑ mueven la selección una fuente (la lista se desplaza para dejarla a la vista), Av Pág / Re Pág diez, Inicio / Fin la primera / la última
+  // (solo si el foco NO está en el buscador, donde son del cursor de texto), Intro = «Usar esta fuente», Esc = Cancelar. Mover la selección con el
+  // teclado es lo mismo que tocar la fila (muestra incluida), salvo que la descarga espera KEY_LOAD_MS. Sin selección previa, ↓ y ↑ eligen la primera.
+  // La escucha va en window y en fase de CAPTURA, cortando la propagación (como el cuentagotas, v41.84): si no, las flechas moverían el objeto que hay
+  // detrás del cuadro y Esc / Intro cerrarían el panel de opciones del editor (_edKeyFn).
+  function _scrollRowIntoView(row) {
+    if (!row) return;
+    const rr = row.getBoundingClientRect(), cr = resultsEl.getBoundingClientRect();
+    if (rr.top < cr.top) resultsEl.scrollTop -= (cr.top - rr.top);
+    else if (rr.bottom > cr.bottom) resultsEl.scrollTop += (rr.bottom - cr.bottom);
+  }
+  function _moveSel(delta, edge) {
+    const n = _matches.length;
+    if (!n) return;
+    const cur = _matches.findIndex(f => f.family === _currentPreviewFamily);
+    const to = edge === 'first' ? 0 : edge === 'last' ? n - 1 : Math.max(0, Math.min(n - 1, (cur < 0 ? -1 : cur) + delta));
+    if (to === cur) return;                                               // en los extremos no se da la vuelta
+    if (_shownN < n && to >= _shownN - 5) _appendRows(Math.max(to + 1, _shownN + PAGE));   // las filas por las que vas a pasar tienen que existir
+    const fam = _matches[to].family;
+    _previewSelect(fam);
+    _scrollRowIntoView(resultsEl.children[to]);
+    clearTimeout(_loadTimer);
+    _loadTimer = setTimeout(() => { _loadTimer = null; if (_currentPreviewFamily === fam) _previewLoad(fam); }, KEY_LOAD_MS);
+  }
+  const cancelBtn = ov.querySelector('#cxFontSearchCancel');
+  function onKey(e) {
+    if (!ov.isConnected) { _keyAc.abort(); return; }                      // el cuadro se quitó por otro camino (p. ej. al abrir otro buscador)
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;   // Mayús sí cuenta como la flecha sola (si no, Mayús+↓ llegaría al editor y movería 10 px el objeto de detrás)
+    const k = e.key;
+    const onOwnControl = ov.contains(e.target) && e.target !== input;      // un botón del cuadro con el foco (categoría, Cancelar…): Intro lo pulsa él
+    let go = true;
+    if (k === 'ArrowDown') _moveSel(1);
+    else if (k === 'ArrowUp') _moveSel(-1);
+    else if (k === 'PageDown') _moveSel(10);
+    else if (k === 'PageUp') _moveSel(-10);
+    else if ((k === 'Home' || k === 'End') && e.target !== input) _moveSel(0, k === 'Home' ? 'first' : 'last');
+    else if (k === 'Enter' && !onOwnControl) {
+      if (!useBtn.disabled) useBtn.click();
+      else if (_loadTimer && _currentPreviewFamily) { const f = _currentPreviewFamily; clearTimeout(_loadTimer); _loadTimer = null; _previewLoad(f); }   // aún no había empezado la descarga: empieza ya
+    }
+    else if (k === 'Escape') cancelBtn.click();
+    else go = false;
+    if (go) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }
+  window.addEventListener('keydown', onKey, { capture: true, signal: _keyAc.signal });
+  // En PC (puntero fino) el buscador entra con el foco puesto: se puede escribir y usar las flechas sin tocar nada. En pantallas táctiles no, para no
+  // sacar el teclado de pantalla al abrir.
+  try { if (window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches) input.focus({ preventScroll: true }); } catch (_e) { /* sin foco automático */ }
 
   _cxGetFontCatalog().then(list => {
     _catalog = list;
