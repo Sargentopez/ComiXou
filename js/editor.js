@@ -7236,6 +7236,8 @@ function _edExitRequest(viaBack) {
 function _edBackDismissTop() {
   const q = id => document.getElementById(id);
   const isOpen = id => { const m = q(id); return !!(m && m.classList.contains('open')); };
+  // v43.25: la cámara (z-index 9999) es lo de más arriba: «atrás» la cierra y NO sale del editor (antes salía del editor con la cámara abierta)
+  if (typeof edCameraIsOpen === 'function' && edCameraIsOpen()) { edCameraClose(false); return true; }
   // Avisos de la propia salida: el último que haya en pantalla es el de encima. = tocar fuera del cuadro (volver al editor).
   const _ds = document.querySelectorAll(_ED_EXIT_DLG_SEL);
   if (_ds.length) {
@@ -17503,6 +17505,14 @@ function _edPickToBase(l, nx, ny, st) {
   }
   return { x: l.x + dx / pw, y: l.y + dy / ph };
 }
+// v43.26 — RADIO (en píxeles de PANTALLA) con el que se agarra un tirador de resize/giro de un objeto. Fuente única: lo usan edOnStart (editor
+// general) y _gcpDoSelectDrag (editor de animaciones). Proporcional al objeto: min(fijo, 70 % de su semidimensión menor), con un mínimo de
+// 4 px, para que en objetos pequeños los tiradores no se coman toda la zona de arrastre. El editor de animaciones usaba un radio fijo
+// (14/22 px): un objeto pequeño no se podía arrastrar ni seleccionar a su lado porque los tiradores cubrían todo su cuerpo.
+function _edHandleHitScreen(la, isTouch){
+  const minHalfScreen = Math.min(la.width * edPageW(), la.height * edPageH()) * edCamera.z / 2;
+  return Math.min(isTouch ? 22 : 14, Math.max(4, minHalfScreen * 0.7));
+}
 function _edPickAt(nx, ny, o){
   o = o || {};
   const L = o.layers || edLayers;
@@ -19304,8 +19314,8 @@ function edOnStart(e){
                             && (_now - _edLastTapTime < _edDoubleTapMs);
     // Radio de hit proporcional al objeto: min(fijo, 70% del semidímensión menor).
     // Evita que en objetos pequeños los handles ocupen toda la zona de drag.
-    const _objMinHalfScreen = Math.min(_la.width * _pw, _la.height * _ph) * _z / 2;
-    const hitScreen = Math.min(_isT ? 22 : 14, Math.max(4, _objMinHalfScreen * 0.7));
+    // v43.26: el cálculo vive en _edHandleHitScreen (lo comparte el editor de animaciones).
+    const hitScreen = _edHandleHitScreen(_la, _isT);
     // LOCK: si el objeto está bloqueado no activar handles de resize/rotate
     if(!_la.locked)
     for(const p of _la.getControlPoints()){
@@ -44556,59 +44566,68 @@ function _edStartEyedrop(onPick, onDone, opts) {
 
 /* ── CÁMARA IN-APP (getUserMedia) ── */
 let _edCameraStream = null;
-let _edCameraFacing = 'environment'; // 'environment' = trasera, 'user' = frontal
+let _edCameraFacing = 'environment'; // 'environment' = trasera, 'user' = frontal (móvil)
+let _edCameraDeviceId = null;        // v43.25: PC — las webcams no dicen hacia dónde miran (no hay «facingMode»): con 🔄 se pasa a la siguiente de la lista y se recuerda por su identificador
+let _edCameraSession = null;         // v43.25: la cámara abierta (o esperando el permiso del navegador): evita abrirla dos veces y deja cerrarla desde fuera («Atrás» del sistema, salir del editor)
+
+// v43.25 — Desde fuera de edOpenCamera: ¿está la cámara a la vista? y cierre (los usan «Atrás» del sistema —_edBackDismissTop y el Editor de textos— y la salida del editor).
+function edCameraIsOpen() { return !!(_edCameraSession && _edCameraSession.isShown()); }
+function edCameraClose(restoreFs) { if (_edCameraSession) _edCameraSession.close(!!restoreFs); }
 
 // onCapture: callback opcional para la foto capturada (recibe un File). Por
 // defecto edAddImage (inserta en el canvas) — el editor de textos reutiliza
 // esta misma función pasando su propio _tdInsertImage, para no duplicar toda
 // la lógica de cámara (stream, zoom, flip...) solo por tener un destino distinto.
+//
+// v43.25 — FLUJO: se ve la cámara → ⚪ hace la foto → se muestra la foto con «Repetir» y «Conservar» (NO se inserta hasta conservarla) →
+// «Conservar» cierra la cámara e inserta la foto. ✕ y la tecla Esc salen en cualquier momento sin insertar nada. Teclado (PC): Intro/Espacio = ⚪ y
+// «Conservar»; Tab recorre los botones sin salir de la cámara; el resto de teclas no llegan al editor mientras la cámara está a la vista.
 function edOpenCamera(onCapture) {
   const _onCapture = typeof onCapture === 'function' ? onCapture : edAddImage;
   const overlay = $('edCameraOverlay');
   const video   = $('edCameraVideo');
   if (!overlay || !video) return;
 
+  // v43.25: ya abierta (o esperando el permiso) → no se duplican escuchas ni flujos. Una sesión huérfana (su vista se destruyó con la cámara abierta) se limpia y se abre de nuevo.
+  if (_edCameraSession) {
+    if (_edCameraSession.alive()) return;
+    _edCameraSession.close(false);
+  }
+
   if (!navigator.mediaDevices?.getUserMedia) {
     edToast(I18n.t('ed_cameraNotAvailable'));
     return;
   }
 
+  const capBtn    = $('edCameraCapture');
+  const closeBtn  = $('edCameraClose');
+  const flipBtn   = $('edCameraFlip');
+  const retakeBtn = $('edCameraRetake');
+  const keepBtn   = $('edCameraKeep');
+  const preview   = $('edCameraPreview');
+  const msgEl     = $('edCameraMsg');
+
   // Guardar estado fullscreen — getUserMedia puede cancelarlo en Android
   const _camWasFullscreen = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  // v43.25: al cerrar, el foco vuelve a quien abrió la cámara (patrón de diálogo modal del W3C)
+  const _camPrevFocus = document.activeElement;
 
   let _camClosed = false; // flag: si closeCamera fue llamado, parar cualquier stream que llegue
-
-  function startStream(facing) {
-    if (_edCameraStream) {
-      _edCameraStream.getTracks().forEach(t => t.stop());
-      _edCameraStream = null;
-    }
-    // Resolución ideal = doble del lienzo (2700×2340 → ×2 = 5400×4680)
-    navigator.mediaDevices.getUserMedia({
-      video: { facingMode: facing, width: { ideal: ED_CANVAS_W * 2 }, height: { ideal: ED_CANVAS_H * 2 } },
-      audio: false
-    }).then(stream => {
-      // Si closeCamera ya fue llamado mientras esperábamos la Promise, parar inmediatamente
-      if (_camClosed) {
-        stream.getTracks().forEach(t => t.stop());
-        return;
-      }
-      _edCameraStream = stream;
-      video.srcObject = stream;
-      overlay.classList.remove('hidden');
-    }).catch(() => {});
-  }
-
-  startStream(_edCameraFacing);
-
-  // Capturar foto
-  const capBtn = $('edCameraCapture');
-  const closeBtn = $('edCameraClose');
-  const flipBtn = $('edCameraFlip');
+  let _camMode = 'live';  // v43.25: 'live' (se ve la cámara) · 'busy' (guardando el fotograma) · 'review' (foto hecha: Repetir / Conservar)
+  let _camCams = [];      // v43.25: cámaras de vídeo que lista el navegador (¿tiene sentido 🔄? y cuál es la siguiente en PC)
+  let _camFlipOk = false; // v43.25: 🔄 sólo se enseña si hay más de una cámara
+  let _shotBlob = null, _shotUrl = null; // v43.25: la foto hecha, a la espera de «Conservar»
 
   // Usar AbortController para limpiar listeners al cerrar
   const ac = new AbortController();
   const sig = { signal: ac.signal };
+
+  const session = {
+    alive:   () => !_camClosed && overlay.isConnected,
+    isShown: () => !_camClosed && overlay.isConnected && !overlay.classList.contains('hidden'),
+    close:   fs => closeCamera(!!fs)
+  };
+  _edCameraSession = session;
 
   // ── Pinch-to-zoom en el visor de cámara ──
   // Estrategia dual: zoom de hardware vía applyConstraints (si el track lo soporta),
@@ -44661,6 +44680,12 @@ function edOpenCamera(onCapture) {
     _camZoomMin = 1; _camZoomMax = 5; _camHwZoom = false;
   }
 
+  // v43.25: al cambiar de cámara se parte de cero (antes el zoom CSS de la cámara anterior se quedaba puesto sobre la nueva)
+  function _camResetZoom() {
+    _camZoom = 1; _camZoomMin = 1; _camZoomMax = 1; _camHwZoom = false; _camPinchDist0 = null;
+    video.style.transform = '';
+  }
+
   function _camPinchDist(ptrs) {
     const [a, b] = [...ptrs.values()];
     return Math.hypot(a.x - b.x, a.y - b.y);
@@ -44669,9 +44694,13 @@ function edOpenCamera(onCapture) {
   // touch-action:none en el video para que el navegador no consuma el gesto de pinch
   video.style.touchAction = 'none';
 
+  // v43.25 — SIN setPointerCapture. Hasta la 43.24 el overlay capturaba CADA puntero en pointerdown: el navegador entrega el «click» al ancestro común de los
+  // objetivos de pointerdown y pointerup, y con la captura el pointerup va al overlay → el clic caía en el overlay y NO en el botón. Con ratón (PC) no respondía
+  // ni ✕ ni el disparo ni 🔄 (con el dedo el clic sale del gesto de toque y sí llegaba). El overlay ya cubre toda la pantalla y el toque táctil ya sigue al
+  // elemento donde empezó (captura implícita), así que la captura explícita sobraba. Además: el zoom con dos dedos sólo cuenta toques fuera de los botones.
   overlay.addEventListener('pointerdown', e => {
-    // Capturar el puntero en el overlay para recibir move/up aunque salga del elemento
-    try { overlay.setPointerCapture(e.pointerId); } catch(_){}
+    if(_camMode !== 'live' || e.pointerType === 'mouse') return;                          // el zoom con dos dedos es táctil
+    if(e.target && e.target.closest && e.target.closest('#edCameraControls')) return;     // tocar un botón no es un gesto de zoom
     _camPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if(_camPointers.size === 2) {
       _camInitZoom();
@@ -44697,16 +44726,205 @@ function edOpenCamera(onCapture) {
   overlay.addEventListener('pointerup',     _camEndPtr, { signal: ac.signal, capture: true });
   overlay.addEventListener('pointercancel', _camEndPtr, { signal: ac.signal, capture: true });
 
+  // ── Interfaz: «cámara» (⚪ y 🔄) o «foto hecha» (Repetir y Conservar) ──
+  function _camSetUi(review) {
+    overlay.classList.toggle('cam-review', !!review);
+    if(capBtn)    capBtn.hidden    = !!review;
+    if(retakeBtn) retakeBtn.hidden = !review;
+    if(keepBtn)   keepBtn.hidden   = !review;
+    if(flipBtn)   flipBtn.hidden   = !!review || !_camFlipOk;
+  }
+
+  // Aviso DENTRO de la cámara (el toast del editor queda tapado por ella)
+  function _camMsg(text) {
+    if(!msgEl) { edToast(text, 3000); return; }
+    msgEl.textContent = text;
+    msgEl.classList.add('show');
+    clearTimeout(msgEl._t);
+    msgEl._t = setTimeout(() => msgEl.classList.remove('show'), 2800);
+  }
+
+  // No se pudo abrir la cámara (todavía no se ve): aviso en el editor y se cierra todo. Antes no pasaba NADA, sin explicación.
+  function _camFail(err) {
+    const n = err && err.name;
+    const key = (n === 'NotAllowedError' || n === 'SecurityError')                                ? 'ed_cameraDenied'
+              : (n === 'NotFoundError' || n === 'DevicesNotFoundError')                           ? 'ed_cameraNotFound'
+              : (n === 'NotReadableError' || n === 'TrackStartError' || n === 'AbortError')       ? 'ed_cameraBusy'
+              : 'ed_cameraNotAvailable';
+    closeCamera(false);
+    edToast(I18n.t(key), 3500);
+  }
+
+  // 🔄 sólo tiene sentido con más de una cámara (en una tablet o un PC con una sola, era un botón muerto). Sin poder listarlas se deja, como antes.
+  function _camUpdateFlip() {
+    const md = navigator.mediaDevices;
+    if(!md.enumerateDevices) { _camFlipOk = true; _camSetUi(_camMode === 'review'); return; }
+    md.enumerateDevices().then(list => {
+      if(_camClosed) return;
+      _camCams = list.filter(d => d.kind === 'videoinput');
+      _camFlipOk = _camCams.length > 1;
+      _camSetUi(_camMode === 'review');
+    }).catch(() => { if(_camClosed) return; _camFlipOk = true; _camSetUi(_camMode === 'review'); });
+  }
+
+  // Si la cámara se corta sola (se desenchufa, otra aplicación la toma) mientras se ve: aviso y se cierra. Con la foto ya hecha no hace falta cerrar nada.
+  function _camWatchEnd(stream) {
+    const t = stream.getVideoTracks()[0];
+    if(!t) return;
+    t.addEventListener('ended', () => {
+      if(_camClosed || _edCameraStream !== stream || _camMode === 'review') return;
+      closeCamera(false);
+      edToast(I18n.t('ed_cameraNotAvailable'), 3500);
+    }, { once: true });
+  }
+
+  function _camVideoConstraints() {
+    // Resolución ideal = doble del lienzo (2700×2340 → ×2 = 5400×4680)
+    const v = { width: { ideal: ED_CANVAS_W * 2 }, height: { ideal: ED_CANVAS_H * 2 } };
+    if(_edCameraDeviceId) v.deviceId = { exact: _edCameraDeviceId };
+    else v.facingMode = _edCameraFacing;
+    return v;
+  }
+
+  function _camShowOverlay() {
+    if(!overlay.classList.contains('hidden')) return;   // ya a la vista (cambio de cámara)
+    overlay.classList.remove('hidden');
+    window.addEventListener('keydown', _camOnKey, { capture: true, signal: ac.signal });
+    try { capBtn && capBtn.focus({ preventScroll: true }); } catch(_) {}
+  }
+
+  // prev = ajuste anterior ({f, d}) para volver a él si el cambio de cámara falla; isRetry = reintento ya hecho (sin bucles)
+  function startStream(prev, isRetry) {
+    if (_edCameraStream) {
+      _edCameraStream.getTracks().forEach(t => t.stop());
+      _edCameraStream = null;
+    }
+    _camResetZoom();
+    navigator.mediaDevices.getUserMedia({ video: _camVideoConstraints(), audio: false }).then(stream => {
+      // Si closeCamera ya fue llamado mientras esperábamos la Promise, parar inmediatamente
+      if (_camClosed) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      _edCameraStream = stream;
+      video.srcObject = stream;
+      _camWatchEnd(stream);
+      _camShowOverlay();
+      _camUpdateFlip();
+    }).catch(err => {
+      if (_camClosed) return;
+      if (prev && !isRetry) {   // el cambio de cámara falló: se vuelve a la anterior, con aviso
+        _edCameraFacing = prev.f; _edCameraDeviceId = prev.d;
+        _camMsg(I18n.t('ed_cameraNotAvailable'));
+        startStream(null, true);
+        return;
+      }
+      if (_edCameraDeviceId && !isRetry && err && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
+        _edCameraDeviceId = null; startStream(null, true); return;   // la cámara recordada ya no está (desenchufada): se usa la de por defecto
+      }
+      _camFail(err);
+    });
+  }
+
+  // ── ⚪ Hacer la foto ──
+  function _camShoot() {
+    if (_camMode !== 'live' || !_edCameraStream) return;
+    const track = _edCameraStream.getVideoTracks()[0];
+    const st = (track && track.getSettings) ? track.getSettings() : {};
+    // Tamaño REAL del fotograma que se ve (video.videoWidth/Height); los «settings» de la pista pueden quedarse con el giro de la pantalla al revés en Android
+    const fw = video.videoWidth  || st.width  || 0;
+    const fh = video.videoHeight || st.height || 0;
+    if (!fw || !fh) { _camMsg(I18n.t('ed_cameraCaptureFailed')); return; }
+    // 1. Capturar frame del video en canvas (síncrono, mientras stream está vivo)
+    const canvas = document.createElement('canvas');
+    try {
+      let sx = 0, sy = 0, sw = fw, sh = fh;
+      // Si se usó zoom CSS, usar las dimensiones recortadas directamente
+      if (!_camHwZoom && _camZoom > 1) {
+        sw = Math.round(fw / _camZoom); sh = Math.round(fh / _camZoom);
+        sx = Math.round((fw - sw) / 2); sy = Math.round((fh - sh) / 2);
+      }
+      canvas.width = sw; canvas.height = sh;
+      canvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+    } catch (_) { canvas.width = canvas.height = 0; _camMsg(I18n.t('ed_cameraCaptureFailed')); return; }
+    _camMode = 'busy';
+    video.pause();   // congela el fotograma mientras se prepara la foto
+    // 2. La foto se prepara YA (JPEG): si falla se sabe antes de enseñarla, y «Conservar» inserta al instante
+    canvas.toBlob(blob => {
+      canvas.width = canvas.height = 0;   // suelta la memoria del lienzo (en móvil son decenas de MB)
+      if (_camClosed) return;
+      if (!blob) { _camMode = 'live'; video.play().catch(() => {}); _camMsg(I18n.t('ed_cameraCaptureFailed')); return; }
+      _shotBlob = blob;
+      _shotUrl = URL.createObjectURL(blob);
+      preview.src = _shotUrl;
+      const show = () => {
+        if (_camClosed || _camMode !== 'busy') return;
+        _camMode = 'review';
+        _camSetUi(true);
+        try { keepBtn.focus({ preventScroll: true }); } catch(_) {}
+      };
+      (preview.decode ? preview.decode() : Promise.resolve()).then(show, show);   // se enseña cuando ya está pintable (sin parpadeo en negro)
+    }, 'image/jpeg', 0.92);
+  }
+
+  function _camDropShot() {
+    if (_shotUrl) { try { URL.revokeObjectURL(_shotUrl); } catch(_) {} }
+    _shotUrl = null; _shotBlob = null;
+    if (preview) preview.removeAttribute('src');
+  }
+
+  // ↺ Repetir: se descarta la foto y se vuelve a ver la cámara
+  function _camRetake() {
+    if (_camMode !== 'review') return;
+    _camDropShot();
+    _camMode = 'live';
+    _camSetUi(false);
+    const t = _edCameraStream && _edCameraStream.getVideoTracks()[0];
+    if (!t || t.readyState !== 'live') startStream(null);                 // la cámara se cortó mientras se miraba la foto
+    else video.play().catch(() => {});
+    try { capBtn && capBtn.focus({ preventScroll: true }); } catch(_) {}
+  }
+
+  // ✓ Conservar: se cierra la cámara y la foto va al lienzo (o a donde pidiera quien abrió la cámara)
+  function _camKeep() {
+    if (_camMode !== 'review' || !_shotBlob) return;
+    const file = new File([_shotBlob], 'photo.jpg', { type: 'image/jpeg' });
+    // Cerrar la cámara y restaurar FS SÍNCRONAMENTE dentro del gesto de usuario (antes de lo asíncrono, que expira el token de gesto)
+    closeCamera(true);
+    _onCapture(file);
+  }
+
+  // 🔄 Cambiar de cámara. Móvil: delantera ↔ trasera (la que dice la pista, no la que se pidió). PC: la siguiente de la lista (las webcams no dicen hacia dónde miran).
+  function _camFlip() {
+    if (_camMode !== 'live') return;
+    const t = _edCameraStream && _edCameraStream.getVideoTracks()[0];
+    const st = (t && t.getSettings) ? t.getSettings() : {};
+    const prev = { f: _edCameraFacing, d: _edCameraDeviceId };
+    if (st.facingMode) {
+      _edCameraFacing = (st.facingMode === 'user') ? 'environment' : 'user';
+      _edCameraDeviceId = null;
+    } else {
+      if (_camCams.length < 2) return;
+      const cur = Math.max(0, _camCams.findIndex(d => d.deviceId === st.deviceId));
+      _edCameraDeviceId = _camCams[(cur + 1) % _camCams.length].deviceId;
+    }
+    startStream(prev);
+  }
+
   function closeCamera(restoreFs = false) {
+    if (_camClosed) return;
     // Pedir fullscreen PRIMERO — antes de parar stream, ocultar overlay, o cualquier otra acción.
     // El token de gesto está fresco y ninguna condición puede bloquearlo todavía.
-    if(restoreFs && _camWasFullscreen && !(document.fullscreenElement || document.webkitFullscreenElement)){
-      const _el = document.documentElement;
-      const _req = _el.requestFullscreen || _el.webkitRequestFullscreen;
-      if(_req) _req.call(_el, { navigationUI: 'hide' })
-        .then(() => { if(typeof Fullscreen !== 'undefined') Fullscreen._updateBtn(); })
-        .catch(() => {});
-    }
+    try {
+      if(restoreFs && _camWasFullscreen && !(document.fullscreenElement || document.webkitFullscreenElement)){
+        const _el = document.documentElement;
+        const _req = _el.requestFullscreen || _el.webkitRequestFullscreen;
+        if(_req) {
+          const _p = _req.call(_el, { navigationUI: 'hide' });
+          if(_p && _p.then) _p.then(() => { if(typeof Fullscreen !== 'undefined') Fullscreen._updateBtn(); }).catch(() => {});
+        }
+      }
+    } catch(_) {}   // v43.25: pase lo que pase con la pantalla completa, la cámara SIEMPRE se cierra
     // Ahora cerrar todo
     _camClosed = true;
     if (_edCameraStream) {
@@ -44717,50 +44935,58 @@ function edOpenCamera(onCapture) {
     video.srcObject = null;
     video.style.transform   = '';
     video.style.touchAction = '';
-    const _pids = [..._camPointers.keys()];
     _camPointers.clear();
     _camZoom = 1; _camPinchDist0 = null;
-    for(const pid of _pids) { try{ overlay.releasePointerCapture(pid); }catch(_){} }
+    _camDropShot();
+    if (msgEl) { clearTimeout(msgEl._t); msgEl.classList.remove('show'); }
+    _camMode = 'live';
+    _camSetUi(false);                  // la próxima vez se abre con la cámara a la vista, no con la foto de ésta
     overlay.classList.add('hidden');
     ac.abort();
+    if (_edCameraSession === session) _edCameraSession = null;
+    // El foco vuelve a quien abrió la cámara (si sigue ahí y se puede)
+    try { if (_camPrevFocus && _camPrevFocus !== document.body && _camPrevFocus.isConnected && _camPrevFocus.focus) _camPrevFocus.focus({ preventScroll: true }); } catch(_) {}
   }
 
-  capBtn?.addEventListener('click', () => {
-    if (!_edCameraStream) return;
-    // 1. Capturar frame del video en canvas (síncrono, mientras stream está vivo)
-    const canvas = document.createElement('canvas');
-    const track  = _edCameraStream.getVideoTracks()[0];
-    const settings = track.getSettings();
-    canvas.width  = settings.width  || video.videoWidth;
-    canvas.height = settings.height || video.videoHeight;
-    // Si se usó zoom CSS, usar las dimensiones recortadas directamente
-    const _useZoom = !_camHwZoom && _camZoom > 1;
-    if(_useZoom) {
-      const z = _camZoom;
-      const sw = Math.round((settings.width  || video.videoWidth)  / z);
-      const sh = Math.round((settings.height || video.videoHeight) / z);
-      const sx = Math.round(((settings.width  || video.videoWidth)  - sw) / 2);
-      const sy = Math.round(((settings.height || video.videoHeight) - sh) / 2);
-      canvas.width = sw; canvas.height = sh;
-      canvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
-    } else {
-      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+  // ── Teclado (PC) ── fase de CAPTURA en window: corre antes que cualquier atajo del editor
+  function _camOnKey(e) {
+    if (!overlay.isConnected) { closeCamera(false); return; }   // la vista del editor se destruyó con la cámara abierta: esta escucha no puede quedarse tragando teclas
+    if (_camClosed || e.isComposing) return;
+    const k = e.key;
+    if (k === 'Escape') {            // Esc = salir (APG de diálogo modal: «Escape cierra el diálogo»); sin insertar nada
+      e.preventDefault(); e.stopImmediatePropagation();
+      closeCamera(false);            // Esc no cuenta como gesto del usuario: no se intenta volver a pantalla completa
+      return;
     }
-    // 2. Cerrar cámara y restaurar FS SÍNCRONAMENTE dentro del gesto de usuario
-    //    (antes de toBlob que es asíncrono y expira el token de gesto)
-    closeCamera(true);
-    // 3. Convertir canvas a blob y añadir imagen (asíncrono, FS ya solicitado)
-    canvas.toBlob(blob => {
-      if(blob) _onCapture(new File([blob], 'photo.jpg', { type: 'image/jpeg' }));
-    }, 'image/jpeg', 0.92);
-  }, sig);
+    e.stopImmediatePropagation();    // el editor NO ve ninguna tecla mientras la cámara está a la vista (flechas que mueven el objeto, Supr que lo borra, Ctrl+Z…)
+    if (k === 'Tab') {               // el foco da vueltas por los botones de la cámara, sin salir de ella
+      e.preventDefault();
+      const f = [...overlay.querySelectorAll('#edCameraControls button')].filter(b => !b.hidden && b.getClientRects().length);
+      if (!f.length) return;
+      const i = f.indexOf(document.activeElement);
+      f[e.shiftKey ? (i <= 0 ? f.length - 1 : i - 1) : (i < 0 || i === f.length - 1 ? 0 : i + 1)].focus({ preventScroll: true });
+      return;
+    }
+    if (k === 'Enter' || k === ' ' || k === 'Spacebar') {
+      // Mantener la tecla pulsada NO repite nada: con Intro el navegador pulsaría el botón enfocado en CADA repetición (haría la foto y, al pasar el foco a «Conservar», la conservaría de golpe;
+      // o, si se abrió la cámara con Intro desde el menú, dispararía en cuanto se viera).
+      if (e.repeat) { e.preventDefault(); return; }
+      // Con el foco en un botón de la cámara lo activa el navegador; sin foco en ninguno (tras tocar el vídeo) Intro/Espacio = la acción principal
+      if (e.target && e.target.closest && e.target.closest('#edCameraControls button')) return;
+      e.preventDefault();
+      if (_camMode === 'live') _camShoot(); else if (_camMode === 'review') _camKeep();
+    }
+  }
 
+  capBtn?.addEventListener('click', _camShoot, sig);
+  retakeBtn?.addEventListener('click', _camRetake, sig);
+  keepBtn?.addEventListener('click', _camKeep, sig);
   closeBtn?.addEventListener('click', () => closeCamera(true), sig);
+  flipBtn?.addEventListener('click', _camFlip, sig);
+  if (closeBtn) closeBtn.title = I18n.t('mc_closeAria') + ' (Esc)';
 
-  flipBtn?.addEventListener('click', () => {
-    _edCameraFacing = _edCameraFacing === 'environment' ? 'user' : 'environment';
-    startStream(_edCameraFacing);
-  }, sig);
+  _camSetUi(false);
+  startStream(null);
 }
 
 /* ── T15: Importar archivo con capas (PSD / XCF / TIFF) ──
@@ -45297,6 +45523,8 @@ function EditorView_destroy(){
   // Limpiar timers
   clearTimeout(window._edLongPress);
   // Parar cámara si estaba abierta
+  // v43.25: cierre completo de la sesión (flujo + escucha de teclado en window + foto pendiente); antes sólo se paraba el flujo
+  if (typeof edCameraClose === 'function') { try { edCameraClose(false); } catch(_) {} }
   if (_edCameraStream) {
     _edCameraStream.getTracks().forEach(t => t.stop());
     _edCameraStream = null;
@@ -47130,6 +47358,7 @@ function EditorView_init(){
           _gcpSel.x += _dx; _gcpSel.y += _dy;
           _gcpAutoSaveFrame();
           _gcpRedraw();
+          _gcpArrowHistSoon();   // v43.26: un paso de historial por ráfaga de pulsaciones (antes, mover con las flechas no apuntaba nada)
           return;
         } else if (_gcpMulti) {
           // Mover multiselección del GCP — mismo estándar que el objeto individual;
@@ -47144,9 +47373,12 @@ function EditorView_init(){
             const _la = window._gcpLayers?.[i];
             if (_la && !_la.locked) { _la.x += _dx; _la.y += _dy; }
           });
-          _gcpRecalcMultiBbox();
+          // v43.26: el marco de la multiselección se recalcula con el MISMO código que el editor general (_msRecalcBbox), como al terminar un
+          // arrastre (_gcpHandleUp): _gcpRecalcMultiBbox no conoce el giro del grupo ni el desplazamiento del centro y lo dejaba mal puesto.
+          _gcpWithEditorContext(() => { _msRecalcBbox(); });
           _gcpAutoSaveFrame();
           _gcpRedraw();
+          _gcpArrowHistSoon();   // v43.26: un paso de historial por ráfaga de pulsaciones (era el fallo de «desplazar varios objetos, no se puede retroceder»)
           return;
         } else if (_gcpGetTotalKeyFrames() > 1) {
           // Sin objeto seleccionado: navegar entre fotogramas CLAVE
@@ -47813,7 +48045,10 @@ function EditorView_init(){
       // seleccionado, robándose el evento antes de llegar al botón del menú —
       // bug reportado por Alberto: el submenú de una interpolación concreta
       // dejaba de responder a los toques).
-      const _gcpUiEl = _insideFloating || e.target?.closest?.('#gcpFramesBar, #gcpMenuBar, #gcpTopbar, #edOptionsPanel, #gcpPropsPanel, [data-gcpmenu], [id^="gdd-"], #gcp-rule-pop, #ed-hscroll, #ed-vscroll, #ed-hscroll-thumb, #ed-vscroll-thumb');
+      // v43.26 — #gcpQuickTools (↶ ↷ 🔍 e «ir a fotograma») también es UI, como #edQuickTools en el editor general (más abajo lo ignora igual).
+      // Antes no figuraba aquí y un toque/clic en ↶ o ↷ llegaba a _gcpHandleDown como si fuera un toque en vacío del lienzo: con una
+      // multiselección activa la vaciaba ANTES de deshacer y, con ratón, dejaba un recuadro de selección «fantasma» pegado al cursor.
+      const _gcpUiEl = _insideFloating || e.target?.closest?.('#gcpFramesBar, #gcpMenuBar, #gcpTopbar, #gcpQuickTools, #edOptionsPanel, #gcpPropsPanel, [data-gcpmenu], [id^="gdd-"], #gcp-rule-pop, #ed-hscroll, #ed-vscroll, #ed-hscroll-thumb, #ed-vscroll-thumb');
       if (_gcpUiEl) {
         return; // Es UI del GIF o scrollbar — dejar que sus propios listeners actúen
       } else {
@@ -51196,7 +51431,7 @@ function _gcpHandleDown(e) {
   // verificar que no pertenece a ningún elemento de UI del editor GIF
   if (e.target && e.target !== gc) {
     // Si el target tiene un ancestro que es UI del GIF → ignorar
-    if (e.target.closest?.('#gcpFramesBar, #gcpMenuBar, #gcpTopbar, #edOptionsPanel, #gcpPropsPanel, [data-gcpmenu], [id^="gdd-"], #gcp-rule-pop')) return;
+    if (e.target.closest?.('#gcpFramesBar, #gcpMenuBar, #gcpTopbar, #gcpQuickTools, #edOptionsPanel, #gcpPropsPanel, [data-gcpmenu], [id^="gdd-"], #gcp-rule-pop')) return;   // v43.26: + #gcpQuickTools (ver _edDocDownFn)
   }
   const rect = gc.getBoundingClientRect();
   const src2 = e.touches ? e.touches[0] : e;
@@ -51410,10 +51645,11 @@ function _gcpDoSelectDrag(e, c) {
   }
   const _isTouch = e.pointerType === 'touch';
   const _pw = edPageW(), _ph = edPageH(), _z = edCamera.z;
-  const hitScreen = _isTouch ? 22 : 14;
+  const _la = window._gcpLayers[window._gcpSelIdx] ?? null;
+  // v43.26: radio de agarre de los tiradores = el del editor general (_edHandleHitScreen: proporcional al objeto). Antes fijo (14/22 px).
+  const hitScreen = _la ? _edHandleHitScreen(_la, _isTouch) : (_isTouch ? 22 : 14);
 
   // ── Handles del objeto seleccionado (solo si no es bubble) ───────────────
-  const _la = window._gcpLayers[window._gcpSelIdx] ?? null;
   if (_la && _la.type !== 'bubble') {
     if (!_la.locked) {
       for (const p of _la.getControlPoints()) {
@@ -51459,20 +51695,12 @@ function _gcpDoSelectDrag(e, c) {
         }
       }
     }
-    // ── Drag del objeto seleccionado dentro de su bbox ─────────────────────
-    const _rot = (_la.rotation||0)*Math.PI/180;
-    const _dx = c.nx-_la.x, _dy = c.ny-_la.y;
-    const _lx = _dx*Math.cos(-_rot)*_pw - _dy*Math.sin(-_rot)*_ph;
-    const _ly = _dx*Math.sin(-_rot)*_pw + _dy*Math.cos(-_rot)*_ph;
-    if (Math.abs(_lx) <= _la.width/2*_pw + 10/_z && Math.abs(_ly) <= _la.height/2*_ph + 10/_z) {
-      if (!_la.locked) {
-        edDragOffX = c.nx - _la.x;
-        edDragOffY = c.ny - _la.y;
-        _edArmObjDrag(e, window._gcpSelIdx); // v41.76: ratón/lápiz → pendiente hasta superar el umbral (se promueve en edOnMove)
-        if(e.pointerId!==undefined && gcpCanvas){ try{ gcpCanvas.setPointerCapture(e.pointerId); }catch(_){} }
-      }
-      _gcpRedraw(); return;
-    }
+    // v43.26 — SELECCIÓN POR PÍXEL (Alberto: «no está funcionando la selección por píxel en el editor de animaciones»). Aquí había un atajo
+    // propio —«drag del objeto seleccionado dentro de su bbox» (caja + 10 px)— que el editor general NO tiene: con un objeto ya seleccionado,
+    // cualquier clic dentro de su caja lo arrastraba a él, aunque el punto fuera un hueco transparente del propio objeto, la zona vacía de
+    // su caja o un objeto situado encima. Por eso ya no se podía seleccionar lo que hubiera debajo/encima por píxel (ni deseleccionar con un
+    // clic en vacío) mientras hubiera algo seleccionado. Ahora, como en edOnStart: tras los tiradores, el clic pasa por _edPickAt (abajo) y
+    // —si el píxel es del objeto seleccionado— se arma su arrastre; si es de otro, se selecciona ese; si no hay nada, se deselecciona.
   }
 
   // ── Buscar cualquier objeto bajo el toque ──
@@ -51676,6 +51904,10 @@ function _gcpOpenPropsPanel(la, laIdx) {
     _gcpAutoSaveFrame();
     _gcpRedraw();
   });
+  // v43.26 — el panel de propiedades apunta su paso al SOLTAR el control (evento «change»), como el panel del editor general
+  // (pp-opacity / pp-rot … → edPushHistory en «change»). Antes ningún cambio de este panel llegaba al historial.
+  const _gcpPropHist = () => _gcpPushHistory();
+  opSlider?.addEventListener('change', _gcpPropHist);
 
   // v42.51 — Desenfoque (por fotograma, igual que la opacidad: se guarda en el fotograma actual y se interpola entre claves)
   const dfSlider = document.getElementById('gcppp-df');
@@ -51686,6 +51918,7 @@ function _gcpOpenPropsPanel(la, laIdx) {
     _gcpAutoSaveFrame();
     _gcpRedraw();
   });
+  dfSlider?.addEventListener('change', _gcpPropHist);
 
   // Rotación
   const rotInp = document.getElementById('gcppp-rot');
@@ -51694,6 +51927,7 @@ function _gcpOpenPropsPanel(la, laIdx) {
     _gcpAutoSaveFrame();
     _gcpRedraw();
   });
+  rotInp?.addEventListener('change', _gcpPropHist);
 
   // Posición X/Y
   const xInp = document.getElementById('gcppp-x');
@@ -51706,6 +51940,8 @@ function _gcpOpenPropsPanel(la, laIdx) {
     la.y = (parseInt(yInp.value) || 0) / ph;
     _gcpAutoSaveFrame(); _gcpRedraw();
   });
+  xInp?.addEventListener('change', _gcpPropHist);
+  yInp?.addEventListener('change', _gcpPropHist);
 
   // Tamaño W/H
   const wInp = document.getElementById('gcppp-w');
@@ -51720,6 +51956,8 @@ function _gcpOpenPropsPanel(la, laIdx) {
     la.height = v / ph;
     _gcpAutoSaveFrame(); _gcpRedraw();
   });
+  wInp?.addEventListener('change', _gcpPropHist);
+  hInp?.addEventListener('change', _gcpPropHist);
 
   // Duplicar — copia independiente visible solo desde el frame actual
   // (lógica compartida en _gcpDuplicateSelected, reutilizada también por Ctrl+D)
@@ -51742,6 +51980,7 @@ function _gcpOpenPropsPanel(la, laIdx) {
   // OK / cerrar
   document.getElementById('gcppp-ok')?.addEventListener('click', () => {
     _gcpAutoSaveFrame();
+    _gcpPushHistory();   // v43.26: red de seguridad (si el último cambio no llegó a disparar «change»); no añade nada si ya está apuntado
     _gcpClosePropsPanel();
   });
 }
@@ -51880,6 +52119,7 @@ function _gcpDuplicateSelected(laIdx) {
   newLa._gcpPendingInsert = true;
   _gcpPushLayer(newLa);
   window._gcpSelIdx = window._gcpLayers.length - 1;
+  _gcpPushHistory();   // v43.26: duplicar es un paso del historial (antes no apuntaba nada: Deshacer se llevaba también el paso anterior)
   _gcpClosePropsPanel();
   _gcpUpdateFramesBar();
   _gcpRedraw();
@@ -51906,6 +52146,8 @@ function _gcpDeleteSelected(laIdx) {
     if (_ntDel === 0) window._gcpGlobalFrameIdx = 0;
     else if (window._gcpGlobalFrameIdx >= _ntDel) window._gcpGlobalFrameIdx = _ntDel - 1;
     _gcpApplyFrame(window._gcpGlobalFrameIdx);
+    window._gcpDirty = true;
+    _gcpPushHistory();   // v43.26: borrar es un paso del historial; Deshacer trae el objeto de vuelta (ver _gcpHistoryAux)
     _gcpClosePropsPanel();
     _gcpUpdateFrameNav();
     _gcpUpdateFramesBar();
@@ -52357,9 +52599,21 @@ window._gcpGlobalFrameIdx = 0;
 // Cada layer (la) tiene su propio la._frames[fi] = {x,y,width,height,rotation,opacity,visible}
 
 // ── Historial del editor GIF — por frame, se borra al cambiar de frame ──
-// Cada entrada = snapshot JSON de _gcpFrames[_gcpFrameIdx] en ese momento
-window._gcpHistory    = [];  // array de snapshots del frame activo
+// Cada entrada = snapshot JSON de todo el estado de la animación en ese momento (ver _gcpPushHistory).
+// v43.26 — HISTORIAL DEL EDITOR DE ANIMACIONES (Alberto: «al desplazar varios objetos en multiselección no se puede retroceder; analiza si
+// además existen más fallos» y «en todo lo posible, debe funcionar como el editor general»). Se revisó cada operación del editor frente a
+// Deshacer/Rehacer y se igualó al criterio del editor general (edPushHistory): el estado se APUNTA DESPUÉS de cada operación y hay un paso de
+// partida (el estado al abrir). Antes había operaciones que no apuntaban nada (flechas del teclado, duplicar, borrar, panel de propiedades,
+// guías), otras que apuntaban el estado de ANTES (insertar, duplicar/borrar columna, mostrar/ocultar en un fotograma) pero no el resultado, y
+// una animación recién abierta no tenía paso de partida (la primera operación no se podía deshacer: el botón ↶ seguía desactivado).
+// Los bitmaps NO van en el JSON: por eso, hasta la v43.25, deshacer un borrado dejaba el objeto sin recuperar y aplicaba los datos de un
+// objeto a otro (por posición en la lista). Ahora cada paso recuerda además QUÉ OBJETOS (las mismas instancias, en su orden) formaban la
+// animación: window._gcpHistoryAux[i] = { refs, grot } en paralelo a _gcpHistory. Deshacer/rehacer recoloca esos objetos y les devuelve los
+// datos del paso — recupera lo borrado, lo duplicado/insertado y el orden de los objetos sin copiar imágenes (como el editor general, que
+// reaprovecha por identidad las capas vivas). grot = giro del marco de la multiselección en ese paso (el editor general lo guarda igual).
+window._gcpHistory    = [];  // array de snapshots (JSON)
 window._gcpHistoryIdx = -1;  // índice actual
+window._gcpHistoryAux = [];  // v43.26: { refs: [objetos del paso, en orden], grot } — en paralelo a _gcpHistory
 window._gcpCircularInterpFi = -1;
 window._gcpCircularInterpN  =  3;
 window._gcpMultiSel         = [];
@@ -52377,51 +52631,123 @@ let _gcpRuleNodeId = 0;        // contador IDs de nodos compartidos
 let _gcpRuleDrag   = null;     // drag activo de guía
 let _gcpRulePanelId = null;    // id de guía con panel abierto
 
+// v43.26 — LAS GUÍAS EN EL HISTORIAL del editor de animaciones, igual que en el editor general (ver _edRulesSnapshot / _edRulesRestore, v42.60):
+// misma forma canónica (claves ordenadas, sin los false/undefined — dos estados iguales dan siempre la misma cadena, así que un gesto sin efecto
+// no añade pasos) y mismo cuidado con los contadores de id (nunca retroceden: deshacer una creación y crear otra guía no repite el id).
+// Lo que es VISTA y no dato —el interruptor global «Ocultar guías» (_gcpRulesHidden)— no entra en el historial.
+function _gcpRulesSnapshot() {
+  try {
+    return {
+      r: _gcpRules.map(r => _edRulesCanon(r, ['locked', 'hidden', 'nodeA', 'nodeB'])),
+      n: _gcpRuleNodes.map(n => _edRulesCanon(n, ['locked']))
+    };
+  } catch (_) { return null; }
+}
+function _gcpRulesRestore(o) {
+  if (!o || !Array.isArray(o.r) || !Array.isArray(o.n)) return false;
+  _gcpRules = o.r; _gcpRuleNodes = o.n;
+  _gcpRuleDrag = null; _gcpRulePanelId = null;
+  _gcpRulesClosePop();   // el popover de una guía guarda la guía que tenía (ya no es la viva)
+  for (const r of _gcpRules) { if ((r.id || 0) > _gcpRuleId) _gcpRuleId = r.id; }
+  for (const n of _gcpRuleNodes) { if ((Number(n.id) || 0) > _gcpRuleNodeId) _gcpRuleNodeId = Number(n.id); }
+  _gcpRuleToggleSync();
+  return true;
+}
+// ¿Dos listas de objetos son la misma (mismas instancias, mismo orden)?
+function _gcpSameRefs(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 function _gcpPushHistory() {
-  if (!window._gcpLayers.length) return;
+  // v43.26: también se apunta el estado SIN objetos (animación recién abierta, o con todo borrado): es el paso de partida desde el que se
+  // puede deshacer la primera inserción, como en el editor general (antes, sin objetos no se apuntaba nada).
   // Snapshot COMPLETO: arrays _frames de todas las capas + índice global + interp circular.
   // Necesario para deshacer inserciones de objetos, borrados de frames y cambios de comportamiento.
   const snap = JSON.stringify({
     fi:  window._gcpGlobalFrameIdx,
     cFi: window._gcpCircularInterpFi,
     cN:  window._gcpCircularInterpN,
+    rules: _gcpRulesSnapshot(),   // v43.26
+    // v43.26: las pausas por fotograma (_gcpFrameHolds) van pegadas a las columnas de la matriz: duplicar/borrar una columna o recortar las
+    // vacías las desplaza, y si Deshacer devolviera las columnas sin ellas, cada pausa quedaría en un fotograma que no es el suyo.
+    holds: (window._gcpFrameHolds || []).slice(),
     layers: window._gcpLayers.map(la => ({
       x: la.x, y: la.y, width: la.width, height: la.height,
       rotation: la.rotation || 0, opacity: la.opacity ?? 1, ..._edDfField(la),
       gcpVisible: la._gcpVisible, gcpName: la._gcpName,
       flip: la._gcpFlip ? 1 : 0,   // v43.02: ¿el bitmap del objeto está reflejado? (ver _gcpMirrorSelected: Deshacer/Rehacer lo vuelven a voltear si hace falta)
+      // v43.26: ¿objeto «pendiente de confirmar»? (insertado/duplicado y aún sin 💾/＋: sus _frames están vacíos y no se propaga a otros
+      // fotogramas). Va junto a _frames: guardar el fotograma crea sus fotogramas y quita la marca, y Deshacer debe devolver las dos cosas.
+      pend: la._gcpPendingInsert ? 1 : 0,
       frames: (la._frames || []).map(f => f ? {...f} : null)
     }))
   });
-  if (window._gcpHistoryIdx >= 0 && window._gcpHistory[window._gcpHistoryIdx] === snap) return;
-  window._gcpHistory = window._gcpHistory.slice(0, window._gcpHistoryIdx + 1);
+  // v43.26: un paso es igual al último solo si coinciden los datos Y los objetos (mismas instancias, mismo orden): dos objetos con los mismos
+  // datos que cambian de orden dan el mismo JSON, pero no son el mismo estado (cada uno lleva su imagen).
+  const refs = window._gcpLayers.slice();
+  const _cur = window._gcpHistoryIdx >= 0 ? window._gcpHistoryAux[window._gcpHistoryIdx] : null;
+  if (_cur && window._gcpHistory[window._gcpHistoryIdx] === snap && _gcpSameRefs(_cur.refs, refs)) return;
+  window._gcpHistory    = window._gcpHistory.slice(0, window._gcpHistoryIdx + 1);
+  window._gcpHistoryAux = window._gcpHistoryAux.slice(0, window._gcpHistoryIdx + 1);
   window._gcpHistory.push(snap);
-  if (window._gcpHistory.length > 30) window._gcpHistory.shift();
+  window._gcpHistoryAux.push({ refs, grot: window._gcpMultiGroupRot || 0 });
+  if (window._gcpHistory.length > 30) { window._gcpHistory.shift(); window._gcpHistoryAux.shift(); }
   window._gcpHistoryIdx = window._gcpHistory.length - 1;
   _gcpUpdateUndoRedoBtns();
 }
 
+// v43.26 — las flechas del teclado apuntan su paso con 400 ms de retraso (un solo paso por ráfaga de pulsaciones, como en el editor general:
+// _edArrowKeyHistTimer). Si se deshace/rehace antes de que venza, se apunta ya, para que Deshacer parta del estado real.
+function _gcpFlushPendingHistory() {
+  if (!window._gcpArrowKeyHistTimer) return;
+  clearTimeout(window._gcpArrowKeyHistTimer);
+  window._gcpArrowKeyHistTimer = null;
+  _gcpPushHistory();
+}
+function _gcpArrowHistSoon() {
+  clearTimeout(window._gcpArrowKeyHistTimer);
+  window._gcpArrowKeyHistTimer = setTimeout(() => {
+    window._gcpArrowKeyHistTimer = null;
+    if (window._gcpActive) _gcpPushHistory();
+  }, 400);
+}
+
 function _gcpUndo() {
+  _gcpFlushPendingHistory();
   if (window._gcpHistoryIdx <= 0) return;
   window._gcpHistoryIdx--;
-  _gcpApplyHistorySnap(window._gcpHistory[window._gcpHistoryIdx]);
+  _gcpApplyHistorySnap(window._gcpHistory[window._gcpHistoryIdx], 0, window._gcpHistoryAux[window._gcpHistoryIdx]);
 }
 
 function _gcpRedo() {
+  _gcpFlushPendingHistory();
   if (window._gcpHistoryIdx >= window._gcpHistory.length - 1) return;
   window._gcpHistoryIdx++;
-  _gcpApplyHistorySnap(window._gcpHistory[window._gcpHistoryIdx]);
+  _gcpApplyHistorySnap(window._gcpHistory[window._gcpHistoryIdx], 0, window._gcpHistoryAux[window._gcpHistoryIdx]);
 }
 
-function _gcpApplyHistorySnap(snap, _tries) {
+function _gcpApplyHistorySnap(snap, _tries, aux) {
   if (!snap) return;
   // v43.02: si algún objeto está en pleno volteo de su bitmap (unos ms: se decodifica el nuevo) se espera a que acabe, para que su marca de
   // reflejo (_gcpFlip) sea fiable al compararla con la del paso del historial. Tope de espera: ~1,2 s.
-  if ((_tries || 0) < 30 && window._gcpLayers.some(l => l && l._gcpFlipBusy)) { setTimeout(() => _gcpApplyHistorySnap(snap, (_tries || 0) + 1), 40); return; }
+  if ((_tries || 0) < 30 && window._gcpLayers.some(l => l && l._gcpFlipBusy)) { setTimeout(() => _gcpApplyHistorySnap(snap, (_tries || 0) + 1, aux), 40); return; }
   const state = JSON.parse(snap);
-  // Restaurar número de capas: si el snapshot tiene menos → eliminar las extras (deshacer inserción)
-  // Si tiene más → no podemos recuperar capas borradas (datos de imagen perdidos)
-  while (window._gcpLayers.length > state.layers.length) window._gcpLayers.pop();
+  // v43.26: la selección se recoloca por IDENTIDAD (el objeto seleccionado sigue siéndolo aunque cambie su posición en la lista o desaparezca)
+  const _selLa   = window._gcpLayers[window._gcpSelIdx] || null;
+  const _multiLa = (window._gcpMultiSel || []).map(i => window._gcpLayers[i]).filter(Boolean);
+  if (aux && aux.refs && aux.refs.length === state.layers.length) {
+    // v43.26: los objetos del paso, tal cual (mismas instancias, mismo orden): deshacer un borrado los trae de vuelta con su imagen, deshacer
+    // una inserción/duplicado los quita y deshacer un cambio de orden los reordena. La lista se rellena EN SITIO (otras partes guardan el array).
+    window._gcpLayers.length = 0;
+    aux.refs.forEach(l => window._gcpLayers.push(l));
+  } else {
+    // Sin la lista de objetos del paso (no debería darse): comportamiento de antes de la v43.26
+    // Restaurar número de capas: si el snapshot tiene menos → eliminar las extras (deshacer inserción)
+    // Si tiene más → no podemos recuperar capas borradas (datos de imagen perdidos)
+    while (window._gcpLayers.length > state.layers.length) window._gcpLayers.pop();
+  }
   // Restaurar datos de cada capa
   const _reflip = [];
   state.layers.forEach((s, i) => {
@@ -52429,16 +52755,33 @@ function _gcpApplyHistorySnap(snap, _tries) {
     la.x = s.x; la.y = s.y; la.width = s.width; la.height = s.height;
     la.rotation = s.rotation; la.opacity = s.opacity ?? 1; _edSetDf(la, s.defocus);
     la._gcpVisible = s.gcpVisible; la._gcpName = s.gcpName;
+    if (s.pend) la._gcpPendingInsert = true; else delete la._gcpPendingInsert;   // v43.26
     la._frames = (s.frames || []).map(f => f ? {...f} : null);
     if (s.flip !== undefined && s.flip !== (la._gcpFlip ? 1 : 0)) _reflip.push(la);   // v43.02: el bitmap estaba reflejado / sin reflejar en ese paso
   });
   // Restaurar estado global
   window._gcpCircularInterpFi = state.cFi ?? -1;
   window._gcpCircularInterpN  = state.cN  ??  3;
+  // v43.26: las guías del paso (solo si cambian: restaurarlas cierra el popover de la guía abierta) y las pausas por fotograma
+  if (state.rules && JSON.stringify(state.rules) !== JSON.stringify(_gcpRulesSnapshot())) _gcpRulesRestore(state.rules);
+  if (Array.isArray(state.holds)) window._gcpFrameHolds = state.holds.slice();
   const _total = _gcpGetTotalFrames();
   window._gcpGlobalFrameIdx = (_total > 0)
     ? Math.min(state.fi, _total - 1) : 0;
   _gcpApplyFrame(window._gcpGlobalFrameIdx);
+  // v43.26: selección recolocada por identidad. El marco de la multiselección se recalcula con el MISMO código que el editor general
+  // (_msRecalcBbox, ver _gcpHandleUp): antes quedaba donde estaban los objetos antes de deshacer.
+  window._gcpSelIdx = _selLa ? window._gcpLayers.indexOf(_selLa) : -1;
+  const _mIdx = _multiLa.map(l => window._gcpLayers.indexOf(l)).filter(i => i >= 0);
+  window._gcpMultiGroupRot = (aux && aux.grot) || 0;
+  if (_mIdx.length >= 2) { window._gcpMultiSel = _mIdx; _gcpWithEditorContext(() => { _msRecalcBbox(); }); }
+  else { window._gcpMultiSel = []; window._gcpMultiBbox = null; }
+  // v43.26: si el panel de propiedades está abierto se repinta con los valores del paso (o se cierra si su objeto ya no existe)
+  { const _pp = document.getElementById('gcpPropsPanel');
+    if (_pp && _pp.classList.contains('open')) {
+      const _lp = window._gcpLayers[window._gcpSelIdx];
+      if (_lp) _gcpOpenPropsPanel(_lp, window._gcpSelIdx); else _gcpClosePropsPanel();
+    } }
   _gcpInvalidateAllThumbs();
   _gcpUpdateFrameNav();
   _gcpUpdateFramesBar();
@@ -52462,7 +52805,10 @@ function _gcpUpdateUndoRedoBtns() {
 
 function _gcpClearHistory() {
   window._gcpHistory = [];
+  window._gcpHistoryAux = [];   // v43.26
   window._gcpHistoryIdx = -1;
+  // v43.26: un paso de flechas pendiente (ver _gcpFlushPendingHistory) ya no tiene a qué apuntarse
+  if (window._gcpArrowKeyHistTimer) { clearTimeout(window._gcpArrowKeyHistTimer); window._gcpArrowKeyHistTimer = null; }
   _gcpUpdateUndoRedoBtns();
 }
 
@@ -52642,6 +52988,7 @@ function _gcpSaveFrame() {
   // Reinterpolación automática si hay frames interpolados adyacentes
   _gcpReinterpolateAround(fi);
   window._gcpDirty = true;
+  _gcpPushHistory();   // v43.26: 💾 cambia datos (crea los fotogramas de los objetos pendientes, reinterpola): es un paso del historial
   edToast(I18n.t('gcp_keyframeSaved', { n: _gcpGetKeyFrameNumber(fi) }));
   _gcpHintSet('addFrame');
 }
@@ -52868,6 +53215,7 @@ function _gcpDuplicateFrameColumn(fi) {
   window._gcpGlobalFrameIdx = fi + 1;
   _gcpInvalidateAllThumbs();
   _gcpApplyFrame(window._gcpGlobalFrameIdx);
+  _gcpPushHistory();   // v43.26: y el estado DESPUÉS (antes solo se apuntaba el de antes: Deshacer saltaba un paso de más)
   _gcpUpdateFrameNav();
   _gcpRedraw();
   _gcpUpdateFramesBar();
@@ -52892,6 +53240,7 @@ function _gcpDeleteFrameColumn(fi, keyNum) {
     window._gcpDirty = true;
     _gcpInvalidateAllThumbs();
     _gcpApplyFrame(window._gcpGlobalFrameIdx);
+    _gcpPushHistory();   // v43.26: y el estado DESPUÉS (antes solo se apuntaba el de antes)
     _gcpUpdateFrameNav();
     _gcpRedraw();
     _gcpUpdateFramesBar();
@@ -52960,6 +53309,7 @@ function _gcpShowFrameHoldModal(fi) {
     while (window._gcpFrameHolds.length <= fi) window._gcpFrameHolds.push(null);
     window._gcpFrameHolds[fi] = ms > 0 ? ms : null;
     window._gcpDirty = true;
+    _gcpPushHistory();   // v43.26: la pausa de un fotograma es un paso del historial (va en cada paso, ver _gcpPushHistory)
     overlay.remove();
     _gcpUpdateFramesBar();
   });
@@ -53095,6 +53445,7 @@ function _gcpToggleInterpBlur(fi, enable) {
   _gcpRedraw();
   _gcpUpdateFramesBar();
   window._gcpDirty = true;
+  _gcpPushHistory();   // v43.26
   edToast('Blur de movimiento ' + (enable ? 'activado' : 'desactivado') + ' ✓');
 }
 
@@ -53120,6 +53471,7 @@ function _gcpDeleteInterp(fi) {
   _gcpRedraw();
   _gcpUpdateFramesBar();
   window._gcpDirty = true;
+  _gcpPushHistory();   // v43.26
   edToast(I18n.t('gcp_interpolationDeleted'));
 }
 
@@ -53227,6 +53579,7 @@ function _gcpDoInterpolate(fi, n) {
   _gcpRedraw();
   _gcpUpdateFramesBar();
   window._gcpDirty = true;
+  _gcpPushHistory();   // v43.26
   edToast(I18n.t(n > 1 ? 'gcp_frameInterpAddedPlural' : 'gcp_frameInterpAddedSingular', { n }));
   delete _gcpDoInterpolate._blur;
 }
@@ -53264,6 +53617,7 @@ function _gcpShowCircularInterpModal(fi) {
     _gcpUpdateFrameNav();
     _gcpUpdateFramesBar();
     _gcpRedraw();
+    _gcpPushHistory();   // v43.26
     edToast(I18n.t(_gcpInterpN > 1 ? 'gcp_frameCircularAddedPlural' : 'gcp_frameCircularAddedSingular', { n: _gcpInterpN }));
   };
 }
@@ -54936,6 +55290,7 @@ function _gcpUpdateFramesBar() {
           _gcpInvalidateThumb(la, fi);
           _gcpApplyFrame(window._gcpGlobalFrameIdx);
           _gcpReinterpolateAround(fi);
+          _gcpPushHistory();   // v43.26: y el estado DESPUÉS (antes solo se apuntaba el de antes)
           _gcpUpdateFrameNav();
           _gcpRedraw();
           _gcpUpdateFramesBar();
@@ -55001,6 +55356,7 @@ function _gcpUpdateFramesBar() {
           const _ntEye = _gcpGetTotalFrames();
           if (window._gcpGlobalFrameIdx >= _ntEye && _ntEye > 0) window._gcpGlobalFrameIdx = _ntEye - 1;
           _gcpApplyFrame(window._gcpGlobalFrameIdx);
+          _gcpPushHistory();   // v43.26: y el estado DESPUÉS (antes solo se apuntaba el de antes)
           _gcpUpdateFrameNav();
           _gcpRedraw();
           _gcpUpdateFramesBar();
@@ -56281,6 +56637,7 @@ function gcpInsertFromBib(entry) {
     la._gcpPendingInsert = true;
     _gcpPushLayer(la);
     window._gcpSelIdx = window._gcpLayers.length - 1;
+    _gcpPushHistory();   // v43.26: y el estado DESPUÉS de insertar (antes solo el de antes: Deshacer saltaba un paso de más)
     // El objeto nuevo se añade al final: no desplaza a ningún otro objeto ni
     // frame existente, y él mismo no tiene nada cacheado todavía — no hace
     // falta invalidar la caché de miniaturas de los demás objetos.
@@ -56942,6 +57299,8 @@ async function _gcpCpBuildFromRangeConfirmed(fromIdx, toIdx){
     const _fb = document.getElementById('gcpFramesBar');
     if(_fb && _fb.style.display === 'flex') _gcpUpdateFramesBar();
     _gcpRedraw();
+    // v43.26: la animación construida es el paso de partida (gcpOpen apuntó antes el estado vacío): ↶ no puede «deshacer» la conversión entera
+    _gcpClearHistory();
     _gcpPushHistory();
     window._gcpDirty = true; // hay contenido real que se perdería si se cierra sin guardar
     // Liberar el bloqueo AQUÍ: la animación ya está construida y mostrada en
@@ -57012,7 +57371,7 @@ function gcpOpen(edLayerIdx) {
   window._gcpCircularInterpN  =  3;
   window._gcpMultiSel = []; window._gcpMultiBbox = null;
   window._gcpMultiDragging = window._gcpMultiResizing = window._gcpMultiRotating = false;
-  window._gcpHistory = []; window._gcpHistoryIdx = -1;
+  _gcpClearHistory();   // v43.26: también los objetos de cada paso y un posible paso de flechas pendiente (ver _gcpHistoryAux)
   window._gcpFramesScrollLeft = 0; window._gcpFramesScrollTop = 0;
   window._gcpFrameHolds = [];
   _gcpRules = []; _gcpRuleNodes = []; _gcpRulesHidden = false; _gcpRuleDrag = null; _gcpRuleNodeId = 0;
@@ -57145,6 +57504,10 @@ function gcpOpen(edLayerIdx) {
     window._gcpGlobalFrameIdx = 0;
   }
   _gcpUpdateFrameNav();
+  // v43.26 — PASO DE PARTIDA del historial: el estado con el que se abre la animación (vacía, o la restaurada). Antes no había ninguno y la
+  // primera operación tras abrir una animación guardada no se podía deshacer (el botón ↶ seguía desactivado). Como en el editor general,
+  // que apunta el estado inicial al cargar. Comportamiento, guías y demás ajustes se cargan/limpian antes de llegar aquí.
+  _gcpPushHistory();
 
   // Deseleccionar objetos del editor
   edSelectedIdx = -1;
@@ -58175,6 +58538,7 @@ function _gcpRuleAdd() {
   const halfLen = (visRight - visLeft) * (2/3) / 2;
   const id = ++_gcpRuleId;
   _gcpRules.push({ id, x1: cx - halfLen, y1: cy, x2: cx + halfLen, y2: cy });
+  _gcpPushHistory();   // v43.26: las guías entran en el historial, igual que en el editor general (_edRulesPushHistory)
   _gcpRedraw();
 }
 
@@ -58182,6 +58546,7 @@ function _gcpRuleClear() {
   if (!_gcpRules.length) return;
   edConfirm(I18n.t('ed_confirmClearAllGuides'), () => {
     _gcpRules = []; _gcpRuleNodes = [];
+    _gcpPushHistory();   // v43.26
     _gcpRulesPanelClose(); _gcpRedraw();
   }, I18n.t('ed_clearBtn'));
 }
@@ -58206,6 +58571,7 @@ function _gcpRuleDelete(id) {
   } else {
     _gcpRules = _gcpRules.filter(r => r.id !== id);
   }
+  _gcpPushHistory();   // v43.26
   _gcpRulesPanelClose(); _gcpRedraw();
 }
 
@@ -58213,6 +58579,7 @@ function _gcpRuleDuplicate(id) {
   const r = _gcpRules.find(r => r.id === id); if (!r) return;
   const newId = ++_gcpRuleId;
   _gcpRules.push({ id: newId, x1: r.x1+20, y1: r.y1+20, x2: r.x2+20, y2: r.y2+20 });
+  _gcpPushHistory();   // v43.26
   _gcpRulesPanelClose(); _gcpRedraw();
 }
 
@@ -58327,19 +58694,19 @@ function _gcpRulesOpenPanel(id, part, wx, wy) {
     e.stopPropagation();
     const dist = Math.hypot(r.x2-r.x1, r.y2-r.y1);
     if (part==='a'){r.x2=r.x1+dist;r.y2=r.y1;}else{r.x1=r.x2-dist;r.y1=r.y2;}
-    _gcpRulesClosePop(); _gcpRedraw();
+    _gcpRulesClosePop(); _gcpPushHistory(); _gcpRedraw();   // v43.26: hacerla horizontal se puede deshacer
   });
   document.getElementById('grp-vert')?.addEventListener('click', e => {
     e.stopPropagation();
     const dist = Math.hypot(r.x2-r.x1, r.y2-r.y1);
     if (part==='a'){r.x2=r.x1;r.y2=r.y1+dist;}else{r.x1=r.x2;r.y1=r.y2-dist;}
-    _gcpRulesClosePop(); _gcpRedraw();
+    _gcpRulesClosePop(); _gcpPushHistory(); _gcpRedraw();   // v43.26: hacerla vertical se puede deshacer
   });
   document.getElementById('grp-lock')?.addEventListener('click', e => {
-    e.stopPropagation(); r.locked = !r.locked; _gcpRulesClosePop(); _gcpRedraw();
+    e.stopPropagation(); r.locked = !r.locked; _gcpRulesClosePop(); _gcpPushHistory(); _gcpRedraw();   // v43.26
   });
   document.getElementById('grp-hide')?.addEventListener('click', e => {
-    e.stopPropagation(); r.hidden = true; _gcpRulesClosePop(); _gcpRedraw();
+    e.stopPropagation(); r.hidden = true; _gcpRulesClosePop(); _gcpPushHistory(); _gcpRedraw();   // v43.26
   });
   document.getElementById('grp-del')?.addEventListener('click', e => {
     e.stopPropagation(); _gcpRuleDelete(id);
@@ -58362,7 +58729,7 @@ function _gcpRulesNodePanel(n) {
   document.getElementById('gnp-lock')?.addEventListener('click', e => {
     e.stopPropagation(); n.locked = !n.locked;
     for (const rid of n.ruleIds) { const _rr=_gcpRules.find(r=>r.id===rid); if(_rr) _rr.locked=n.locked; }
-    _gcpRulesClosePop(); _gcpRedraw();
+    _gcpRulesClosePop(); _gcpPushHistory(); _gcpRedraw();   // v43.26
   });
   document.getElementById('gnp-del')?.addEventListener('click', e => {
     e.stopPropagation();
@@ -58371,7 +58738,7 @@ function _gcpRulesNodePanel(n) {
       if (_rr) { if(_rr.nodeA===n.id)_rr.nodeA=null; if(_rr.nodeB===n.id)_rr.nodeB=null; }
     }
     _gcpRuleNodes = _gcpRuleNodes.filter(nn=>nn.id!==n.id);
-    _gcpRulesClosePop(); _gcpRedraw();
+    _gcpRulesClosePop(); _gcpPushHistory(); _gcpRedraw();   // v43.26
   });
   ['pointerdown','touchstart'].forEach(ev => pop.addEventListener(ev, e => e.stopPropagation(), {passive:true}));
   setTimeout(() => { document.addEventListener('pointerdown', _gcpRulesPopOutside, {passive:true}); }, 50);
@@ -58429,7 +58796,7 @@ function _gcpInitRules() {
   });
   document.getElementById('gcp-rule-toggle')?.addEventListener('click', () => {
     const _anyHidden = _gcpRulesHidden || _gcpRules.some(r => r.hidden);
-    if (_anyHidden) { _gcpRulesHidden=false; _gcpRules.forEach(r=>{r.hidden=false;}); }
+    if (_anyHidden) { _gcpRulesHidden=false; _gcpRules.forEach(r=>{r.hidden=false;}); _gcpPushHistory(); }   // v43.26: mostrar las ocultas una a una se puede deshacer (el interruptor global no entra en el historial)
     else { _gcpRulesHidden = true; }
     _gcpRuleToggleSync();
     _gcpCloseAllDropdowns();
@@ -58438,6 +58805,7 @@ function _gcpInitRules() {
   document.getElementById('gcp-rule-lock-all')?.addEventListener('click', () => {
     _gcpRules.forEach(r=>{r.locked=true;});
     _gcpRuleNodes.forEach(n=>{n.locked=true;});
+    _gcpPushHistory();   // v43.26: bloquear todas las guías se puede deshacer
     _gcpCloseAllDropdowns();
     _gcpRedraw();
   });

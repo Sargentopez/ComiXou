@@ -70,7 +70,7 @@ Router.register('home', {
       </div>
     <main class="home-list" id="worksGrid">
     </main>
-    <footer class="app-version">v43.24</footer>
+    <footer class="app-version">v43.26</footer>
   `,
   init: () => { HomeView_init(); },
   destroy: () => { if (window._homeStoreCleanup) { window._homeStoreCleanup(); window._homeStoreCleanup = null; } }
@@ -1248,12 +1248,19 @@ Router.register('editor', {
     <!-- Input oculto para Importar biblioteca (ver edBibImportFile en editor.js) -->
     <input type="file" id="edFileBibImport" accept=".cxbib" style="display:none">
     <!-- Overlay cámara in-app -->
-    <div id="edCameraOverlay" class="hidden">
+    <div id="edCameraOverlay" class="hidden" role="dialog" aria-modal="true" data-i18n-aria="ed_camera">
       <video id="edCameraVideo" autoplay playsinline muted></video>
+      <!-- v43.25: la foto hecha, a la espera de «Conservar» / «Repetir» -->
+      <img id="edCameraPreview" alt="" data-i18n-alt="ed_cameraPhotoAlt">
+      <div id="edCameraMsg" role="status" aria-live="polite"></div>
       <div id="edCameraControls">
-        <button id="edCameraClose" data-i18n-title="mc_closeAria" title="Cerrar">✕</button>
-        <button id="edCameraCapture" data-i18n-title="ed_cameraCaptureTitle" title="Capturar"></button>
-        <button id="edCameraFlip" data-i18n-title="ed_cameraFlipTitle" title="Cambiar cámara">🔄</button>
+        <button id="edCameraClose" type="button" data-i18n-title="mc_closeAria" data-i18n-aria="mc_closeAria" title="Cerrar">✕</button>
+        <div class="cam-center">
+          <button id="edCameraCapture" type="button" data-i18n-title="ed_cameraCaptureTitle" data-i18n-aria="ed_cameraCaptureTitle" title="Capturar"></button>
+          <button id="edCameraRetake" type="button" hidden>↺ <span data-i18n="ed_cameraRetake">Repetir</span></button>
+          <button id="edCameraKeep" type="button" hidden>✓ <span data-i18n="ed_cameraKeep">Conservar</span></button>
+        </div>
+        <button id="edCameraFlip" type="button" data-i18n-title="ed_cameraFlipTitle" data-i18n-aria="ed_cameraFlipTitle" title="Cambiar cámara" hidden>🔄</button>
       </div>
     </div>
     <!-- Bloqueante GIF: cubre toda la pantalla bajo gcpShell para absorber eventos -->

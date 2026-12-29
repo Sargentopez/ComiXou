@@ -620,6 +620,13 @@ function _tdRegisterBackInterceptor(){
     }
     const shell = document.getElementById('tdShell');
     if(shell && shell.style.display !== 'none' && shell.style.display !== ''){
+      // v43.25: cámara abierta desde el Editor de textos → «atrás» cierra SOLO la cámara (antes cerraba el Editor de textos, o pedía guardar, con la cámara aún delante).
+      // El navegador YA sacó de la pila la entrada {tdShellOpen:true}: se repone una equivalente, igual que hace el aviso de cambios sin guardar más abajo.
+      if(typeof edCameraIsOpen === 'function' && edCameraIsOpen()){
+        history.pushState({ tdShellOpen: true }, '', location.href);
+        edCameraClose(false);
+        return true;
+      }
       // BUG CORREGIDO (reportado por Alberto: "casos en los que no detecta
       // cambios y se sale directamente"): con cambios sin guardar, el
       // botón/gesto atrás cerraba directamente sin preguntar —

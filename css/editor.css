@@ -2575,12 +2575,18 @@ body.ed-scale-tablet .ed-fulloverlay-box {
   bottom: 0;
   left: 0;
   right: 0;
-  padding: 24px 32px 32px;
-  display: flex;
+  /* v43.25: respeta muescas y barras del sistema (la app usa viewport-fit=cover) */
+  padding: 24px max(32px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(32px, env(safe-area-inset-left));
+  /* v43.25: 3 columnas (✕ · centro · 🔄) para que ⚪ o «Repetir/Conservar» queden SIEMPRE centrados, con o sin 🔄 */
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   background: linear-gradient(transparent, rgba(0,0,0,0.55));
 }
+#edCameraControls [hidden] { display: none !important; }
+#edCameraClose { justify-self: start; }
+#edCameraFlip  { justify-self: end; }
+#edCameraControls .cam-center { display: flex; align-items: center; justify-content: center; gap: 14px; }
 #edCameraCapture {
   width: 68px;
   height: 68px;
@@ -2597,8 +2603,8 @@ body.ed-scale-tablet .ed-fulloverlay-box {
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: rgba(0,0,0,0.45);
-  border: 1.5px solid rgba(255,255,255,0.4);
+  background: rgba(0,0,0,0.6);              /* v43.25: más opaco (0.45): con una cámara oscura el ✕ casi no se veía */
+  border: 1.5px solid rgba(255,255,255,0.65);
   color: #fff;
   font-size: 1.3rem;
   cursor: pointer;
@@ -2607,6 +2613,54 @@ body.ed-scale-tablet .ed-fulloverlay-box {
   justify-content: center;
   backdrop-filter: blur(4px);
 }
+/* v43.25 — la foto hecha (se ve entera, sin recortar) con «Repetir» y «Conservar» */
+#edCameraPreview {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+#edCameraOverlay.cam-review #edCameraPreview { display: block; }
+#edCameraRetake, #edCameraKeep {
+  min-height: 48px;
+  padding: 0 22px;
+  border-radius: 24px;
+  font-family: var(--font-body);
+  font-size: 1rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+#edCameraRetake { background: rgba(0,0,0,0.6); color: #fff; border: 1.5px solid rgba(255,255,255,0.7); backdrop-filter: blur(4px); }
+#edCameraKeep   { background: var(--violet); color: #fff; border: 1.5px solid #fff; }
+/* aviso dentro de la cámara (el toast del editor queda tapado por ella) */
+#edCameraMsg {
+  position: absolute;
+  top: calc(60px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  background: rgba(0,0,0,0.75);
+  color: #fff;
+  padding: 8px 16px;
+  border-radius: 18px;
+  font-size: .95rem;
+  font-weight: 700;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s;
+  z-index: 10002;
+}
+#edCameraMsg.show { opacity: 1; }
+/* foco visible con teclado (PC) sobre fondo oscuro */
+#edCameraOverlay button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; box-shadow: 0 0 0 6px rgba(0,0,0,0.5); }
 
 /* ── Casilla flotante sobre thumb del slider (en todos los paneles) ── */
 .ed-slider-wrap {
