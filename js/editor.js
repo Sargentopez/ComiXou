@@ -3791,7 +3791,47 @@ class BubbleLayer extends BaseLayer {
     this.getLines().forEach(l=>{mw=Math.max(mw,ctx.measureText(l).width);th+=this.fontSize*1.2;});
     return{width:mw,height:th};
   }
+  // v43.30 — EL TAMAÑO QUE EL USUARIO FIJA CON EL CUADRO DEL GLOBO (los 8 tiradores) se guarda como PROPORCIÓN del tamaño que daría el
+  // ajuste automático al texto: fitScaleW/fitScaleH = ancho/alto del globo ÷ ancho/alto del ajuste. Sin esos campos (o con valor 1) el
+  // globo se autoajusta exactamente como siempre; con ellos, al seguir escribiendo o cambiar letra, tamaño o estilo conserva la
+  // proporción elegida a mano. El cuadro nunca toca fontSize ni el texto.
   resizeToFitText(can){
+    this._fitToText(can);
+    const sw=this.fitScaleW, sh=this.fitScaleH;
+    if((sw>0 && sw!==1) || (sh>0 && sh!==1)){
+      const m=this._minBox();
+      if(sw>0) this.width =Math.max(m.w,this.width *sw);
+      if(sh>0) this.height=Math.max(m.h,this.height*sh);
+    }
+  }
+  // Tamaño que daría el ajuste automático, sin modificar el globo (base de fitScaleW/fitScaleH).
+  fitSize(can){
+    const w0=this.width, h0=this.height;
+    this._fitToText(can);
+    const r={w:this.width,h:this.height};
+    this.width=w0; this.height=h0;
+    return r;
+  }
+  // Mínimo (fracción de la página) que admite el cuadro de tamaño: el mismo que aplica el ajuste automático, para que no haya saltos
+  // al escribir después de redimensionar.
+  _minBox(){ return this.style==='thought' ? {w:0.10,h:0.07} : {w:0.05,h:0.05}; }
+  // El globo NUNCA se dibuja girado (draw() no aplica rotation; un pellizco puede dejar un giro residual): su área de toque y su
+  // cuadro de tamaño tampoco giran, así coinciden con lo que se ve.
+  contains(px,py){
+    return px>=this.x-this.width/2&&px<=this.x+this.width/2&&
+           py>=this.y-this.height/2&&py<=this.y+this.height/2;
+  }
+  // 8 tiradores de tamaño (4 esquinas + 4 lados), sin palanca de giro y sobre el rectángulo sin girar.
+  getControlPoints(){
+    const hw=this.width/2, hh=this.height/2, x=this.x, y=this.y;
+    return[
+      {x:x-hw,y:y-hh,corner:'tl'}, {x:x+hw,y:y-hh,corner:'tr'},
+      {x:x-hw,y:y+hh,corner:'bl'}, {x:x+hw,y:y+hh,corner:'br'},
+      {x:x-hw,y:y,   corner:'ml'}, {x:x+hw,y:y,   corner:'mr'},
+      {x:x,   y:y-hh,corner:'mt'}, {x:x,   y:y+hh,corner:'mb'},
+    ];
+  }
+  _fitToText(can){
     const pw=edPageW(), ph=edPageH();
     const ctx=can.getContext('2d');
     ctx.font=this._fontStr();
@@ -6164,7 +6204,7 @@ function _edSnapLayerFragmentCore(l){
     for(const k of ['type','x','y','width','height','rotation',
                     'text','fontSize','fontFamily','fontBold','fontItalic','color','backgroundColor','bgOpacity',
                     'borderColor','borderWidth','padding','explosionRadii','thoughtBig','thoughtSmall',
-                    'tail','tailStart','tailEnd','tailStarts','tailEnds','style','voiceCount',
+                    'tail','tailStart','tailEnd','tailStarts','tailEnds','style','voiceCount','fitScaleW','fitScaleH',
                     // Hoja de texto paginada (Editor de textos) — BUG FIX (reportado por Alberto):
                     // faltaban aquí, así que un deshacer/rehacer reconstruía la capa de texto SIN
                     // su maquetación rica (richLines/sourceHTML/_tdFlowId...), cayendo al
@@ -9674,7 +9714,9 @@ function edDrawSel(){
   const cx=edMarginX()+la.x*pw, cy=edMarginY()+la.y*ph;
   const w=la.width*pw;
   const h=la.height*ph;
-  const rot=(la.rotation||0)*Math.PI/180;
+  // v43.30: el globo nunca se dibuja girado (BubbleLayer.draw no aplica rotation y un pellizco puede dejar un giro residual): su
+  // marco y su cuadro de tamaño van siempre sin girar, justo sobre lo que se ve.
+  const rot=(la.type==='bubble'?0:(la.rotation||0))*Math.PI/180;
   edCtx.save();
   edCtx.translate(cx,cy);
   edCtx.rotate(rot);
@@ -9699,7 +9741,11 @@ function edDrawSel(){
   edCtx.strokeRect(-w/2,-h/2,w,h);
   edCtx.setLineDash([]);
   // Handles de escala y rotación
-  if(la.type!=='bubble'){
+  // v43.30 — el globo vuelve a tener el cuadro de tamaño (8 tiradores, SIN palanca de giro). No se dibujan mientras se escribe en él
+  // (edición in situ: el texto fuerza su tamaño, v40.22), con el globo bloqueado ni con la ventana de trayectoria abierta (esos dos
+  // bloques de edOnStart no los atienden). Agrupado ya sale más arriba (return).
+  const _bubBox = la.type==='bubble' && _edInlineTextEditFor!==la && !la.locked && !_edMotionPathMode;
+  if(la.type!=='bubble' || _bubBox){
     if(!_curveMode && !_hideVecHandles){
     // Para rect (LineLayer 4-nodos cerrado): solo handles en centros de segmentos
     // (las esquinas son nodos de edición, no handles de resize)
@@ -9710,7 +9756,8 @@ function edDrawSel(){
       edCtx.fillStyle='#fff';edCtx.fill();
       edCtx.strokeStyle='#1a8cff';edCtx.lineWidth=lw*1.5;edCtx.stroke();
     });
-    // Handle de rotación
+    // Handle de rotación (el globo no gira)
+    if(la.type!=='bubble'){
       const rotY=-h/2-28/z;
       edCtx.beginPath();edCtx.moveTo(0,-h/2);edCtx.lineTo(0,rotY+hrRot);
       edCtx.strokeStyle='#1a8cff';edCtx.lineWidth=lw;edCtx.stroke();
@@ -9726,8 +9773,9 @@ function edDrawSel(){
       edCtx.moveTo(ax,ay);edCtx.lineTo(ax-3/z,ay-5/z);
       edCtx.moveTo(ax,ay);edCtx.lineTo(ax+4/z,ay-3/z);
       edCtx.stroke();
+    } // cierra if(la.type!=='bubble') de la palanca de giro
   } // cierra if(!_curveMode)
-  } // cierra if(la.type!=='bubble')
+  } // cierra if(la.type!=='bubble'||_bubBox)
   // Cerrar el bloque rotado antes de dibujar los handles de cola
   edCtx.restore();
   // Handles cola bocadillo — en coordenadas de workspace absolutas (sin rotación)
@@ -17516,6 +17564,37 @@ function _edPickToBase(l, nx, ny, st) {
   }
   return { x: l.x + dx / pw, y: l.y + dy / ph };
 }
+// v43.30 — CUADRO DE TAMAÑO DEL GLOBO. La cola se guarda como fracciones del ancho/alto del propio globo medidas desde su centro
+// (tailStarts/tailEnds por voz, tailStart/tailEnd heredados, thoughtBig/thoughtSmall), así que al cambiar el cuadro se movería y se
+// deformaría con él. Regla (Alberto: «el ajuste no debe afectar a la cola»): la PUNTA (tailEnds, tailEnd y la elipse pequeña del
+// pensamiento) se queda en el mismo sitio de la hoja; el ARRANQUE (tailStarts, tailStart, la elipse grande y el contorno de explosión)
+// conserva su fracción, o sea, sigue pegado al contorno del globo: con el arranque quieto en la hoja un globo más pequeño dejaría la
+// cola despegada y uno más grande la dejaría metida dentro. Siempre se asignan arrays/objetos NUEVOS (las instantáneas del historial
+// comparten referencias con la capa) y cada paso parte de la foto inicial, así que no se acumula error.
+function _edBubbleTailSnap(la){
+  const cp = p => (p && typeof p==='object') ? {x:p.x, y:p.y} : p;
+  return { x0:la.x, y0:la.y, w0:la.width, h0:la.height,
+           ends: Array.isArray(la.tailEnds) ? la.tailEnds.map(cp) : null,
+           end: cp(la.tailEnd), small: cp(la.thoughtSmall) };
+}
+function _edBubbleKeepTail(la, b){
+  if(!b || !(la.width>0) || !(la.height>0)) return;
+  const mv = p => (p && typeof p==='object')
+    ? { x:(b.x0 + p.x*b.w0 - la.x)/la.width, y:(b.y0 + p.y*b.h0 - la.y)/la.height } : p;
+  if(b.ends)  la.tailEnds     = b.ends.map(mv);
+  if(b.end)   la.tailEnd      = mv(b.end);
+  if(b.small) la.thoughtSmall = mv(b.small);
+}
+// Tras un ajuste manual: tamaño del globo ÷ tamaño del ajuste automático (si es ≈1 el campo se quita y el globo se autoajusta como siempre).
+function _edBubbleStoreFitScale(l){
+  try{
+    const f = l.fitSize(edCanvas);
+    if(!(f.w>0) || !(f.h>0)) return;
+    const sw = l.width/f.w, sh = l.height/f.h;
+    if(Math.abs(sw-1)<0.005) delete l.fitScaleW; else l.fitScaleW = sw;
+    if(Math.abs(sh-1)<0.005) delete l.fitScaleH; else l.fitScaleH = sh;
+  }catch(_){}
+}
 // v43.26 — RADIO (en píxeles de PANTALLA) con el que se agarra un tirador de resize/giro de un objeto. Fuente única: lo usan edOnStart (editor
 // general) y _gcpDoSelectDrag (editor de animaciones). Proporcional al objeto: min(fijo, 70 % de su semidimensión menor), con un mínimo de
 // 4 px, para que en objetos pequeños los tiradores no se coman toda la zona de arrastre. El editor de animaciones usaba un radio fijo
@@ -19131,14 +19210,9 @@ function edOnStart(e){
     for(const p of la.getTailControlPoints()){
       if(_nodeDist(c.nx,c.ny,p.x,p.y)<_hitR){edIsTailDragging=true;edTailPointType=p.type;edTailVoiceIdx=p.voice||0;return;}
     }
-    // Vértices de explosión
-    if(la.style==='explosion'){
-      for(const p of la.getExplosionControlPoints()){
-        if(_nodeDist(c.nx,c.ny,p.nx,p.ny)<_hitR){
-          edIsTailDragging=true;edTailPointType='explosion';edTailVoiceIdx=p.idx;return;
-        }
-      }
-    }
+    // v43.30 — Vértices de explosión: sin detección. Desde que la forma es un SVG fijo sus tiradores no se dibujan (ver edDrawSel),
+    // pero esta comprobación invisible seguía agarrando el toque en 14 puntos del globo (y deformando su caja al arrastrar): habría
+    // tapado los tiradores del cuadro de tamaño, que ahora se atienden justo después.
   }
 
   // Vértices de línea seleccionada — detección independiente del bubble
@@ -19315,7 +19389,9 @@ function edOnStart(e){
   // Objeto agrupado: sin handles individuales (ver mismo guard en edDrawSel).
   // Sin esto, aunque el handle no se dibuje, seguiría siendo clicable en su
   // posición matemática y permitiría redimensionar/rotar solo ese miembro.
-  if(_la && _la.type!=='bubble' && !_skipHandles && !_la.groupId){
+  // v43.30: el globo vuelve a tener el cuadro de tamaño (8 tiradores, sin giro). Nunca mientras se escribe en él (edición in situ,
+  // v40.22) ni con la ventana de trayectoria abierta (ahí no se dibujan); los tiradores de la cola ya se han atendido más arriba.
+  if(_la && (_la.type!=='bubble' || (_edInlineTextEditFor!==_la && !_edMotionPathMode)) && !_skipHandles && !_la.groupId){
     const _isT = e.pointerType==='touch';
     const _pw=edPageW(), _ph=edPageH();
     const _z=edCamera.z;
@@ -19358,7 +19434,7 @@ function edOnStart(e){
           }
           edIsResizing=true; edResizeCorner=p.corner;
           // Calcular ancla (punto opuesto en espacio local) para resize profesional
-          const _rot0=(_la.rotation||0)*Math.PI/180;
+          const _rot0=(_la.type==='bubble'?0:(_la.rotation||0))*Math.PI/180;   // v43.30: el globo nunca se dibuja girado
           const _hw0=_la.width/2, _hh0=_la.height/2;
           const _pw0=edPageW(), _ph0=edPageH();
           // Posición del ancla en fracción de página (opuesto al corner arrastrado)
@@ -19380,9 +19456,11 @@ function edOnStart(e){
           const _anch = _anchorLocal(p.corner);
           edInitialSize={width:_la.width,height:_la.height,
                          cx:_la.x, cy:_la.y, asp:_la.height/_la.width,
-                         rot:(_la.rotation||0), ox:_la.x, oy:_la.y,
+                         rot:(_la.type==='bubble'?0:(_la.rotation||0)), ox:_la.x, oy:_la.y,
                          anchorX:_anch.x, anchorY:_anch.y,
                          _fillLayerId:_la._fillLayerId||null};
+          // v43.30 — globo: foto de su cola al empezar, para que el ajuste del cuadro no la mueva (ver _edBubbleKeepTail)
+          if(_la.type==='bubble') edInitialSize._bt=_edBubbleTailSnap(_la);
           if(_la.type==='line'){
             edInitialSize._linePoints=_la.points.map(p=>p?({...p}):null);
             edInitialSize._subPaths=_la.subPaths&&_la.subPaths.length ? _la.subPaths.map(sp=>{const _s=sp.map(p=>({...p})); if(sp.cornerRadii)_s.cornerRadii={...sp.cornerRadii}; return _s;}) : null;
@@ -20758,8 +20836,13 @@ function edOnMove(e){
       la.y = edInitialSize.anchorY - cy_px / ph;
     };
 
+    // v43.30 — globo: el cuadro de tamaño no baja del mínimo del ajuste automático al texto (así tampoco hay salto al escribir después);
+    // si el globo ya era más pequeño que ese mínimo (p. ej. tras un pellizco) el límite es su propio tamaño de partida.
+    const _bmin = (la.type==='bubble') ? la._minBox() : null;
+    const _bmw = _bmin ? Math.min(_bmin.w, edInitialSize.width)  : 0;
+    const _bmh = _bmin ? Math.min(_bmin.h, edInitialSize.height) : 0;
     if(corner==='ml'||corner==='mr'){
-      const nw_px = Math.abs(alx_px);
+      const nw_px = Math.max(Math.abs(alx_px), _bmw*pw);
       if(nw_px > pw*0.02){
         la.width = nw_px/pw;
         // Ancla local: para ml ancla es el borde derecho (+hw), para mr es el izquierdo (-hw)
@@ -20767,7 +20850,7 @@ function edOnMove(e){
         _setCenterFromAnchor(la.width, la.height, aLocalX, 0);
       }
     } else if(corner==='mt'||corner==='mb'){
-      const nh_px = Math.abs(aly_px);
+      const nh_px = Math.max(Math.abs(aly_px), _bmh*ph);
       if(nh_px > ph*0.02){
         la.height = nh_px/ph;
         // Ancla local: para mt ancla es el borde inferior (+hh), para mb es el superior (-hh)
@@ -20779,8 +20862,8 @@ function edOnMove(e){
       const nw_px = Math.abs(alx_px);
       const nh_px = Math.abs(aly_px);
       if(Math.max(nw_px, nh_px) > pw*0.02){
-        const safeW = Math.max(nw_px, pw*0.01);
-        const safeH = Math.max(nh_px, ph*0.01);
+        const safeW = Math.max(nw_px, pw*0.01, _bmw*pw);
+        const safeH = Math.max(nh_px, ph*0.01, _bmh*ph);
         if(propKey){
           // Proporcional (por defecto): mantiene aspect ratio
           const sc = Math.max(safeW/(edInitialSize.width*pw), safeH/(edInitialSize.height*ph));
@@ -20796,6 +20879,8 @@ function edOnMove(e){
         _setCenterFromAnchor(la.width, la.height, aLocalX, aLocalY);
       }
     }
+    // v43.30 — globo: el ajuste del cuadro no afecta a la cola (la punta queda fija en la hoja; ver _edBubbleKeepTail)
+    if(la.type==='bubble' && edInitialSize._bt) _edBubbleKeepTail(la, edInitialSize._bt);
     _edSyncFill(la, true);
     window._edMoved = true;
     // Escalar cornerRadii según resize no proporcional (estándar Figma/Illustrator)
@@ -21541,6 +21626,12 @@ function edOnEnd(e){
       const _panelWasOpen = !!($('editorShell')?.classList.contains('draw-active'));
       _tdReflowAfterResize(edSelectedIdx, _panelWasOpen);
     }
+  }
+  // v43.30 — globo redimensionado a mano con el cuadro: su tamaño pasa a guardarse como proporción del ajuste automático al texto
+  // (fitScaleW/fitScaleH). Antes del push de historial, para que el deshacer devuelva tamaño, proporción y cola en un solo paso.
+  if(edIsResizing && window._edMoved && edSelectedIdx>=0){
+    const _rzB = edLayers[edSelectedIdx];
+    if(_rzB && _rzB.type==='bubble') _edBubbleStoreFitScale(_rzB);
   }
   // BUG-E09: solo guardar historial si algo cambió de verdad
   // Si hubo pinch, cancelar cualquier drag — el último dedo al levantarse no debe mover nada
@@ -40746,6 +40837,9 @@ function _edSerLayerCore(l, skipCompress){
     if(l.locked)_bobj.locked=true;
     if(l.hidden)_bobj.hidden=true;
     if(l.name)_bobj.name=l.name;
+    // v43.30 — tamaño fijado a mano con el cuadro, como proporción del ajuste automático (ausente = autoajuste de siempre)
+    if(l.fitScaleW>0&&l.fitScaleW!==1)_bobj.fitScaleW=l.fitScaleW;
+    if(l.fitScaleH>0&&l.fitScaleH!==1)_bobj.fitScaleH=l.fitScaleH;
     // Para estilos complejos: guardar bitmap completo (forma+cola+texto) para reproducción fiel
     if(l.style==='thought'||l.style==='explosion'){
       try{
@@ -47571,6 +47665,13 @@ function EditorView_init(){
     const _isArrowDown   = ctrl && e.shiftKey && e.key === 'ArrowDown';
     if(_isBracketUp || _isBracketDown || _isArrowUp || _isArrowDown){
       e.preventDefault();
+      // v43.29: con el editor de animaciones (GCP) abierto estos atajos ordenan los objetos DE LA ANIMACIÓN (Ctrl+] / Ctrl+[ y con Alt, al
+      // frente / al fondo) y NUNCA las capas del editor general que quedan detrás (antes las reordenaban sin que se viera). Ctrl+Mayús+↑/↓ no
+      // llegan aquí con un objeto seleccionado: en el GCP mueven el objeto 10 px (rama de flechas de arriba).
+      if(window._gcpActive){
+        if(_isBracketUp || _isBracketDown) _gcpReorderSelection(_isBracketUp, e.altKey);
+        return;
+      }
       const _goUp  = _isBracketUp  || _isArrowUp;
       const _goDown= _isBracketDown || _isArrowDown;
       if(edSelectedIdx >= 0){
@@ -51233,7 +51334,10 @@ let _gcpLastTapTime2 = 0, _gcpLastTapIdx2 = -1;
 // Resetear estado de doble tap al insertar una capa nueva — evita que el primer
 // toque sobre el objeto recién insertado se interprete erróneamente como doble tap.
 function _gcpPushLayer(la, opts) {
-  window._gcpLayers.push(la);
+  // v43.29 — ORDEN DE CAPAS IGUAL QUE EL EDITOR GENERAL (v43.28): por defecto el objeto nuevo va al FINAL de la lista = capa superior (como
+  // _edPushNewOnTop); opts.at lo coloca en esa posición (el duplicado, justo encima de su original: ver _gcpDuplicateSelected).
+  if (opts && Number.isInteger(opts.at) && opts.at >= 0 && opts.at < window._gcpLayers.length) window._gcpLayers.splice(opts.at, 0, la);
+  else window._gcpLayers.push(la);
   // Marcar sesión sucia salvo que sea una RESTAURACIÓN de una animación ya
   // guardada (ver gcpOpen, rama hasData, que pasa {isRestore:true}) — ahí no
   // hay nada nuevo que se perdería al cerrar sin guardar, y forzar el aviso
@@ -52158,13 +52262,67 @@ function _gcpDuplicateSelected(laIdx) {
   // que se guarde/capture con su posición definitiva (ver _gcpSaveFrame).
   newLa._frames = [];
   newLa._gcpPendingInsert = true;
-  _gcpPushLayer(newLa);
-  window._gcpSelIdx = window._gcpLayers.length - 1;
+  // v43.29: la copia queda en la capa contigua SUPERIOR a la de su original (como en el editor general desde la v43.28), no al final de la lista
+  // (si el original era el de arriba, «justo encima» es el final y no cambia nada). La copia queda seleccionada.
+  _gcpPushLayer(newLa, { at: idx + 1 });
+  window._gcpMultiSel = []; window._gcpMultiBbox = null;   // los índices de una multiselección se desplazan al insertar en medio (y la copia pasa a ser la selección)
+  window._gcpSelIdx = window._gcpLayers.indexOf(newLa);
   _gcpPushHistory();   // v43.26: duplicar es un paso del historial (antes no apuntaba nada: Deshacer se llevaba también el paso anterior)
   _gcpClosePropsPanel();
   _gcpUpdateFramesBar();
   _gcpRedraw();
   edToast(I18n.t('ed_objectDuplicated'));
+}
+
+// v43.29 — ORDEN DE LOS OBJETOS DE LA ANIMACIÓN con los MISMOS atajos y la MISMA regla que el editor general (ver _edKeyFn):
+//   Ctrl+] / Ctrl+[  → un paso arriba / abajo        Ctrl+Alt+] / Ctrl+Alt+[  → al frente / al fondo
+// Uno o varios objetos (multiselección): se mueven como un BLOQUE y conservan su orden relativo (la misma operación que la rama de
+// multiselección del editor general: al subir/bajar un paso el bloque salta por encima/por debajo del siguiente objeto no seleccionado).
+// Es UN solo paso del historial de la animación (Ctrl+Z lo deshace), la selección sigue a los objetos y, si no hay nada que mover (ya están
+// arriba / abajo del todo), no hace nada ni apunta paso. Antes de la v43.29 estos atajos no existían en el editor de animaciones y, peor, el
+// manejador del editor general los ejecutaba sobre SUS capas —las de detrás de la animación— mientras ésta estaba abierta (se reordenaban objetos
+// que ni se veían). goUp = hacia arriba (frente), toEnd = hasta el extremo.
+function _gcpReorderSelection(goUp, toEnd) {
+  const L = window._gcpLayers;
+  const multi = !!(window._gcpMultiSel && window._gcpMultiSel.length >= 2);
+  const objs = (multi ? window._gcpMultiSel.map(i => L[i]) : [L[window._gcpSelIdx]]).filter(Boolean);
+  if (!objs.length) return false;
+  const set = new Set(objs);
+  const idxs = L.map((_, i) => i).filter(i => set.has(L[i]));   // ascendente
+  const block = idxs.map(i => L[i]);
+  const next = L.slice();
+  if (toEnd) {
+    idxs.slice().reverse().forEach(i => next.splice(i, 1));
+    if (goUp) next.push(...block); else next.unshift(...block);
+  } else if (goUp) {
+    const last = idxs[idxs.length - 1];
+    if (last >= L.length - 1) return false;
+    const target = last + 1;
+    [...idxs, target].sort((a, b) => b - a).forEach(i => next.splice(i, 1));
+    next.splice(idxs[0], 0, L[target], ...block);
+  } else {
+    if (idxs[0] <= 0) return false;
+    const target = idxs[0] - 1;
+    [...idxs, target].sort((a, b) => b - a).forEach(i => next.splice(i, 1));
+    next.splice(target, 0, ...block, L[target]);
+  }
+  if (next.every((l, i) => l === L[i])) return false;   // ya estaban ahí: nada que mover
+  L.length = 0; next.forEach(l => L.push(l));            // EN SITIO: otras partes guardan el array (ver _gcpApplyHistorySnap)
+  window._gcpDirty = true;
+  if (multi) {
+    window._gcpMultiSel = objs.map(o => L.indexOf(o)).filter(i => i >= 0);
+    _gcpWithEditorContext(() => { _msRecalcBbox(); });   // el marco de la multiselección, con el mismo código que el editor general
+  } else {
+    window._gcpSelIdx = L.indexOf(objs[0]);
+    const _pp = document.getElementById('gcpPropsPanel');
+    if (_pp && _pp.classList.contains('open')) _gcpOpenPropsPanel(objs[0], window._gcpSelIdx);   // sus botones llevan el índice del objeto: se reabre con el nuevo
+  }
+  _gcpPushHistory();
+  _gcpUpdateFramesBar();
+  _gcpRedraw();
+  edToast(I18n.t(multi ? (toEnd ? (goUp ? 'ed_groupToFront' : 'ed_groupToBack') : (goUp ? 'ed_groupMovedUp' : 'ed_groupMovedDown'))
+                       : (toEnd ? (goUp ? 'ed_toFront' : 'ed_toBack') : (goUp ? 'ed_layerMovedUp' : 'ed_layerMovedDown'))));
+  return true;
 }
 
 // Elimina el objeto indicado (o el seleccionado si no se pasa índice) del GCP.
@@ -53891,7 +54049,9 @@ function _gcpLayerSampleThumb(la, S) {
     const octx=off.getContext('2d');
     octx.setTransform(scale,0,0,scale,offX,offY);
     if(la.type==='gif'){if(la._oc&&la._ready&&la._oc.width>0){const gx=mx+la.x*pw-(la.width*pw)/2;const gy=my+la.y*ph-(la.height*ph)/2;octx.globalAlpha=la.opacity??1;octx.drawImage(la._oc,gx,gy,la.width*pw,la.height*ph);octx.globalAlpha=1;}}
-    else if(la.type==='image'){_edDrawSharp(la,octx,off);}   // v42.51: las miniaturas van siempre nítidas
+    // v42.51 / v43.29: la MUESTRA (miniatura que identifica la fila, fija con el aspecto de la inserción) va SIEMPRE nítida; el desenfoque se ve en las
+    // miniaturas de FOTOGRAMA (_gcpLayerFrameThumb y _gcpFrameThumb), que sí representan un fotograma concreto.
+    else if(la.type==='image'){_edDrawSharp(la,octx,off);}
     else if(la.type==='draw'){_edDrawSharp(la,octx);}
     else{octx.globalAlpha=la.opacity??1;_edDrawSharp(la,octx);octx.globalAlpha=1;}
     octx.setTransform(1,0,0,1,0,0);
@@ -53981,6 +54141,21 @@ function _gcpInvalidateAllThumbs() {
 }
 
 
+// v43.29 — Pinta UN objeto en el lienzo de trabajo de una miniatura de fotograma (la capa ya lleva puesto el desenfoque de ese fotograma).
+// El filtro nativo del desenfoque trabaja sobre TODA la zona de recorte del destino y, fuera del visor, CxDefocus no la recorta (solo lo hace con
+// cull, que es del visor): en el lienzo de trabajo de la miniatura compuesta (hasta ~11 Mpx) eso costaba ~210 ms por miniatura aunque el objeto
+// midiera 250 px (medido en Chromium sin GPU: 26 ms con el objeto nítido, 210 ms con desenfoque). Aquí se recorta a la caja de la capa
+// (_edDfBounds, generosa: giro, trazos, colas…) más el halo del desenfoque (3σ): lo desenfocado nunca sale de esa caja, así que el resultado es el mismo.
+function _gcpThumbPaint(ctx, l, paint) {
+  if (!(_edDf(l) > 0)) { paint(); return; }
+  const b = _edDfBounds(l), m = _edDfExportMargin([l]) + 2;
+  ctx.save();
+  try {
+    if (b) { ctx.beginPath(); ctx.rect(b.x - m, b.y - m, b.w + m * 2, b.h + m * 2); ctx.clip(); }
+    paint();
+  } finally { ctx.restore(); }
+}
+
 function _gcpLayerFrameThumb(la, fi, S) {
   S = S || 72;
   const cacheKey = _gcpThumbCacheKey(la, fi) + '-' + S;
@@ -53991,15 +54166,17 @@ function _gcpLayerFrameThumb(la, fi, S) {
   if (!la._frames || fi >= la._frames.length || !la._frames[fi]) return tc; // no existe: no cachear
   const snap = la._frames[fi];
   const savedPos = {x:la.x,y:la.y,width:la.width,height:la.height,rotation:la.rotation||0,opacity:la.opacity??1};
+  const savedDf = la.defocus;   // v43.29: el desenfoque vivo del objeto, para devolvérselo tal cual
   const _savedSel = window._gcpSelIdx;
   window._gcpSelIdx = -1;
   la.x=snap.x; la.y=snap.y; la.width=snap.width; la.height=snap.height;
   la.rotation=snap.rotation; la.opacity=snap.opacity??1;
-  _gcpWithEditorContext(() => {
+  _edSetDf(la, snap.defocus);   // v43.29: el desenfoque de ESTE fotograma (0 = nítido)
+  try { _gcpWithEditorContext(() => {
     const pw=edPageW(),ph=edPageH(),mx=edMarginX(),my=edMarginY();
     const halfW = Math.abs(la.width * pw) / 2, halfH = Math.abs(la.height * ph) / 2;
     const diagHalf = Math.hypot(halfW, halfH);
-    const objR = diagHalf + Math.max(diagHalf * 0.4, 24);
+    const objR = diagHalf + Math.max(diagHalf * 0.4, 24) + _edDfExportMargin([la]);   // v43.29: + el halo del desenfoque (3σ): el lienzo de trabajo no lo corta
     const cx = mx + la.x * pw, cy = my + la.y * ph;
     // Límite de resolución de trabajo: acota el coste de dibujar+getImageData
     // aunque el objeto sea muy grande (p.ej. un fondo a página completa) — se
@@ -54012,10 +54189,14 @@ function _gcpLayerFrameThumb(la, fi, S) {
     const off=document.createElement('canvas'); off.width=wsW; off.height=wsH;
     const octx=off.getContext('2d');
     octx.setTransform(scale,0,0,scale,offX,offY);
-    if(la.type==='gif'){if(la._oc&&la._ready&&la._oc.width>0){const gx=mx+la.x*pw-(la.width*pw)/2;const gy=my+la.y*ph-(la.height*ph)/2;octx.globalAlpha=la.opacity??1;octx.drawImage(la._oc,gx,gy,la.width*pw,la.height*ph);octx.globalAlpha=1;}}
-    else if(la.type==='image'){_edDrawSharp(la,octx,off);}   // v42.51: las miniaturas van siempre nítidas
-    else if(la.type==='draw'){_edDrawSharp(la,octx);}
-    else{octx.globalAlpha=la.opacity??1;_edDrawSharp(la,octx);octx.globalAlpha=1;}
+    // v43.29: la miniatura de un FOTOGRAMA lleva el desenfoque de ese fotograma (v42.51 las pintaba siempre nítidas). Se pinta con draw() normal, que ya
+    // lo aplica (la escala del lienzo de trabajo entra en el cálculo: el desenfoque guarda su proporción con el objeto); sin desenfoque sale idéntico.
+    if(la.type==='gif'){if(la._oc&&la._ready&&la._oc.width>0){const gx=mx+la.x*pw-(la.width*pw)/2;const gy=my+la.y*ph-(la.height*ph)/2;const gw=la.width*pw,gh=la.height*ph;
+      const _gpaint=c=>{c.globalAlpha=la.opacity??1;c.drawImage(la._oc,gx,gy,gw,gh);c.globalAlpha=1;};   // esta rama pinta a mano (sin draw()): el desenfoque, aquí
+      _gcpThumbPaint(octx,la,()=>{ if(_edDf(la)>0) CxDefocus.run(octx,_edDf(la),_gpaint,{bounds:{x:gx,y:gy,w:gw,h:gh}}); else _gpaint(octx); });}}
+    else if(la.type==='image'){_gcpThumbPaint(octx,la,()=>la.draw(octx,off));}
+    else if(la.type==='draw'){_gcpThumbPaint(octx,la,()=>la.draw(octx));}
+    else{_gcpThumbPaint(octx,la,()=>{octx.globalAlpha=la.opacity??1;la.draw(octx);octx.globalAlpha=1;});}
     octx.setTransform(1,0,0,1,0,0);
     const idata=octx.getImageData(0,0,wsW,wsH).data;
     let x0=wsW,y0=wsH,x1=0,y1=0;
@@ -54025,9 +54206,11 @@ function _gcpLayerFrameThumb(la, fi, S) {
     const cw=x1-x0+1,ch=y1-y0+1;const scale2=Math.min(S/cw,S/ch);const dw=cw*scale2,dh=ch*scale2;
     tctx.fillStyle='#fff';tctx.fillRect((S-dw)/2,(S-dh)/2,dw,dh);
     tctx.drawImage(off,x0,y0,cw,ch,(S-dw)/2,(S-dh)/2,dw,dh);
-  });
-  la.x=savedPos.x;la.y=savedPos.y;la.width=savedPos.width;la.height=savedPos.height;la.rotation=savedPos.rotation;la.opacity=savedPos.opacity;
-  window._gcpSelIdx=_savedSel;
+  }); } finally {   // v43.29: el objeto vuelve a su estado aunque al pintar (p. ej. el desenfoque) salte un error: antes quedaba en la pose del fotograma
+    la.x=savedPos.x;la.y=savedPos.y;la.width=savedPos.width;la.height=savedPos.height;la.rotation=savedPos.rotation;la.opacity=savedPos.opacity;
+    _edSetDf(la, savedDf);
+    window._gcpSelIdx=_savedSel;
+  }
   _gcpThumbCache.set(cacheKey, tc);
   return tc;
 }
@@ -54150,7 +54333,7 @@ function _gcpFrameThumb(fi, S) {
   if(!window._gcpLayers.length) return tc;
   const saved=window._gcpLayers.map(la=>({x:la.x,y:la.y,width:la.width,height:la.height,rotation:la.rotation||0,opacity:la.opacity??1,df:la.defocus||0,vis:la._gcpVisible}));
   const _savedSel=window._gcpSelIdx; window._gcpSelIdx=-1;
-  _gcpApplyFrame(fi);
+  try { _gcpApplyFrame(fi);
   _gcpWithEditorContext(()=>{
     const pw=edPageW(),ph=edPageH(),mx=edMarginX(),my=edMarginY();
     const extra=Math.round(Math.max(pw,ph)*0.5);
@@ -54160,10 +54343,13 @@ function _gcpFrameThumb(fi, S) {
     window._gcpLayers.forEach(l=>{
       if(!l||typeof l.draw!=='function') return;
       if(l._gcpVisible===false) return;  // mismo guard que _gcpRedraw y renderSnap
-      if(l.type==='gif'){if(l._oc&&l._ready&&l._oc.width>0){const gx=mx+l.x*pw-(l.width*pw)/2;const gy=my+l.y*ph-(l.height*ph)/2;octx.globalAlpha=l.opacity??1;octx.drawImage(l._oc,gx,gy,l.width*pw,l.height*ph);octx.globalAlpha=1;}}
-      else if(l.type==='image'){_edDrawSharp(l,octx,off);}   // v42.51: miniaturas nítidas
-      else if(l.type==='draw'){_edDrawSharp(l,octx);}
-      else{octx.globalAlpha=l.opacity??1;_edDrawSharp(l,octx);octx.globalAlpha=1;}
+      // v43.29: cada objeto con el desenfoque que lleva en este fotograma (_gcpApplyFrame ya se lo puso); v42.51 los pintaba siempre nítidos
+      if(l.type==='gif'){if(l._oc&&l._ready&&l._oc.width>0){const gx=mx+l.x*pw-(l.width*pw)/2;const gy=my+l.y*ph-(l.height*ph)/2;const gw=l.width*pw,gh=l.height*ph;
+        const _gpaint=c=>{c.globalAlpha=l.opacity??1;c.drawImage(l._oc,gx,gy,gw,gh);c.globalAlpha=1;};   // esta rama pinta a mano (sin draw()): el desenfoque, aquí
+        _gcpThumbPaint(octx,l,()=>{ if(_edDf(l)>0) CxDefocus.run(octx,_edDf(l),_gpaint,{bounds:{x:gx,y:gy,w:gw,h:gh}}); else _gpaint(octx); });}}
+      else if(l.type==='image'){_gcpThumbPaint(octx,l,()=>l.draw(octx,off));}
+      else if(l.type==='draw'){_gcpThumbPaint(octx,l,()=>l.draw(octx));}
+      else{_gcpThumbPaint(octx,l,()=>{octx.globalAlpha=l.opacity??1;l.draw(octx);octx.globalAlpha=1;});}
     });
     octx.setTransform(1,0,0,1,0,0);
     const idata=octx.getImageData(0,0,wsW,wsH).data;
@@ -54174,9 +54360,10 @@ function _gcpFrameThumb(fi, S) {
     const cw=x1-x0+1,ch=y1-y0+1;const scale=Math.min(S/cw,S/ch);const dw=cw*scale,dh=ch*scale;
     tctx.fillStyle='#fff';tctx.fillRect((S-dw)/2,(S-dh)/2,dw,dh);
     tctx.drawImage(off,x0,y0,cw,ch,(S-dw)/2,(S-dh)/2,dw,dh);
-  });
-  window._gcpSelIdx=_savedSel;
-  saved.forEach((s,i)=>{const la=window._gcpLayers[i];if(!la)return;la.x=s.x;la.y=s.y;la.width=s.width;la.height=s.height;la.rotation=s.rotation;la.opacity=s.opacity;_edSetDf(la,s.df);la._gcpVisible=s.vis;});
+  }); } finally {   // v43.29: ídem — todos los objetos vuelven a su estado (incluido el desenfoque) aunque algo falle al pintar
+    window._gcpSelIdx=_savedSel;
+    saved.forEach((s,i)=>{const la=window._gcpLayers[i];if(!la)return;la.x=s.x;la.y=s.y;la.width=s.width;la.height=s.height;la.rotation=s.rotation;la.opacity=s.opacity;_edSetDf(la,s.df);la._gcpVisible=s.vis;});
+  }
   return tc;
 }
 
