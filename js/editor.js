@@ -13576,15 +13576,8 @@ function edAddImage(file){
         layer.width  = layer.width * scale;
       }
       _edPlaceNewObjectOutsideCanvas(layer);
-      // Insertar imagen antes del primer texto/bocadillo (textos siempre encima)
-      const firstTextIdx = edLayers.findIndex(l => l.type==='text'||l.type==='bubble');
-      if(firstTextIdx >= 0){
-        edLayers.splice(firstTextIdx, 0, layer);
-        edSelectedIdx = firstTextIdx;
-      } else {
-        edLayers.push(layer);
-        edSelectedIdx = edLayers.length - 1;
-      }
+      // v43.28: la imagen nueva entra arriba del todo (ver _edPushNewOnTop); los textos se pintan encima igualmente
+      _edPushNewOnTop(layer);
       // Intentar detectar si es APNG (solo para archivos PNG)
       if (file.type === 'image/png' || file.name?.toLowerCase().endsWith('.png')) {
         _edTryLoadApng(ev.target.result, layer, function(isApng) {
@@ -13684,9 +13677,7 @@ function edAddGif(file, onLayerReady) {
         }
       }
       _edPlaceNewObjectOutsideCanvas(layer);
-      const firstTextIdx = edLayers.findIndex(l => l.type==='text'||l.type==='bubble');
-      if (firstTextIdx >= 0) { edLayers.splice(firstTextIdx, 0, layer); edSelectedIdx = firstTextIdx; }
-      else { edLayers.push(layer); edSelectedIdx = edLayers.length - 1; }
+      _edPushNewOnTop(layer);   // v43.28: arriba del todo
       // Guardar dataUrl en IndexedDB (no en localStorage — puede ser varios MB)
       _gifIdbSave(gifKey, gifSrc).catch(e => console.warn('GIF IDB:', e));
       if (typeof onLayerReady === 'function') onLayerReady(layer);
@@ -13729,23 +13720,30 @@ function _gifIdbLoad(key) {
 window._gifIdbSave = _gifIdbSave;
 window._gifIdbLoad = _gifIdbLoad;
 
-/* Insertar capa en la posición más alta, justo debajo de textos/bocadillos */
+/* ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   v43.28 — LOS OBJETOS NUEVOS ENTRAN ARRIBA DEL TODO (Alberto: «los últimos objetos que se creen lo hagan en la capa superior siempre,
+   aunque luego los reordene; ahora en algunos casos no se están quedando en la capa superior»).
+   «Arriba del todo» es el FINAL de edLayers: la misma posición a la que lleva «Al frente» (Ctrl+Alt+]) y la que ya usaban texto, bocadillo
+   y pegar. Antes cada ruta de creación tenía su propia regla —imagen, GIF, dibujo, formas y rectas, importar capas, animación nueva y
+   animaciones de la biblioteca insertaban «justo antes del primer texto/bocadillo», y las formas y rectas «debajo del dibujo activo»—:
+   mientras los textos estuvieran al final de la pila daba igual, pero en cuanto una capa se llevaba «al frente» (queda DESPUÉS de los
+   textos) o se reordenaba, el objeto nuevo entraba POR DEBAJO de ella (medido: imagen, GIF, rectángulo, elipse, segmento, polígono, trazo
+   libre, dibujo a mano e importar capas fallaban; texto, bocadillo y pegar, no).
+   Los textos y bocadillos se pintan y se pulsan siempre por encima de todo lo demás, tengan la posición que tengan en edLayers (ver
+   edRedraw), así que insertar al final no cambia nada de lo que se ve: solo deja el objeto nuevo como el último de los reordenables.
+   Varias capas a la vez (un dibujo: relleno → acuarela → lápiz → tinta; las capas de un PSD/XCF/TIFF) entran como un bloque, en el orden dado.
+   OJO — esto es SOLO para objetos NUEVOS. Reeditar un objeto no lo mueve (conserva su capa) y duplicarlo lo deja justo encima del original
+   (edDuplicateSelected, _edDuplicateGroup, _edDuplicateMulti): ninguna de las dos pasa por aquí.
+   ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+function _edPushNewOnTop(layers, select) {
+  const arr = Array.isArray(layers) ? layers : [layers];
+  const at = edLayers.length;
+  edLayers.push(...arr);
+  if (select !== false) edSelectedIdx = edLayers.length - 1;   // el último del bloque (en un dibujo, el trazo; en una importación, la capa de más arriba)
+  return at;
+}
 function _edInsertLayerAbove(layer) {
-  // Insertar justo antes del DrawLayer activo (si existe) o antes del primer texto
-  // Así el draw siempre queda en la capa más alta entre los no-textos
-  const drawIdx = edLayers.findIndex(l => l.type==='draw');
-  const firstTextIdx = edLayers.findIndex(l => l.type==='text' || l.type==='bubble');
-  let insertAt;
-  if(drawIdx >= 0) insertAt = drawIdx;           // justo debajo del draw
-  else if(firstTextIdx >= 0) insertAt = firstTextIdx; // justo debajo de los textos
-  else insertAt = -1;                             // al final
-  if(insertAt >= 0){
-    edLayers.splice(insertAt, 0, layer);
-    edSelectedIdx = insertAt;
-  } else {
-    edLayers.push(layer);
-    edSelectedIdx = edLayers.length - 1;
-  }
+  _edPushNewOnTop(layer);   // deja edSelectedIdx en el objeto nuevo
 }
 
 function edAddText(){
@@ -14001,8 +13999,13 @@ function edDuplicateSelected(){
    selección, «Seleccionar todo», varios grupos a la vez) no hacía nada, y el menú Selección ▾ no ofrecía duplicar.
    Es el criterio estándar de la industria (Figma, Sketch, Inkscape, Illustrator): TODA la selección se copia de una vez, las copias
    conservan su disposición relativa y su orden de apilado, quedan algo desplazadas respecto a los originales y pasan a ser la selección
-   (así se mueven enseguida). Mismo desplazamiento (0,03) y misma colocación que al duplicar un grupo (_edDuplicateGroup): UN bloque justo
-   encima del objeto más alto de la selección.
+   (así se mueven enseguida). Mismo desplazamiento (0,03) que al duplicar un grupo (_edDuplicateGroup).
+   v43.28 — COLOCACIÓN (Alberto: «los objetos que se dupliquen deben quedarse en una capa superior contigua a la capa original»): la copia de
+   cada UNIDAD de la selección —un objeto suelto, un dibujo con sus capas vinculadas o un grupo entero— queda JUSTO ENCIMA de su original, sea
+   cual sea la altura de los demás. Antes todas las copias formaban UN bloque encima del objeto más alto de la selección: con originales
+   separados por otras capas, las copias de los bajos saltaban por encima de capas intermedias que no tenían nada que ver. Es lo mismo que ya
+   hacen duplicar un objeto (Ctrl+D) y duplicar un grupo, y el criterio de Sketch, Photoshop o PaintShop Pro: el duplicado, encima del original.
+   Un grupo sigue siendo UNA unidad: sus copias van juntas (en su orden) y no se intercalan con los originales.
      · Cada objeto lleva sus capas vinculadas (relleno / acuarela / lápiz) con identificadores NUEVOS: nada se comparte con el original.
      · Cada grupo de la selección da lugar a UN grupo nuevo con sus copias (los grupos siguen siendo una unidad).
      · Un solo «antes» y un solo «después» en el historial: un deshacer quita todas las copias a la vez.
@@ -14027,9 +14030,11 @@ function _edDuplicateMulti(){
   const newLinkFor = old => { if(!linkMap.has(old)) linkMap.set(old, _edGenUid('k')); return linkMap.get(old); };
   const DX = 0.03, DY = 0.03;
 
-  const copies   = [];                  // en el orden de inserción: por objeto, relleno → acuarela → lápiz → trazo
   const topLevel = [];                  // las copias de los objetos de nivel superior = la nueva selección
-  let maxIdx = -1;                      // el índice más alto entre los originales Y sus capas vinculadas
+  // v43.28: una «unidad» es un objeto suelto o un grupo entero (clave = groupId). Lleva sus copias en el orden de inserción (por objeto: relleno →
+  // acuarela → óleo → lápiz → trazo) y el índice más alto entre sus originales Y las capas vinculadas de estos: la unidad se inserta justo detrás.
+  const units = new Map();
+  const unitOf = la => { const k = la.groupId ? 'g:' + la.groupId : la; if(!units.has(k)) units.set(k, { items: [], maxIdx: -1 }); return units.get(k); };
   const _clone = src => {
     const ser = edSerLayer(src, true); if(!ser) return null;
     const c = edDeserLayer(ser, edOrientation); if(!c) return null;
@@ -14045,18 +14050,19 @@ function _edDuplicateMulti(){
   };
   idxs.forEach(i => {
     const la = edLayers[i];
-    if(i > maxIdx) maxIdx = i;
+    const unit = unitOf(la);
+    if(i > unit.maxIdx) unit.maxIdx = i;
     const _uid = la._uid || la._fillLayerId;
     if(_uid){
       ['fill', 'watercolor', 'oil', 'pencil'].forEach(t => {
         const si = edLayers.findIndex(l => l.type === t && l._drawLayerId === _uid);
         if(si < 0) return;
-        if(si > maxIdx) maxIdx = si;
+        if(si > unit.maxIdx) unit.maxIdx = si;
         const sc = _clone(edLayers[si]); if(!sc) return;
         const nu = newUidFor(_uid);
         sc._drawLayerId = nu;
         sc._uid = (t === 'fill' ? 'fl_' : (t === 'pencil' ? 'pencil_' : (t === 'oil' ? 'oil_' : 'wc_'))) + nu;
-        copies.push(sc);
+        unit.items.push(sc);
       });
     }
     const c = _clone(la); if(!c) return;
@@ -14068,12 +14074,15 @@ function _edDuplicateMulti(){
       if(c._watercolorLayerId) c._watercolorLayerId = nu;
       if(c._oilLayerId)        c._oilLayerId        = nu;   // v43.12
     }
-    copies.push(c); topLevel.push(c);
+    unit.items.push(c); topLevel.push(c);
   });
   if(!topLevel.length) return false;
 
-  // Un bloque justo encima del objeto más alto (sus capas vinculadas pueden estar más arriba que él: ver _edDuplicateGroup)
-  edLayers.splice(Math.min(maxIdx + 1, edLayers.length), 0, ...copies);
+  // v43.28: cada unidad, justo encima de SU original (el punto de inserción cuenta también las capas vinculadas, que pueden estar más arriba que el
+  // propio objeto: ver _edDuplicateGroup). De la unidad más alta a la más baja: así insertar una no mueve el punto de inserción de las que faltan.
+  [...units.values()].filter(u => u.items.length).sort((a, b) => b.maxIdx - a.maxIdx).forEach(u => {
+    edLayers.splice(Math.min(u.maxIdx + 1, edLayers.length), 0, ...u.items);
+  });
   page.layers = edLayers;
 
   // La selección pasa a ser las copias (igual que al pegar): una sola → selección normal; varias → multiselección
@@ -22637,9 +22646,8 @@ function _edGetOrCreateDrawLayer(only){
   _wsCanvas(wcL);
 
   // Orden en edLayers (de abajo a arriba visual): fill → watercolor → pencil → draw
-  const firstTextIdx = page.layers.findIndex(l => l.type==='text' || l.type==='bubble');
-  if(firstTextIdx >= 0) page.layers.splice(firstTextIdx, 0, fl, wcL, pencilL, dl);
-  else { page.layers.push(fl, wcL, pencilL, dl); }
+  // v43.28: el dibujo NUEVO entra arriba del todo (antes: «antes del primer texto»; si había capas por encima de un texto, quedaba debajo de ellas)
+  page.layers.push(fl, wcL, pencilL, dl);
   edLayers = page.layers;
   _edFCL('_edGetOrCreateDrawLayer: grupo NUEVO creado — dl._uid=' + dl._uid +
     ' | fl._drawLayerId=' + fl._drawLayerId + ' (' + (fl._drawLayerId === dl._uid ? 'OK, coincide' : 'DESAJUSTE!') + ')' +
@@ -23082,8 +23090,12 @@ function _edFloodFillOnLayer(refCanvas, flTarget, nx, ny) {
   edPushHistory(); edRedraw();
 }
 
-// v42.03 — ¿el punto (wx, wy) del lienzo de trabajo cae sobre TINTA visible? Tinta = lo que limita el relleno y se ve encima de él: pluma ∪ lápiz ∪
-// acuarela (la misma convención que usa la herramienta de degradado: alfa del conjunto > 10, el umbral de «contenido visible» de todo el código).
+// v42.03 — ¿el punto (wx, wy) del lienzo de trabajo cae sobre TINTA visible? Tinta = lo que limita el relleno y se ve encima de él: pluma ∪ lápiz
+// (alfa del conjunto > 10, el umbral de «contenido visible» de todo el código; la misma convención que usa la herramienta de degradado).
+// v43.28 — la acuarela y el óleo YA NO cuentan como tinta (Alberto: «a menudo el relleno parece no funcionar y es debido a que existe una capa de
+// acuarela superior que impide que se extienda el relleno; hay que hacer que los rellenos se extiendan por debajo de la capa de acuarela»). Son capas
+// de PINTURA que van encima del relleno en la pila (relleno → acuarela → óleo → lápiz → pluma), no línea que lo encierra: el relleno pasa por debajo,
+// como el color plano bajo una aguada en cualquier programa de pintura digital. Quien llama decide qué canvases son tinta: ver edFloodFill.
 // Se lee UN píxel por capa (drawImage de 1×1 sobre un canvas de 1×1), sin recorrer el lienzo de trabajo.
 let _edSeedProbe = null;
 function _edFillSeedOnInk(wx, wy, inkCanvases) {
@@ -23133,7 +23145,7 @@ function edFloodFill(nx, ny){
   if (_edTmp.pen && !_edTmp.bucket && !_edTmpUse('bucket')) return;
   // v42.03 — el toque sobre tinta visible no se pasa al relleno que hay debajo (ver _edFillSeedOnInk). Sin capas temporales (ruta de compatibilidad
   // de más abajo) la tinta es el propio canvas del DrawLayer.
-  if (_edFillSeedOnInk(wx, wy, (!_edTmp.bucket && !_edTmp.pen) ? [canvas] : [_edTmp.watercolor?._canvas, _edTmp.oil?._canvas, _edTmp.pencil?._canvas, _edTmp.pen?._canvas])) {
+  if (_edFillSeedOnInk(wx, wy, (!_edTmp.bucket && !_edTmp.pen) ? [canvas] : [_edTmp.pencil?._canvas, _edTmp.pen?._canvas])) {   // v43.28: sin acuarela ni óleo (ver _edFillSeedOnInk)
     _edFCL('edFloodFill: el toque cae sobre tinta visible → se ignora (no se toca el relleno que hay bajo la tinta)');
     return;
   }
@@ -23182,10 +23194,10 @@ function edFloodFill(nx, ny){
     const _compCtx = _compRef.getContext('2d', { willReadFrequently: true });   // se va a LEER entera: sin GPU de por medio
     const _whole = (rx0 === 0 && ry0 === 0 && rw === fw && rh === fh);
     const _cp = (cv) => { if (_whole) _compCtx.drawImage(cv, 0, 0); else _compCtx.drawImage(cv, rx0, ry0, rw, rh, 0, 0, rw, rh); };
-    // En sesión con capas temporales: componer todos los canvases como referencia
+    // En sesión con capas temporales: componer como referencia el relleno que ya hay (bote) y la línea (lápiz y pluma).
+    // v43.28 — NO se componen la acuarela ni el óleo: no son paredes del relleno, que se extiende por debajo de ellas (ver _edFillSeedOnInk). Antes cualquier
+    // mancha de acuarela partía la zona (el relleno se paraba en su borde) o, si el toque caía sobre ella, se ignoraba el toque.
     if (_edTmp.bucket?._canvas)    _cp(_edTmp.bucket._canvas);
-    if (_edTmp.watercolor?._canvas)_cp(_edTmp.watercolor._canvas);
-    if (_edTmp.oil?._canvas)       _cp(_edTmp.oil._canvas);   // v43.12
     if (_edTmp.pencil?._canvas)    _cp(_edTmp.pencil._canvas);
     if (_edTmp.pen?._canvas)       _cp(_edTmp.pen._canvas);
     // Si no hay temporales, usar el FillLayer/DrawLayer reales (compatibilidad; sólo en la pasada de lienzo entero)
@@ -24111,9 +24123,8 @@ function _edApplyFillGradient(nx0, ny0, nx1, ny1) {
   const compRef = document.createElement('canvas');
   compRef.width = fw; compRef.height = fh;
   const cCtx = compRef.getContext('2d');
+  // v43.28: como el bote (edFloodFill), el degradado se extiende por debajo de la acuarela y del óleo: no se componen como referencia.
   if (_edTmp.bucket?._canvas)     cCtx.drawImage(_edTmp.bucket._canvas, 0, 0);
-  if (_edTmp.watercolor?._canvas) cCtx.drawImage(_edTmp.watercolor._canvas, 0, 0);
-  if (_edTmp.oil?._canvas)        cCtx.drawImage(_edTmp.oil._canvas, 0, 0);   // v43.12
   if (_edTmp.pencil?._canvas)     cCtx.drawImage(_edTmp.pencil._canvas, 0, 0);
   if (_edTmp.pen?._canvas)        cCtx.drawImage(_edTmp.pen._canvas, 0, 0);
   if (!_edTmp.bucket && !_edTmp.pen) {
@@ -24129,8 +24140,6 @@ function _edApplyFillGradient(nx0, ny0, nx1, ny1) {
   const iCtx = inkRef.getContext('2d');
   if (_edTmp.pen?._canvas)        iCtx.drawImage(_edTmp.pen._canvas, 0, 0);
   if (_edTmp.pencil?._canvas)     iCtx.drawImage(_edTmp.pencil._canvas, 0, 0);
-  if (_edTmp.watercolor?._canvas) iCtx.drawImage(_edTmp.watercolor._canvas, 0, 0);
-  if (_edTmp.oil?._canvas)        iCtx.drawImage(_edTmp.oil._canvas, 0, 0);   // v43.12
   if (!_edTmp.pen) cCtx.drawImage(dl._canvas, 0, 0);
   const inkData = iCtx.getImageData(0, 0, fw, fh).data;
   const orig = cCtx.getImageData(0, 0, fw, fh).data;
@@ -45500,16 +45509,8 @@ async function edImportLayers(file) {
   // real entre sus capas.
   _edPlaceImportedGroupLeftOfCanvas(_placementEntries);
 
-  // Insertar todas las capas de golpe en el orden correcto (inferior primero),
-  // justo antes del primer texto/bocadillo si lo hay
-  const firstTextIdx = edLayers.findIndex(l => l.type==='text' || l.type==='bubble');
-  if(firstTextIdx >= 0) {
-    edLayers.splice(firstTextIdx, 0, ...newLayers);
-    edSelectedIdx = firstTextIdx + newLayers.length - 1;
-  } else {
-    edLayers.push(...newLayers);
-    edSelectedIdx = edLayers.length - 1;
-  }
+  // Insertar todas las capas de golpe en el orden correcto (inferior primero), arriba del todo (v43.28; antes, justo antes del primer texto)
+  _edPushNewOnTop(newLayers);
 
   edPages[edCurrentPage].layers = edLayers;
   edPushHistory(); edRedraw(); edRenderOptionsPanel('props');
@@ -50289,9 +50290,7 @@ function _bibRenderPanel(panel) {
           if (entry.gcpInvisGradual === false) laP._gcpInvisGradual = false;
           if (entry.gcpCircularEnd)         laP._gcpCircularEnd = true;
           laP._fIdx = 0;
-          const _fiP = edLayers.findIndex(l => l.type === 'text' || l.type === 'bubble');
-          if (_fiP >= 0) { edLayers.splice(_fiP, 0, laP); edSelectedIdx = _fiP; }
-          else { edLayers.push(laP); edSelectedIdx = edLayers.length - 1; }
+          _edPushNewOnTop(laP);   // v43.28: arriba del todo
           edPushHistory();
           // v41.66 — la hoja de destino se marca AQUÍ, por su camino explícito: los toques del panel de la biblioteca ya no
           // cuentan como edición (_ED_TICK_EXCLUDE_SELECTOR), y edPushHistory() puede salir sin marcar (sesión de dibujo/vectorial).
@@ -50397,9 +50396,7 @@ function _bibRenderPanel(panel) {
                 const _k2=_edAnimKey('bib_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8));
                 la2.animKey=_k2;
                 if(window._sbAnimIdbSave) window._sbAnimIdbSave(_k2,entry.apngSrc||_frames2).catch(function(){});
-                const fi2=edLayers.findIndex(l=>l.type==='text'||l.type==='bubble');
-                if(fi2>=0){edLayers.splice(fi2,0,la2);edSelectedIdx=fi2;}
-                else{edLayers.push(la2);edSelectedIdx=edLayers.length-1;}
+                _edPushNewOnTop(la2);   // v43.28: arriba del todo
                 edPushHistory();
                 _edMarkPageDirty(edCurrentPage);   // v41.66 — ver la animación «por instrucciones» de arriba
                 la2.loadAnim(entry.apngSrc||_frames2,function(){la2._playing=false;la2._applyFrame(0);edRedraw();});
@@ -50507,9 +50504,7 @@ function _bibRenderPanel(panel) {
             const _idbData = entry.apngSrc || finalFrames;
             window._sbAnimIdbSave(_bibAnimKey, _idbData).catch(function(e){ console.warn('bib IDB:', e); });
           }
-          const firstTextIdx = edLayers.findIndex(l => l.type==='text'||l.type==='bubble');
-          if (firstTextIdx >= 0) { edLayers.splice(firstTextIdx, 0, la); edSelectedIdx = firstTextIdx; }
-          else { edLayers.push(la); edSelectedIdx = edLayers.length - 1; }
+          _edPushNewOnTop(la);   // v43.28: arriba del todo
           edPushHistory();
           _edMarkPageDirty(edCurrentPage);   // v41.66 — ver la animación «por instrucciones» de arriba
           // Dibujar el primer frame estático inmediatamente (antes de que loadAnim complete)
@@ -58545,10 +58540,8 @@ function _gcpSaveToLib(onDone) {
       la._gcpInvisAtEnd       = !!window._gcpInvisAtEnd;
       la._gcpInvisGradual     = window._gcpInvisGradual !== false;
       la._gcpCircularEnd = window._gcpCircularInterpFi >= 0;
-      // Insertar antes de la primera capa de texto/bocadillo (igual que biblioteca)
-      const firstTextIdx = edLayers.findIndex(l => l.type==='text'||l.type==='bubble');
-      if (firstTextIdx >= 0) { edLayers.splice(firstTextIdx, 0, la); edSelectedIdx = firstTextIdx; }
-      else { edLayers.push(la); edSelectedIdx = edLayers.length - 1; }
+      // v43.28: arriba del todo (igual que biblioteca y el resto de objetos nuevos; antes, «antes de la primera capa de texto/bocadillo»)
+      _edPushNewOnTop(la);
       edPushHistory();
       // Cargar animación (no reproducir automáticamente en el canvas)
       la.loadAnim(_procOK ? _ED_PROC_INPUT : pngFrames, () => {
