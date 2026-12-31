@@ -1674,6 +1674,8 @@ let edFillBrushType = 'bucket'; // 'bucket' = bote de pintura (actual) | 'waterc
 let _edFillGradActive = false; // modo degradado activo (esperando trazo del usuario)
 let _edGradC1 = '#000000';     // color 1 del degradado
 let _edGradC2 = '#ffffff';     // color 2 del degradado
+let _edGradE1 = false;         // v43.32: color 1 VACÍO (transparente) → el degradado va de transparente al color 2 (el color 1 elegido se recuerda)
+let _edGradE2 = false;         // v43.32: color 2 VACÍO (transparente) → el degradado va del color 1 a transparente (nunca los dos vacíos a la vez)
 let _edGradType = 'linear';    // 'linear' | 'radial'
 let _edGradPtStart = null;     // punto inicio del trazo {nx, ny}
 let edDodgeBurnSign = 1;         // +1 = iluminar (dodge), -1 = oscurecer (burn), 0 = DIFUMINAR (v42.04: comparte el interruptor, ver _edIsSmudge)
@@ -5071,7 +5073,7 @@ class StrokeLayer extends BaseLayer {
    SHAPE LAYER — rectángulo y elipse editables
    ══════════════════════════════════════════ */
 /* ══════════════════════════════════════════
-   DEGRADADO VECTORIAL — fillGradient = {type:'linear'|'radial', c1, c2, angle}
+   DEGRADADO VECTORIAL — fillGradient = {type:'linear'|'radial', c1, c2, angle, [a1, a2]}  (a1/a2 = opacidad de cada extremo, v43.32; ausente = opaco)
    Dato vectorial puro (no hay bitmap): se resuelve al dibujar sobre el bbox local
    del objeto, así que se mueve, rota y escala con él. `fillColor` se mantiene
    siempre como color de respaldo (= c1) para hit-test, miniaturas y cualquier
@@ -5087,7 +5089,36 @@ function _edCloneGrad(g){
   if(typeof g.x0==='number' && typeof g.y0==='number' && typeof g.x1==='number' && typeof g.y1==='number'){
     o.x0=g.x0; o.y0=g.y0; o.x1=g.x1; o.y1=g.y1;   // línea guía, en fracciones del bbox (0 = centro)
   }
+  // v43.32: opacidad de cada extremo (0..1). Solo se guarda si es menor que 1, así los degradados de siempre no cambian ni un byte.
+  if(Number.isFinite(g.a1) && g.a1 < 1) o.a1 = Math.max(0, g.a1);
+  if(Number.isFinite(g.a2) && g.a2 < 1) o.a2 = Math.max(0, g.a2);
   return o;
+}
+// v43.32 — Extremo vacío / transparente. Convención de los editores gráficos (Illustrator, Photoshop, Figma): «color → transparente» es el MISMO color con
+// opacidad 0 en un extremo, no la palabra «transparent» (rgba 0,0,0,0), que en un degradado de canvas pasa por gris. Por eso un extremo vacío guarda el color
+// del otro extremo y su propia opacidad: g.a1 / g.a2 (0..1; ausente = opaco). Un lector o exportador que ignore a1/a2 ve un color liso, nunca un tono raro.
+function _edGradAlpha(g, which){
+  const a = g && g[which === 1 ? 'a1' : 'a2'];
+  return Number.isFinite(a) ? Math.min(1, Math.max(0, a)) : 1;
+}
+// Color de una parada: «#rrggbb» / «#rgb» + opacidad → rgba(); sin opacidad (ausente o 1) se devuelve tal cual (los degradados de siempre se pintan igual).
+function _edGradStop(c, a){
+  if(!Number.isFinite(a) || a >= 1 || typeof c !== 'string') return c;
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c);
+  if(!m) return c;
+  let h = m[1]; if(h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
+  const n = parseInt(h, 16);
+  return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${+Math.max(0, a).toFixed(3)})`;
+}
+// Ajedrez para ver la transparencia en muestras y vistas previas (solo se añade si el degradado tiene un extremo transparente).
+const _ED_CHECKER = 'repeating-conic-gradient(#c9c9c9 0 25%,#fff 0 50%) 0 0/10px 10px';
+// Lo que hay ahora en el cuadro de degradados (tipo + colores) como fillGradient sin línea. Un extremo vacío toma el color del otro con opacidad 0.
+function _edGradFromDialog(){
+  const e1 = _edGradE1, e2 = _edGradE2 && !_edGradE1;
+  const g = { type: _edGradType, c1: e1 ? _edGradC2 : _edGradC1, c2: e2 ? _edGradC1 : _edGradC2, angle: 0 };
+  if(e1) g.a1 = 0;
+  if(e2) g.a2 = 0;
+  return g;
 }
 // Geometría del degradado en px locales (origen = centro del objeto).
 // Con línea guía (x0..y1, fracciones del bbox, dibujada por el usuario): lineal = de A a B;
@@ -5106,25 +5137,30 @@ function _edFillStyle(ctx, la, w, h){
   if(!_edGradValid(g)) return la.fillColor;
   const q = _edGradGeom(g, w, h);
   const len = Math.hypot(q.x1-q.x0, q.y1-q.y0);
-  if(len < 1) return g.c1;
+  if(len < 1) return _edGradStop(g.c1, g.a1);
   const grad = g.type==='radial'
     ? ctx.createRadialGradient(q.x0, q.y0, 0, q.x0, q.y0, len)
     : ctx.createLinearGradient(q.x0, q.y0, q.x1, q.y1);
-  grad.addColorStop(0, g.c1);
-  grad.addColorStop(1, g.c2);
+  grad.addColorStop(0, _edGradStop(g.c1, g.a1));   // v43.32: extremo transparente = mismo color con opacidad 0
+  grad.addColorStop(1, _edGradStop(g.c2, g.a2));
   return grad;
 }
 // CSS equivalente (muestras de la UI): CSS 0deg = hacia arriba → +90
 function _edGradCss(g){
-  if(g.type==='radial') return `radial-gradient(circle,${g.c1},${g.c2})`;
+  const s1 = _edGradStop(g.c1, g.a1), s2 = _edGradStop(g.c2, g.a2);   // v43.32: extremo transparente → rgba(color, 0)
+  if(g.type==='radial') return `radial-gradient(circle,${s1},${s2})`;
   let ang = g.angle||0;
   if(typeof g.x0==='number' && typeof g.x1==='number') ang = Math.atan2((g.y1-g.y0), (g.x1-g.x0)) * 180 / Math.PI;
-  return `linear-gradient(${ang+90}deg,${g.c1},${g.c2})`;
+  return `linear-gradient(${ang+90}deg,${s1},${s2})`;
 }
 // Fondo de las muestras de relleno del panel / barra flotante
 function _edFillSwatchBg(la){
   const has = la && la.fillColor && la.fillColor !== 'none';
-  if(has && _edGradValid(la.fillGradient)) return _edGradCss(la.fillGradient);
+  if(has && _edGradValid(la.fillGradient)){
+    const g = la.fillGradient;
+    // v43.32: con un extremo transparente, ajedrez debajo para que se vea (sin transparencia la cadena es la de siempre)
+    return _edGradCss(g) + ((_edGradAlpha(g, 1) < 1 || _edGradAlpha(g, 2) < 1) ? ',' + _ED_CHECKER : '');
+  }
   return has ? la.fillColor : ((la && la._lastFillColor) || '#ffffff');
 }
 
@@ -5156,13 +5192,13 @@ function _edContourFillStyle(ctx, g, fallback, pts, pw, ph){
   const b = _edContourBoxPx(pts, pw, ph);
   const q = _edGradGeom(g, b.w, b.h);
   const len = Math.hypot(q.x1-q.x0, q.y1-q.y0);
-  if(len < 1) return g.c1;
+  if(len < 1) return _edGradStop(g.c1, g.a1);
   const x0 = b.cx+q.x0, y0 = b.cy+q.y0, x1 = b.cx+q.x1, y1 = b.cy+q.y1;
   const grad = g.type==='radial'
     ? ctx.createRadialGradient(x0, y0, 0, x0, y0, len)
     : ctx.createLinearGradient(x0, y0, x1, y1);
-  grad.addColorStop(0, g.c1);
-  grad.addColorStop(1, g.c2);
+  grad.addColorStop(0, _edGradStop(g.c1, g.a1));   // v43.32
+  grad.addColorStop(1, _edGradStop(g.c2, g.a2));
   return grad;
 }
 
@@ -24177,11 +24213,11 @@ function _edDrawGradPreview(e) {
   ctx.setLineDash([]); // restaurar — los círculos de abajo no deben salir discontinuos
   // Punto inicial (Color 1) — radio a la mitad (petición de Alberto: 10→5)
   ctx.beginPath(); ctx.arc(cx1, cy1, 5, 0, Math.PI*2);
-  ctx.fillStyle = _edGradC1; ctx.fill();
+  ctx.fillStyle = _edGradE1 ? 'rgba(255,255,255,.3)' : _edGradC1; ctx.fill();   // v43.32: el extremo vacío (transparente) se ve como un punto hueco
   ctx.strokeStyle = 'white'; ctx.lineWidth = 2.5; ctx.stroke();
   // Punto final (Color 2) — radio a la mitad (petición de Alberto: 10→5)
   ctx.beginPath(); ctx.arc(cx2, cy2, 5, 0, Math.PI*2);
-  ctx.fillStyle = _edGradC2; ctx.fill();
+  ctx.fillStyle = _edGradE2 ? 'rgba(255,255,255,.3)' : _edGradC2; ctx.fill();
   ctx.strokeStyle = 'white'; ctx.lineWidth = 2.5; ctx.stroke();
   ctx.restore();
 }
@@ -24204,8 +24240,10 @@ function _edApplyFillGradient(nx0, ny0, nx1, ny1) {
   if (len < 1) { edToast(I18n.t('ed_lineTooShort')); return; }
 
   // Parsear colores del degradado
-  const r1=parseInt(_edGradC1.slice(1,3),16), g1=parseInt(_edGradC1.slice(3,5),16), b1=parseInt(_edGradC1.slice(5,7),16);
-  const r2=parseInt(_edGradC2.slice(1,3),16), g2=parseInt(_edGradC2.slice(3,5),16), b2=parseInt(_edGradC2.slice(5,7),16);
+  // v43.32: un extremo vacío (transparente) usa el color del otro y solo cambia la opacidad (0 en ese extremo) → «color → transparente»
+  const _gd = _edGradFromDialog(), _ga1 = _edGradAlpha(_gd, 1), _ga2 = _edGradAlpha(_gd, 2);
+  const r1=parseInt(_gd.c1.slice(1,3),16), g1=parseInt(_gd.c1.slice(3,5),16), b1=parseInt(_gd.c1.slice(5,7),16);
+  const r2=parseInt(_gd.c2.slice(1,3),16), g2=parseInt(_gd.c2.slice(3,5),16), b2=parseInt(_gd.c2.slice(5,7),16);
   const fA = Math.round((edDrawOpacity/100) * 255);
 
   // ── Canvas de referencia completo (igual que edFloodFill) ────────────────
@@ -24341,7 +24379,7 @@ function _edApplyFillGradient(nx0, ny0, nx1, ny1) {
     d[pi]   = Math.round(r1+(r2-r1)*t);
     d[pi+1] = Math.round(g1+(g2-g1)*t);
     d[pi+2] = Math.round(b1+(b2-b1)*t);
-    d[pi+3] = fA;
+    d[pi+3] = (_ga1 === 1 && _ga2 === 1) ? fA : Math.round(fA * (_ga1 + (_ga2 - _ga1) * t));
   }
 
   ffDest._ctx.putImageData(imgData, 0, 0);
@@ -24354,7 +24392,7 @@ function _edApplyFillGradient(nx0, ny0, nx1, ny1) {
         ffDest._ctx.putImageData(new ImageData(_beforePx, fw, fh), 0, 0);
         edRedraw();
       } finally {
-        _edShowGradientDialog();                                  // el modal se reabre pase lo que pase
+        _edShowGradientDialog({ onRecolor: () => _edApplyFillGradient(nx0, ny0, nx1, ny1) });   // el modal se reabre pase lo que pase; «Aplicar» repite la misma línea con los colores nuevos (v43.31)
       }
     }
   );
@@ -24417,36 +24455,51 @@ function _edGradConfirm(onYes, onNo) {
 // Flujo idéntico al de mano alzada: modal → "Dibujar →" → arrastrar la línea guía sobre
 // el objeto. La línea se guarda como fracciones del bbox local del objeto (dato vectorial).
 // onDone() — el llamador refresca su UI (muestra de relleno, casilla de relleno…).
-function _edOpenVecGradient(la, onDone, seed) {
+// v43.31 — Reeditar los colores sin redibujar. Si hay una línea que conservar (la del degradado que ya tiene el objeto, o la que se acaba de trazar y se
+// rechazó con «No»), el cuadro ofrece «Aplicar»: cambia solo el tipo y los colores y deja la línea como está. «Dibujar →» sigue ahí para trazarla de nuevo,
+// con los colores que muestre el cuadro (los de antes si no se tocan: redibujar sin cambiar colores). Un degradado antiguo (solo ángulo, sin línea) también
+// se puede recolorear: conserva su geometría. Las dos vías piden la misma confirmación (Sí = un solo paso de historial; No = vuelve lo anterior y se reabre
+// el cuadro con lo que se acababa de probar).
+function _edOpenVecGradient(la, onDone, seed, lastLine) {
   if (!la) return;
   const _refresh = () => { if (onDone) onDone(); edRedraw(); };
+  const _hasLine = g => !!g && typeof g.x0 === 'number' && typeof g.y0 === 'number' && typeof g.x1 === 'number' && typeof g.y1 === 'number';
+  const cur = _edGradValid(la.fillGradient) ? la.fillGradient : null;
+  const keep = lastLine || (_hasLine(cur) ? { x0: cur.x0, y0: cur.y0, x1: cur.x1, y1: cur.y1 } : null);
+  // Pone el degradado g sobre el objeto con la línea pts (null = la geometría que ya tiene) y pide confirmación.
+  const _put = (g, pts, recolor) => {
+    const old = _edGradValid(la.fillGradient) ? la.fillGradient : null;
+    if (!pts && !old) return;
+    const ng = pts ? _edCloneGrad({ type: g.type, c1: g.c1, c2: g.c2, a1: g.a1, a2: g.a2, angle: 0, x0: pts.x0, y0: pts.y0, x1: pts.x1, y1: pts.y1 })
+                   : _edCloneGrad({ ...old, type: g.type, c1: g.c1, c2: g.c2, a1: g.a1, a2: g.a2 });   // v43.32: a1/a2 del cuadro (sin ellos = opaco)
+    // «Aplicar» sin cambiar nada: no hay nada que confirmar ni paso de historial que apuntar
+    if (recolor && old && JSON.stringify(_edCloneGrad(old)) === JSON.stringify(ng)) return;
+    // Estado previo, por si se responde "No" en la confirmación
+    const prev = { fillColor: la.fillColor, lastFill: la._lastFillColor, grad: _edCloneGrad(la.fillGradient), drawFill: edDrawFillColor };
+    la.fillGradient = ng;
+    la.fillColor = g.c1;          // respaldo plano (hit-test, miniaturas…) y activa el relleno
+    la._lastFillColor = g.c1;
+    edDrawFillColor = g.c1;
+    _refresh();
+    _edGradConfirm(
+      () => { _edShapePushHistory(); },                       // Sí: se conserva (un solo paso de historial)
+      () => {                                                 // No: se borra y vuelve el modal
+        try {
+          la.fillColor = prev.fillColor; la._lastFillColor = prev.lastFill; edDrawFillColor = prev.drawFill;
+          if (prev.grad) la.fillGradient = prev.grad; else delete la.fillGradient;
+          _refresh();
+        } finally {
+          _edOpenVecGradient(la, onDone, g, pts || keep);     // el modal se reabre pase lo que pase; la línea probada se puede conservar con «Aplicar»
+        }
+      }
+    );
+  };
   _edShowGradientDialog({
     vector: true,
-    gradient: _edGradValid(la.fillGradient) ? la.fillGradient : null,
+    gradient: cur,
     seed,
-    onApply: g => {
-      _edVecGradDrawLine(la, pts => {
-        // Estado previo, por si se responde "No" en la confirmación
-        const prev = { fillColor: la.fillColor, lastFill: la._lastFillColor, grad: _edCloneGrad(la.fillGradient), drawFill: edDrawFillColor };
-        la.fillGradient = _edCloneGrad({ type: g.type, c1: g.c1, c2: g.c2, angle: 0, x0: pts.x0, y0: pts.y0, x1: pts.x1, y1: pts.y1 });
-        la.fillColor = g.c1;          // respaldo plano (hit-test, miniaturas…) y activa el relleno
-        la._lastFillColor = g.c1;
-        edDrawFillColor = g.c1;
-        _refresh();
-        _edGradConfirm(
-          () => { _edShapePushHistory(); },                       // Sí: se conserva (un solo paso de historial)
-          () => {                                                 // No: se borra y vuelve el modal
-            try {
-              la.fillColor = prev.fillColor; la._lastFillColor = prev.lastFill; edDrawFillColor = prev.drawFill;
-              if (prev.grad) la.fillGradient = prev.grad; else delete la.fillGradient;
-              _refresh();
-            } finally {
-              _edOpenVecGradient(la, onDone, g);                  // el modal se reabre pase lo que pase
-            }
-          }
-        );
-      });
-    },
+    onApply: g => { _edVecGradDrawLine(la, pts => _put(g, pts, false)); },
+    onRecolor: (keep || cur) ? (g => _put(g, keep, true)) : null,
     onRemove: () => { delete la.fillGradient; _refresh(); _edShapePushHistory(); }
   });
 }
@@ -24501,41 +24554,60 @@ function _edVecGradDrawLine(la, onLine) {
 
 // ── Degradado: ventana de configuración ──────────────────────────────────────
 // opts (opcional) — modo VECTORIAL, para objetos ShapeLayer/LineLayer:
-//   { vector:true, gradient:<fillGradient actual o null>, onApply(g), onRemove() }
+//   { vector:true, gradient:<fillGradient actual o null>, onApply(g), onRemove(), onRecolor(g) }
+// onRecolor (v43.31, también en el modo de mano alzada): si existe, el cuadro ofrece «Aplicar» = tipo + colores sobre la línea que ya hay, sin trazar otra.
 // En ese modo el modal NO pasa al "dibujar flecha" del relleno de mano alzada: aplica
 // directamente un degradado vectorial (tipo + 2 colores + ángulo) al objeto.
 function _edShowGradientDialog(opts) {
   const _V = !!(opts && opts.vector);
+  const _R = !!(opts && typeof opts.onRecolor === 'function');   // v43.31: hay una línea que conservar → «Aplicar» (solo tipo y colores)
   const _seedG = _V ? (opts.seed || opts.gradient) : null;   // tras un "No": los colores que acababa de elegir
   if (_V && _edGradValid(_seedG)) {
     _edGradC1 = _seedG.c1; _edGradC2 = _seedG.c2;
     _edGradType = _seedG.type;
+    // v43.32: un extremo con opacidad 0 («color → transparente») se vuelve a abrir como color vacío
+    _edGradE1 = _edGradAlpha(_seedG, 1) <= 0;
+    _edGradE2 = !_edGradE1 && _edGradAlpha(_seedG, 2) <= 0;
   }
   document.getElementById('ed-grad-dlg')?.remove();
   const overlay = document.createElement('div');
   overlay.id = 'ed-grad-dlg';
   overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;';
-  const _linG = () => `linear-gradient(90deg,${_edGradC1},${_edGradC2})`;
-  const _radG = () => `radial-gradient(circle,${_edGradC1},${_edGradC2})`;
+  // v43.32: con los dos colores con contenido la cadena es la de siempre; con uno vacío, el color del otro con opacidad 0 y un ajedrez debajo
+  const _gStops = () => { const g = _edGradFromDialog(); return { s: `${_edGradStop(g.c1, g.a1)},${_edGradStop(g.c2, g.a2)}`, t: g.a1 !== undefined || g.a2 !== undefined }; };
+  const _linG = () => { const k = _gStops(); return `linear-gradient(90deg,${k.s})${k.t ? ',' + _ED_CHECKER : ''}`; };
+  const _radG = () => { const k = _gStops(); return `radial-gradient(circle,${k.s})${k.t ? ',' + _ED_CHECKER : ''}`; };
   // Render de las muestras de paleta para un color (target 1 o 2)
   function _palHtml(which) {
     const cur = which === 1 ? _edGradC1 : _edGradC2;
+    const empty = which === 1 ? _edGradE1 : _edGradE2;   // v43.32: con el color vacío no hay aro en ninguna muestra
     return edColorPalette.map((c,i) =>
-      `<button class="egd-pal" data-which="${which}" data-col="${c}" style="width:22px;height:22px;border-radius:50%;background:${c};border:2px solid ${c===cur?'#111':'#ccc'};cursor:pointer;flex-shrink:0;padding:0;margin:1px" title="${c}"></button>`
+      `<button class="egd-pal" data-which="${which}" data-col="${c}" style="width:22px;height:22px;border-radius:50%;background:${c};border:2px solid ${(!empty && c===cur)?'#111':'#ccc'};cursor:pointer;flex-shrink:0;padding:0;margin:1px" title="${c}"></button>`
     ).join('') +
     `<button class="egd-eye" data-which="${which}" style="width:22px;height:22px;border-radius:50%;background:#f0f0f0;border:2px solid #ccc;cursor:pointer;flex-shrink:0;padding:0;font-size:12px;margin:1px" title="${I18n.t('ed_eyedropTool')}">💧</button>` +
     `<button class="egd-hsl" data-which="${which}" style="width:22px;height:22px;border-radius:50%;background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);border:2px solid #ccc;cursor:pointer;flex-shrink:0;padding:0;font-size:9px;margin:1px" title="${I18n.t('ed_customColorTitle')}">🎨</button>`;
   }
+  // v43.32 — «Transparente»: deja ese color vacío (sin contenido) y el degradado pasa del otro color a transparente. El color que había elegido se recuerda
+  // mientras tanto (se recupera al soltarlo). Si el otro color ya está vacío este botón queda apagado: con los dos vacíos no se pintaría nada.
+  const _noneStyle = (on, dis) => `flex-shrink:0;padding:4px 10px;border:2px solid ${on ? '#111' : '#ddd'};border-radius:14px;background:${on ? '#111' : '#fff'};color:${on ? '#fff' : '#333'};font-weight:900;font-size:.68rem;line-height:1.2;cursor:${dis ? 'not-allowed' : 'pointer'};opacity:${dis ? .35 : 1};font-family:inherit;white-space:nowrap`;
+  function _noneHtml(which) {
+    const on = which === 1 ? _edGradE1 : _edGradE2, dis = (which === 1 ? _edGradE2 : _edGradE1) && !on;
+    return `<button type="button" class="egd-none" id="egd-c${which}-none" data-which="${which}" aria-pressed="${on}" title="${escHtml(I18n.t('ed_gradTransparentTitle'))}"${dis ? ' disabled' : ''} style="${_noneStyle(on, dis)}">${I18n.t('ed_gradTransparent')}</button>`;
+  }
   overlay.innerHTML = `
     <div style="background:#fff;border-radius:14px;padding:18px 16px;width:min(360px,95vw);box-shadow:0 8px 32px rgba(0,0,0,.3);font-family:inherit;max-height:90vh;overflow-y:auto">
       <div style="font-weight:900;font-size:1rem;margin-bottom:12px;text-align:center">${I18n.t('ed_gradientTitle')}</div>
-      <div id="egd-preview-bar" style="width:100%;height:32px;border-radius:8px;margin-bottom:14px;border:1px solid #ddd;${escHtml(_edGradType==='radial'?_radG():_linG())}"></div>
+      <div style="display:flex;align-items:stretch;gap:8px;margin-bottom:14px">
+        <div id="egd-preview-bar" style="flex:1;min-width:0;min-height:32px;border-radius:8px;border:1px solid #ddd;background:${escHtml(_edGradType==='radial'?_radG():_linG())}"></div>
+        <button id="egd-swap" type="button" title="${I18n.t('ed_gradSwapTitle')}" aria-label="${I18n.t('ed_gradSwapTitle')}" style="flex-shrink:0;min-height:32px;padding:0 10px;border:2px solid #ddd;border-radius:8px;background:#fff;color:#333;font-weight:900;font-size:.76rem;cursor:pointer;font-family:inherit;display:flex;align-items:center;gap:5px;white-space:nowrap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h15M15 4l4 4-4 4"/><path d="M20 16H5M9 12l-4 4 4 4"/></svg>${I18n.t('ed_gradSwap')}</button>
+      </div>
       <!-- Color 1 -->
       <div style="margin-bottom:12px">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
           <div style="font-size:.7rem;font-weight:900;color:#666;text-transform:uppercase;letter-spacing:.05em;flex-shrink:0">Color 1</div>
-          <div id="egd-c1-swatch" style="width:32px;height:32px;border-radius:8px;background:${escHtml(_edGradC1)};border:2px solid #ddd;flex-shrink:0"></div>
-          <div id="egd-c1-hex" style="font-size:.72rem;color:#888;flex:1">${escHtml(_edGradC1)}</div>
+          <div id="egd-c1-swatch" style="width:32px;height:32px;border-radius:8px;background:${escHtml(_edGradE1 ? _ED_CHECKER : _edGradC1)};border:2px solid #ddd;flex-shrink:0"></div>
+          <div id="egd-c1-hex" style="font-size:.72rem;color:#888;flex:1">${_edGradE1 ? '' : escHtml(_edGradC1)}</div>
+          ${_noneHtml(1)}
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:0;align-items:center">${_palHtml(1)}</div>
       </div>
@@ -24543,45 +24615,74 @@ function _edShowGradientDialog(opts) {
       <div style="margin-bottom:14px">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
           <div style="font-size:.7rem;font-weight:900;color:#666;text-transform:uppercase;letter-spacing:.05em;flex-shrink:0">Color 2</div>
-          <div id="egd-c2-swatch" style="width:32px;height:32px;border-radius:8px;background:${escHtml(_edGradC2)};border:2px solid #ddd;flex-shrink:0"></div>
-          <div id="egd-c2-hex" style="font-size:.72rem;color:#888;flex:1">${escHtml(_edGradC2)}</div>
+          <div id="egd-c2-swatch" style="width:32px;height:32px;border-radius:8px;background:${escHtml(_edGradE2 ? _ED_CHECKER : _edGradC2)};border:2px solid #ddd;flex-shrink:0"></div>
+          <div id="egd-c2-hex" style="font-size:.72rem;color:#888;flex:1">${_edGradE2 ? '' : escHtml(_edGradC2)}</div>
+          ${_noneHtml(2)}
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:0;align-items:center">${_palHtml(2)}</div>
       </div>
       <!-- Tipo -->
       <div style="display:flex;flex-direction:row;gap:8px;margin-bottom:14px">
         <button id="egd-linear" style="flex:1;padding:8px 4px;border:2px solid ${_edGradType==='linear'?'#111':'#ddd'};border-radius:8px;font-weight:900;font-size:.8rem;cursor:pointer;background:${_edGradType==='linear'?'#111':'#fff'};color:${_edGradType==='linear'?'#fff':'#333'};font-family:inherit">
-          <div style="width:100%;height:14px;border-radius:3px;margin-bottom:4px;${escHtml(_linG())}"></div>${I18n.t('ed_linear')}</button>
+          <div id="egd-mini-lin" style="width:100%;height:14px;border-radius:3px;margin-bottom:4px;background:${escHtml(_linG())}"></div>${I18n.t('ed_linear')}</button>
         <button id="egd-radial" style="flex:1;padding:8px 4px;border:2px solid ${_edGradType==='radial'?'#111':'#ddd'};border-radius:8px;font-weight:900;font-size:.8rem;cursor:pointer;background:${_edGradType==='radial'?'#111':'#fff'};color:${_edGradType==='radial'?'#fff':'#333'};font-family:inherit">
-          <div style="width:100%;height:14px;border-radius:3px;margin-bottom:4px;${escHtml(_radG())}"></div>Circular</button>
+          <div id="egd-mini-rad" style="width:100%;height:14px;border-radius:3px;margin-bottom:4px;background:${escHtml(_radG())}"></div>Circular</button>
       </div>
       <div style="background:#f5f5f5;border-radius:8px;padding:8px 12px;margin-bottom:14px;font-size:.76rem;color:#555;text-align:center;line-height:1.4">
         ${_V ? I18n.t('ed_vecGradientHelp') : I18n.t('ed_gradientHelp')}
       </div>
-      <div style="display:flex;gap:10px">
-        <button id="egd-cancel" style="flex:1;padding:10px;border:2px solid #ddd;border-radius:8px;background:#fff;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit">${I18n.t('cancel')}</button>
-        ${_V && _edGradValid(opts.gradient) ? `<button id="egd-remove" style="flex:1;padding:10px;border:2px solid #fcc;border-radius:8px;background:#fff;color:#c00;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit">${I18n.t('ed_removeGradient')}</button>` : ''}
-        <button id="egd-ok" style="flex:1;padding:10px;border:none;border-radius:8px;background:#111;color:#fff;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit">${I18n.t('ed_drawArrowBtn')}</button>
-      </div>
+      ${(() => {
+        // v43.31: con una línea que conservar (_R) aparece «Aplicar» (solo tipo y colores) al lado de «Dibujar →» (traza la línea de nuevo).
+        // Sin «Quitar» caben los tres botones en una fila; con «Quitar» (figura que ya tiene degradado) son dos filas: Cancelar/Quitar arriba y Aplicar/Dibujar → abajo.
+        const bCancel = `<button id="egd-cancel" style="flex:1;padding:10px;border:2px solid #ddd;border-radius:8px;background:#fff;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit">${I18n.t('cancel')}</button>`;
+        const bRemove = _V && _edGradValid(opts.gradient) ? `<button id="egd-remove" style="flex:1;padding:10px;border:2px solid #fcc;border-radius:8px;background:#fff;color:#c00;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit">${I18n.t('ed_removeGradient')}</button>` : '';
+        const bApply = _R ? `<button id="egd-apply" style="flex:1;padding:10px;border:none;border-radius:8px;background:#111;color:#fff;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit">${I18n.t('ed_gradApply')}</button>` : '';
+        const bOk = `<button id="egd-ok" style="flex:1;padding:10px;border:none;border-radius:8px;background:#111;color:#fff;font-weight:900;font-size:.9rem;cursor:pointer;font-family:inherit">${I18n.t('ed_drawArrowBtn')}</button>`;
+        return _R && bRemove
+          ? `<div style="display:flex;gap:10px;margin-bottom:10px">${bCancel}${bRemove}</div><div style="display:flex;gap:10px">${bApply}${bOk}</div>`
+          : `<div style="display:flex;gap:10px">${bCancel}${bRemove}${bApply}${bOk}</div>`;
+      })()}
     </div>`;
   document.body.appendChild(overlay);
 
   function _updatePreview() {
     const bar = document.getElementById('egd-preview-bar');
     if (bar) bar.style.background = _edGradType === 'radial' ? _radG() : _linG();
+    // v43.31: las muestras de los botones Lineal / Circular siguen a los dos colores (antes no llegaban a pintarse nunca)
+    const ml = document.getElementById('egd-mini-lin'), mr = document.getElementById('egd-mini-rad');
+    if (ml) ml.style.background = _linG();
+    if (mr) mr.style.background = _radG();
+  }
+  // v43.32 — repinta lo que depende de si cada color tiene contenido o está vacío: muestra (ajedrez si está vacío), texto HEX, aro de la paleta y botón «Transparente»
+  // (encendido en el vacío; apagado y sin respuesta en el otro mientras uno esté vacío).
+  function _syncSlots() {
+    [1, 2].forEach(w => {
+      const e = w === 1 ? _edGradE1 : _edGradE2, o = w === 1 ? _edGradE2 : _edGradE1, hex = w === 1 ? _edGradC1 : _edGradC2;
+      const sw = document.getElementById(`egd-c${w}-swatch`), lbl = document.getElementById(`egd-c${w}-hex`), nb = document.getElementById(`egd-c${w}-none`);
+      if (sw) sw.style.background = e ? _ED_CHECKER : hex;
+      if (lbl) lbl.textContent = e ? '' : hex;
+      // Actualizar bordes de las muestras de esa fila
+      overlay.querySelectorAll(`.egd-pal[data-which="${w}"]`).forEach(b => {
+        b.style.border = `2px solid ${(!e && b.dataset.col === hex) ? '#111' : '#ccc'}`;
+      });
+      if (nb) { nb.setAttribute('aria-pressed', String(e)); nb.disabled = o && !e; nb.style.cssText = _noneStyle(e, o && !e); }
+    });
   }
   function _setColor(which, hex) {
-    if (which === 1) { _edGradC1 = hex; }
-    else             { _edGradC2 = hex; }
-    const sw = document.getElementById(`egd-c${which}-swatch`);
-    const lbl = document.getElementById(`egd-c${which}-hex`);
-    if (sw) sw.style.background = hex; if (lbl) lbl.textContent = hex;
-    // Actualizar bordes de las muestras de esa fila
-    overlay.querySelectorAll(`.egd-pal[data-which="${which}"]`).forEach(b => {
-      b.style.border = `2px solid ${b.dataset.col === hex ? '#111' : '#ccc'}`;
-    });
+    if (which === 1) { _edGradC1 = hex; _edGradE1 = false; }     // elegir un color le da contenido a ese lado
+    else             { _edGradC2 = hex; _edGradE2 = false; }
+    _syncSlots();
     _updatePreview();
   }
+
+  // v43.31 — Intercambiar los dos colores (Color 1 ↔ Color 2): lo que Illustrator, Photoshop y Figma llaman «Invertir / Voltear degradado», dentro del propio
+  // cuadro. Pasa por _setColor, así que a la vez cambian las variables, las dos muestras, los textos HEX, el aro de la paleta y la vista previa.
+  // El tipo (lineal / circular) no se toca. Es un ajuste del cuadro: no entra en el historial (el historial se escribe al confirmar el degradado).
+  document.getElementById('egd-swap')?.addEventListener('click', () => {
+    const a = _edGradC1, b = _edGradC2, ea = _edGradE1, eb = _edGradE2;
+    _edGradC1 = b; _edGradC2 = a; _edGradE1 = eb; _edGradE2 = ea;   // v43.32: con un color vacío, intercambiar da «transparente → color» en vez de «color → transparente»
+    _syncSlots(); _updatePreview();
+  });
 
   // Tipo
   document.getElementById('egd-linear')?.addEventListener('click', () => {
@@ -24603,6 +24704,15 @@ function _edShowGradientDialog(opts) {
   overlay.addEventListener('click', e => {
     const palBtn = e.target.closest('.egd-pal');
     if (palBtn) { _setColor(+palBtn.dataset.which, palBtn.dataset.col); return; }
+
+    // v43.32 — «Transparente»: vacía o recupera ese color (con el otro vacío no hace nada)
+    const noneBtn = e.target.closest('.egd-none');
+    if (noneBtn) {
+      if (+noneBtn.dataset.which === 1) { if (_edGradE2 && !_edGradE1) return; _edGradE1 = !_edGradE1; }
+      else                              { if (_edGradE1 && !_edGradE2) return; _edGradE2 = !_edGradE2; }
+      _syncSlots(); _updatePreview();
+      return;
+    }
 
     // Cuentagotas — reutiliza _edStartEyedrop, el mismo sistema que usa el
     // resto del editor: mientras muestrea fuerza _edEyedropActive (opacidad
@@ -24627,14 +24737,16 @@ function _edShowGradientDialog(opts) {
     if (hslBtn) {
       const which = +hslBtn.dataset.which;
       const prev = edDrawColor;
+      const wasEmpty = which === 1 ? _edGradE1 : _edGradE2;   // v43.32
       edDrawColor = which === 1 ? _edGradC1 : _edGradC2;
       overlay.style.display = 'none';
-      _edShowColorPicker((hex, final) => {
+      _edShowColorPicker((hex, final, accepted) => {
         if (which === 1) _edGradC1 = hex; else _edGradC2 = hex;
         if (final) {
           edDrawColor = prev;
           overlay.style.display = 'flex';
-          _setColor(which, hex);
+          if (wasEmpty && accepted === false) _syncSlots();   // cancelar el selector no le da contenido a un color vacío
+          else _setColor(which, hex);
         }
       });
     }
@@ -24645,10 +24757,15 @@ function _edShowGradientDialog(opts) {
     overlay.remove();
     if (_V && opts.onRemove) opts.onRemove();
   });
+  // v43.31 — «Aplicar»: tipo y colores del cuadro sobre la línea que ya hay (no se traza nada)
+  document.getElementById('egd-apply')?.addEventListener('click', () => {
+    overlay.remove();
+    if (_R) opts.onRecolor(_edGradFromDialog());
+  });
   document.getElementById('egd-ok')?.addEventListener('click', () => {
     overlay.remove();
     if (_V) {
-      if (opts.onApply) opts.onApply({ type: _edGradType, c1: _edGradC1, c2: _edGradC2, angle: 0 });
+      if (opts.onApply) opts.onApply(_edGradFromDialog());
       return;
     }
     _edFillGradActive = true;
@@ -40026,7 +40143,10 @@ function _edBuildUnitedVector(layers){
   function _gradAbs(g, w, h, ox, oy, cx, cy, cos, sin) {
     const q = _edGradGeom(g, w, h);
     const T = (x, y) => { const lx = x + ox, ly = y + oy; return { x: cx + lx * cos - ly * sin, y: cy + lx * sin + ly * cos }; };
-    return { type: g.type, c1: g.c1, c2: g.c2, A: T(q.x0, q.y0), B: T(q.x1, q.y1) };
+    const o = { type: g.type, c1: g.c1, c2: g.c2, A: T(q.x0, q.y0), B: T(q.x1, q.y1) };
+    if(_edGradAlpha(g, 1) < 1) o.a1 = _edGradAlpha(g, 1);   // v43.32: el extremo transparente también pasa al ⊕
+    if(_edGradAlpha(g, 2) < 1) o.a2 = _edGradAlpha(g, 2);
+    return o;
   }
 
   // Devuelve array de contornos en px absolutos y, en paralelo (stylesOut / gradsOut), el estilo y el degradado de cada contorno.
@@ -40173,10 +40293,13 @@ function _edBuildUnitedVector(layers){
     if(gr) {
       const bw = Math.max(_bx1 - _bx0, 0.01) * pw, bh = Math.max(_by1 - _by0, 0.01) * ph;
       const bcx = (_bx0 + _bx1) / 2 * pw + cxPx, bcy = (_by0 + _by1) / 2 * ph + cyPx;   // centro de la caja en px absolutos
-      allContourStyles[ci] = Object.assign({}, allContourStyles[ci], { fillGradient: {
+      const _fgU = {
         type: gr.type, c1: gr.c1, c2: gr.c2, angle: 0,
         x0: (gr.A.x - bcx) / bw, y0: (gr.A.y - bcy) / bh, x1: (gr.B.x - bcx) / bw, y1: (gr.B.y - bcy) / bh
-      } });
+      };
+      if(typeof gr.a1 === 'number') _fgU.a1 = gr.a1;   // v43.32
+      if(typeof gr.a2 === 'number') _fgU.a2 = gr.a2;
+      allContourStyles[ci] = Object.assign({}, allContourStyles[ci], { fillGradient: _fgU });
     }
   }
   newLL.closed = _allClosed;
@@ -48872,7 +48995,8 @@ function _edSvgGrad(la, w, h, cx, cy) {
   if (!_edGradValid(la.fillGradient)) return null;
   const g = la.fillGradient, id = 'edg' + (++_edSvgGradSeq), f = v => (+v).toFixed(3);
   const q = _edGradGeom(g, w, h);
-  const stops = `<stop offset="0" stop-color="${g.c1}"/><stop offset="1" stop-color="${g.c2}"/>`;
+  const _so = a => { const v = _edGradAlpha({ a1: a }, 1); return v < 1 ? ` stop-opacity="${+v.toFixed(3)}"` : ''; };   // v43.32: extremo transparente
+  const stops = `<stop offset="0" stop-color="${g.c1}"${_so(g.a1)}/><stop offset="1" stop-color="${g.c2}"${_so(g.a2)}/>`;
   if (g.type === 'radial') {
     const r = Math.hypot(q.x1-q.x0, q.y1-q.y0);
     return { id, def: `<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${f(cx+q.x0)}" cy="${f(cy+q.y0)}" r="${f(Math.max(r,0.001))}">${stops}</radialGradient>` };

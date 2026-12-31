@@ -4510,7 +4510,17 @@ function _pathOrientDelta(points, closed, t, pw, ph) {
   return AnimClock.pathOrientDelta(points, closed, t, pw, ph);
 }
 // Grados extra de rotación de trayectoria a aplicar ahora al dibujar una capa
-// Degradado vectorial de shape/line (fillGradient = {type,c1,c2,angle}) — misma geometría
+// v42.98 — extremo transparente («color → transparente»): g.a1 / g.a2 = opacidad del extremo (0..1; ausente = opaco). Mismo criterio que _edGradStop en js/editor.js
+// (mantener en sync): el MISMO color con opacidad 0, no la palabra «transparent», que en un degradado de canvas pasaría por gris.
+function _rdGradStop(c, a) {
+  if (!Number.isFinite(a) || a >= 1 || typeof c !== 'string') return c;
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c);
+  if (!m) return c;
+  let h = m[1]; if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  const n = parseInt(h, 16);
+  return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + (+Math.max(0, a).toFixed(3)) + ')';
+}
+// Degradado vectorial de shape/line (fillGradient = {type,c1,c2,angle,[a1,a2]}) — misma geometría
 // que _edFillStyle en js/editor.js (mantener en sync). ctx con origen en el centro del objeto;
 // w,h = bbox en px. Sin degradado válido devuelve el color plano (fillColor).
 function _rdFillStyle(ctx, la, w, h) {
@@ -4527,10 +4537,10 @@ function _rdFillStyle(ctx, la, w, h) {
     x0 = -dx * L / 2; y0 = -dy * L / 2; x1 = dx * L / 2; y1 = dy * L / 2;
   }
   const len = Math.hypot(x1 - x0, y1 - y0);
-  if (len < 1) return g.c1;
+  if (len < 1) return _rdGradStop(g.c1, g.a1);
   const grad = g.type === 'radial' ? ctx.createRadialGradient(x0, y0, 0, x0, y0, len) : ctx.createLinearGradient(x0, y0, x1, y1);
-  grad.addColorStop(0, g.c1);
-  grad.addColorStop(1, g.c2);
+  grad.addColorStop(0, _rdGradStop(g.c1, g.a1));
+  grad.addColorStop(1, _rdGradStop(g.c2, g.a2));
   return grad;
 }
 
